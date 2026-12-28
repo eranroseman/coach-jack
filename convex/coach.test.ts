@@ -92,6 +92,18 @@ test("open-ended uncertainty explores before offering workout advice", async () 
   expect(systemPrompt).toContain("An explicit request for advice or a workout is permission to answer it");
 });
 
+test("an explicit workout answer asks how it would fit the person's life", async () => {
+  const { send } = await setup();
+  const fetch = script("Try two rounds of chair sit-to-stands and wall push-ups. How would that fit into your week?");
+  const reply = await send("Can you give me a specific workout?");
+  expect(reply.text).toContain("chair sit-to-stands");
+  expect(reply.text).toContain("How would that fit into your week?");
+  const systemPrompt = JSON.parse(String(fetch.mock.calls[0][1].body)).messages
+    .find((message: { role: string }) => message.role === "system").content;
+  expect(systemPrompt).toContain("When giving a workout, tailor it to stated preferences and constraints");
+  expect(systemPrompt).toContain("ask how it would fit into the person's life");
+});
+
 test("revocation blocks an in-flight model tool call", async () => {
   const { send, t } = await setup();
   const read = vi.spyOn(weekly, "readWeek");
