@@ -1,0 +1,20 @@
+# Coach Jack
+
+Coach Jack is an invite-only web app for activity coaching. Talk with Coach Jack, log completed activities, review your weekly plan, and opt in to email reminders that arrive with the browser closed. Sign in with your invited Google account to access your private coaching record across devices.
+
+## Local development
+
+Use Node.js 24. Install dependencies and run the web verification suite from the repository root.
+
+```sh
+npm ci
+npm run verify
+```
+
+Verification runs the deterministic web and Convex tests, checks generated coaching guidance, type-checks the app and smoke tests, and builds the frontend. The tests use fictional records, a mocked model gateway, and fake mail. They require no Convex account, Google session, Kilo key, or Resend key.
+
+For interactive development, follow the [local route setup](docs/coach-jack-pilot.md#verify-locally) to run Convex and Vite. The anonymous local Convex deployment needs no access token.
+
+## Hosted pilot
+
+Use the [pilot runbook](docs/coach-jack-pilot.md) to configure the development deployment and capture fictional Google sessions before running `npm run e2e:pilot`. The runbook also covers model privacy, reminder delivery, and the [coaching acceptance cases and review rubric](docs/evals.md).

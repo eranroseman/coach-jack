@@ -1,0 +1,27 @@
+# Node and web development
+node_modules/
+dist/
+.convex/
+/playwright/.auth/
+/playwright-report/
+/test-results/
+
+# Agent workspaces: SDD reports are never committed (see AGENTS.md)
+.superpowers/
+
+# Reference material: third-party PDFs and links kept local, not versioned
+sources/
+
+# Local secrets and machine-specific settings
+.env
+.env.*
+!.env.example
+
+# Editor and OS files
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+# Playwright CLI output (may contain credentials)
+.playwright-cli/
