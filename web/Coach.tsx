@@ -1,12 +1,13 @@
 import { useAction, useQueries } from "convex/react";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../convex/_generated/api";
 import type { RecordId } from "../convex/records";
 import { ProposalCard } from "./ProposalCard";
 
 type Request = FunctionArgs<typeof api.coach.sendTurn>;
 type Reply = FunctionReturnType<typeof api.coach.sendTurn>;
+const noQueries = {};
 
 export function Coach({ recordId }: { recordId: RecordId }) {
   return <Conversation key={recordId} recordId={recordId} />;
@@ -21,9 +22,10 @@ function Conversation({ recordId }: { recordId: RecordId }) {
   const [reply, setReply] = useState<Reply>();
   const [waiting, setWaiting] = useState<Request>();
   // A reactive query can fail when access is revoked or the record is retired.
-  const { receipt } = useQueries(waiting ? {
+  const receiptQueries = useMemo(() => waiting ? {
     receipt: { query: api.coachTurns.receipt, args: { recordId, conversationId, turnId: waiting.turnId } },
-  } : {});
+  } : noQueries, [recordId, conversationId, waiting]);
+  const { receipt } = useQueries(receiptQueries);
 
   const submit = useCallback(async (request: Request) => {
     setPending(true);

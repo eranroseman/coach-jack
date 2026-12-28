@@ -58,6 +58,25 @@ test("retry uses the same turn, shows receipts and clears conversation on record
   }
 });
 
+test("keeps the idle receipt query set stable across renders", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = () => act(async () => root.render(<Coach recordId={"r" as RecordId} />));
+  try {
+    await render();
+    const querySet = watch.mock.calls.at(-1)?.[0];
+    await render();
+    expect(watch.mock.calls.at(-1)?.[0]).toBe(querySet);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});
+
 test("weekly data opens on demand, navigation keeps the chat and signing out discards it", async () => {
   const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);

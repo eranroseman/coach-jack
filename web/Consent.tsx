@@ -33,9 +33,14 @@ export function Consent({ start }: { start: (timeZone: string) => Promise<unknow
         reply to Kilo AI Gateway and the inference provider that processes the request.
       </p>
       <p>
+        Coach Jack requests GPT-6 Luna through Amazon Bedrock, Azure, or Google Vertex only. It asks
+        Kilo not to route to providers that collect or retain prompts, and it does not allow fallback
+        to another provider. If no allowed route is available, the reply will fail.
+      </p>
+      <p>
         Retention of submitted data depends on Kilo and the selected provider’s policies and
-        settings. Some providers retain prompts. See the <a href="https://kilo.ai/privacy">Kilo privacy policy</a>
-        {" "}and <a href="https://kilo.ai/providers">provider retention policies</a>.
+        settings. See the <a href="https://kilo.ai/privacy">Kilo privacy policy</a> and the current
+        <a href="https://kilo.ai/providers">provider policies</a>.
       </p>
       <p>
         You can delete your saved coaching record in Settings. That removes the stored record

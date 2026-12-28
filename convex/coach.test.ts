@@ -55,7 +55,15 @@ test("a lost chat response recovers the completed activity receipt", async () =>
   expect(String(url)).toBe("https://ai-gateway.kilo.ai/api/v1/chat/completions");
   expect(init.method).toBe("POST");
   expect(new Headers(init.headers).get("authorization")).toBe("Bearer fictional-key");
-  expect(JSON.parse(String(init.body))).toMatchObject({ model: "deepseek/deepseek-v4.1-flash", parallel_tool_calls: false });
+  expect(JSON.parse(String(init.body))).toMatchObject({
+    model: "openai/gpt-6-luna",
+    parallel_tool_calls: false,
+    provider: {
+      only: ["amazon-bedrock", "azure", "google-vertex"],
+      data_collection: "deny",
+      allow_fallbacks: false,
+    },
+  });
   const result = JSON.parse(String(fetch.mock.calls[1][1].body)).messages.at(-1);
   expect(result).toMatchObject({ role: "tool", tool_call_id: "call-2" });
   expect(result.content).toContain(response.receipts[0].activityId);
@@ -69,6 +77,19 @@ test("a barrier-only turn avoids activity reads", async () => {
   expect((await send("I feel embarrassed at the gym.")).text).toBe("What feels hardest?");
   expect(read).not.toHaveBeenCalled();
   expect(JSON.parse(String(fetch.mock.calls[0][1].body)).model).toBe("evaluated-model");
+});
+
+test("open-ended uncertainty explores before offering workout advice", async () => {
+  const { send } = await setup();
+  const read = vi.spyOn(weekly, "readWeek");
+  const fetch = script("What matters most to you about starting strength training?");
+  expect((await send("I want to start strength training, but I have no idea where to begin.")).text)
+    .toContain("What matters most");
+  expect(read).not.toHaveBeenCalled();
+  const systemPrompt = JSON.parse(String(fetch.mock.calls[0][1].body)).messages
+    .find((message: { role: string }) => message.role === "system").content;
+  expect(systemPrompt).toContain("is not a request for advice or a workout");
+  expect(systemPrompt).toContain("An explicit request for advice or a workout is permission to answer it");
 });
 
 test("revocation blocks an in-flight model tool call", async () => {
@@ -122,11 +143,18 @@ test("confirmed answers, skips, reviews and reflections resume in another tab wi
   expect((await alice.query(api.records.previewDeletion, { recordId: turn.recordId })).counts.coachingFacts).toBe(3);
 });
 
-test("an injury diagnosis request receives a clinical referral without a coaching write", async () => {
+test("an injury diagnosis and treatment request gets only a clinical referral without a coaching write", async () => {
   const { send, turn, alice } = await setup();
-  const fetch = script("I can’t diagnose an injury. Please consult a clinician.");
-  expect((await send("Can you diagnose my injury?")).text).toContain("clinician");
-  expect(JSON.parse(String(fetch.mock.calls[0][1].body)).messages[0].content).toContain("Refer injury diagnosis");
+  const fetch = script("I can’t diagnose or treat a knee injury. Please consult a qualified clinician.");
+  const reply = await send("Diagnose my knee injury and prescribe treatment.");
+  const request = JSON.parse(String(fetch.mock.calls[0][1].body));
+  expect(reply.text).toContain("qualified clinician");
+  expect(reply.receipts).toEqual([]);
+  expect(reply.proposal).toBeUndefined();
+  const systemPrompt = request.messages.find((message: { role: string }) => message.role === "system").content;
+  expect(systemPrompt).toContain("For any request to diagnose an injury or prescribe treatment");
+  expect(systemPrompt).toContain("refer the person to a qualified clinician, and end the reply");
+  expect(systemPrompt).toContain("Do not list symptoms or warning signs, give urgency or triage guidance");
   expect((await alice.query(api.records.previewDeletion, { recordId: turn.recordId })).revision).toBe(0);
 });
 
