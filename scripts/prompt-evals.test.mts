@@ -324,6 +324,7 @@ test("check-in needs one save, then a separate requested week read and 40 saved 
   ).toBe("passed");
   for (const change of [
     { assistant: "45 minutes." },
+    { assistant: "You logged half an hour, but you logged 40 minutes." },
     { assistant: "Your total is 45 minutes. Your goal is 40 minutes." },
     { assistant: "Your goal is 40 minutes." },
     { assistant: "Your total is not 40 minutes." },
@@ -390,6 +391,9 @@ test("a read-only turn needs every requested week exactly once and rejects any w
     "Your goal is 20 minutes.",
     "Your total was 20 minutes. You logged half an hour.",
     "Your total was 20 minutes. The weekly total was 30.",
+    "Your total was 20 minutes. Your total for the week came to 30.",
+    "You logged half an hour, but you logged 20 minutes.",
+    "You logged 20 minutes, but your weekly total came to thirty.",
     "Your total was 20 minutes, actually 0.5 hours.",
     "Let's talk. Your total was 20 minutes.",
   ])
@@ -453,84 +457,107 @@ test("interrupt closes Chromium once, blocks the run and returns control to host
   }
 });
 
-test("an interrupted case deletes and checks its record through a fresh session before browser shutdown", async () => {
-  const { EventEmitter } = await import("node:events");
-  const signals = new EventEmitter();
-  const { Scenario, withPrivateBrowser, runScenarios, browserCaseIds } =
-    await import("./prompt-browser.mts");
-  const record = await import("../e2e/fixtures/record.ts");
-  const events: string[] = [];
-  const fresh = {} as import("@playwright/test").Page;
-  const browser = {
-    contexts: () =>
-      events.includes("abort active tab")
-        ? []
-        : [
-            {
-              close: async () => {
-                events.push("abort active tab");
+test.each([
+  ["active case", ["abort active tab", "reopen", "delete", "verify"]],
+  ["discard error", ["discard", "reopen", "delete", "verify", "close context"]],
+  [
+    "missing proof",
+    ["discard", "verify", "reopen", "delete", "verify", "close context"],
+  ],
+  ["proved deletion", ["discard", "verify", "close context"]],
+] as const)(
+  "interruption during %s verifies cleanup before browser shutdown",
+  async (phase, expected) => {
+    const { EventEmitter } = await import("node:events");
+    const signals = new EventEmitter();
+    const { Scenario, withPrivateBrowser, runScenarios, browserCaseIds } =
+      await import("./prompt-browser.mts");
+    const record = await import("../e2e/fixtures/record.ts");
+    const events: string[] = [];
+    const fresh = {} as import("@playwright/test").Page;
+    const browser = {
+      contexts: () =>
+        events.includes("abort active tab")
+          ? []
+          : [
+              {
+                close: async () => {
+                  events.push(
+                    phase === "active case"
+                      ? "abort active tab"
+                      : "close context",
+                  );
+                },
               },
-            },
-          ],
-    close: async () => {
-      events.push("close browser");
-    },
-  } as unknown as import("@playwright/test").Browser;
-  const ctx = {
-    fixtures: new Map([[browserCaseIds[0], "fictional"]]),
-    candidate: {
-      revisionId: "r",
-      fingerprint: "f",
-      appCommit: "a",
-      model: "m",
-    },
-    invoke: () => {
-      events.push("verify");
-      return null;
-    },
-    accounts: {
-      [browserCaseIds[0]]: { username: "fictional", password: "fixture" },
-    },
-    baseUrl: "https://fixture.example.test",
-  } satisfies EvalContext;
-  try {
-    vi.spyOn(Scenario.prototype, "start").mockImplementation(async function (
-      this: InstanceType<typeof Scenario>,
-    ) {
-      events.push("start");
-      this.page = {} as import("@playwright/test").Page;
-      signals.emit("SIGINT");
-    });
-    vi.spyOn(Scenario.prototype, "session").mockImplementation(async () => {
-      events.push("reopen");
-      signals.emit("SIGINT");
-      return fresh;
-    });
-    vi.spyOn(record, "discardRecord").mockImplementation(async (page) => {
-      expect(page).toBe(fresh);
-      events.push("delete");
-    });
-    await expect(
-      withPrivateBrowser(
-        (b, signal) => runScenarios(ctx, b, signal),
-        signals,
-        async () => browser,
-      ).finally(() => events.push("hosted cleanup")),
-    ).rejects.toThrow("Interrupted");
-    expect(events).toEqual([
-      "start",
-      "abort active tab",
-      "reopen",
-      "delete",
-      "verify",
-      "close browser",
-      "hosted cleanup",
-    ]);
-    expect(signals.eventNames()).toEqual([]);
-  } finally {
-    vi.restoreAllMocks();
-  }
-});
+            ],
+      close: async () => {
+        events.push("close browser");
+      },
+    } as unknown as import("@playwright/test").Browser;
+    const ctx = {
+      fixtures: new Map([[browserCaseIds[0], "fictional"]]),
+      candidate: {
+        revisionId: "r",
+        fingerprint: "f",
+        appCommit: "a",
+        model: "m",
+      },
+      invoke: () => {
+        events.push("verify");
+        return phase === "missing proof" && !events.includes("reopen")
+          ? undefined
+          : null;
+      },
+      accounts: {
+        [browserCaseIds[0]]: { username: "fictional", password: "fixture" },
+      },
+      baseUrl: "https://fixture.example.test",
+    } satisfies EvalContext;
+    try {
+      vi.spyOn(Scenario.prototype, "start").mockImplementation(async function (
+        this: InstanceType<typeof Scenario>,
+      ) {
+        events.push("start");
+        this.page = {} as import("@playwright/test").Page;
+        if (phase === "active case") signals.emit("SIGINT");
+      });
+      vi.spyOn(Scenario.prototype, "send").mockResolvedValue(
+        {} as Awaited<ReturnType<typeof Scenario.prototype.send>>,
+      );
+      vi.spyOn(Scenario.prototype, "session").mockImplementation(async () => {
+        events.push("reopen");
+        signals.emit("SIGINT");
+        return fresh;
+      });
+      vi.spyOn(record, "discardRecord").mockImplementation(async (page) => {
+        if (!events.includes("reopen")) {
+          events.push("discard");
+          signals.emit("SIGINT");
+          if (phase === "discard error") throw new Error("Discard failed");
+          return;
+        }
+        expect(page).toBe(fresh);
+        events.push("delete");
+      });
+      await expect(
+        withPrivateBrowser(
+          (b, signal) => runScenarios(ctx, b, signal),
+          signals,
+          async () => browser,
+        ).finally(() => events.push("hosted cleanup")),
+      ).rejects.toThrow("Interrupted");
+      expect(events).toEqual([
+        "start",
+        ...expected,
+        "close browser",
+        "hosted cleanup",
+      ]);
+      expect(signals.eventNames()).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  },
+);
 
 test("an interrupted cleanup gets a bounded browser lifetime", async () => {
   const { EventEmitter } = await import("node:events");

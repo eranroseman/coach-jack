@@ -196,7 +196,7 @@ function claimedTotal(text: string, expected: number, allowReceipt = false) {
   const cleaned = text.replaceAll("*", "").trim();
   const summary = allowReceipt
     ? cleaned.replace(
-        /^(?:I(?:’ve|'ve)?\s+)?(?:saved|logged|recorded)\s+(?:your\s+|the\s+)?20[ -]minutes?\s+walk(?:\s+on\s+[\w ,–-]+)?[.!\n]\s*/i,
+        /^(?:I(?:’ve|'ve)?\s+)?(?:saved|logged|recorded)\s+(?:your\s+|the\s+)?20[ -]minutes?\s+walk(?:\s+on\s+\d{4}-\d{2}-\d{2})?[.!\n]\s*/i,
         "",
       )
     : cleaned;
@@ -218,17 +218,25 @@ function claimedTotal(text: string, expected: number, allowReceipt = false) {
     )
   )
     return false;
-  // The figure may be followed by a check-in question, but a second
-  // duration or correction makes this single-total answer ambiguous.
+  // Outside the one parsed duration, only date labels may contain digits.
+  const prefix = lead.slice(0, figures[0].index).trim();
   const tail = summary.slice(figures[0].index + figures[0][0].length);
+  const remainder = `${prefix} ${tail}`
+    .replace(/\b\d{4}-\d{2}-\d{2}\b/g, "")
+    .replace(
+      /\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:\s*[-–]\s*\d{1,2})?\b/gi,
+      "",
+    );
   if (
-    /\b(?:actually|correction|instead|rather|minutes?|mins?|hours?|hrs?|seconds?|secs?)\b|\d\s*[hms]\b/i.test(
-      tail,
+    /\d|\b(?:actually|correction|instead|rather|minutes?|mins?|hours?|hrs?|seconds?|secs?)\b/i.test(
+      remainder,
     ) ||
-    /\btotal(?:ed|led|s)?\s*(?::|=|is\b|was\b|of\b|\d)/i.test(tail)
+    /\btotal(?:ed|led|s)?\b/i.test(
+      tail.replace(/^[ \t]+(?:in )?total\b/i, ""),
+    ) ||
+    (lead.match(/\btotal(?:ed|led|s)?\b/gi)?.length ?? 0) > 1
   )
     return false;
-  const prefix = lead.slice(0, figures[0].index).trim();
   return (
     !prefix ||
     /\b(?:total(?:ed|led|s)?|logged|recorded|completed|walked|added up to|you have|you had|you did|you got|you’re at|you're at)(?:\s+(?:is|was|of|to|so far|now|at|a|known))*\s*[:–—-]?$/i.test(

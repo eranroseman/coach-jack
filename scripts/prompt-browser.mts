@@ -502,6 +502,22 @@ export async function runBrowserCases(ctx: EvalContext) {
   );
 }
 
+async function discardScenario(s: Scenario, signal: AbortSignal) {
+  async function discard(page: Page) {
+    await discardRecord(page);
+    expect(s.snapshot()).toBeNull();
+  }
+  if (!signal.aborted && s.page) {
+    try {
+      await discard(s.page);
+      return;
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    }
+  }
+  if (signal.aborted) await discard(await s.session());
+}
+
 export async function runScenarios(
   ctx: EvalContext,
   browser: Browser,
@@ -524,11 +540,7 @@ export async function runScenarios(
     } finally {
       signal.removeEventListener("abort", cancel);
       try {
-        const page = signal.aborted ? await s.session() : s.page;
-        if (page) {
-          await discardRecord(page);
-          expect(s.snapshot()).toBeNull();
-        }
+        await discardScenario(s, signal);
       } finally {
         await Promise.all(browser.contexts().map((context) => context.close()));
       }
