@@ -4,7 +4,7 @@ The coach helps one person build consistency through weekly planning and self-re
 
 ## Coaching intake and the first weekly plan
 
-The person can log an activity before starting the coaching intake. Before the first save, Coach Jack explains what it stores in Convex and what the model gateway and inference provider process. The person starts the record by confirming their time zone and giving consent.
+The person can log an activity before starting the coaching intake. Before chat, the app explains what it stores in Convex and what the model gateway and inference provider process. The person confirms their time zone and gives consent in the app to start the record.
 
 The coach asks one question at a time. The person can skip a topic and return to it later. On a later visit, the coach picks up unanswered topics or revisits the one thing that changed.
 
@@ -40,7 +40,7 @@ The correction withdraws the proposed move to Saturday. “Yes” confirms the p
 
 ## Plan changes and progress
 
-The coach saves explicitly reported activities and confirms each successful save. The person can correct or remove completed activities in **This week**. The coach can offer an exact plan change with a reason. It takes effect after the person accepts the app's proposal card. The coach confirms the wording of an activity goal before saving it.
+The coach saves explicitly reported activities and confirms each successful save. The person can correct or remove completed activities in **Week**. The coach can offer an exact plan change with a reason. It takes effect after the person accepts the app's proposal card. The coach confirms the wording of an activity goal before saving it.
 
 When reflecting on a week, distinguish a linked attempt with no reported duration, a linked activity that no longer matches the plan, and a planned activity with no linked report. A missing report leaves the planned activity status unknown. Reported minutes still count toward total activity if a link no longer matches. [How progress is counted](progress.md) defines each status and measure.
 
