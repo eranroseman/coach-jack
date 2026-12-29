@@ -116,6 +116,7 @@ async function prepare(
         throw new ConvexError("WRONG_WEEK");
     }
     return {
+      change,
       context,
       weeks,
       apply: async () => {
@@ -171,13 +172,13 @@ async function prepare(
     if (basis === "fallback") {
       if (
         !fallback ||
-        condition !== fallback.condition ||
+        (condition !== undefined && condition !== fallback.condition) ||
         activity.type.trim().toLowerCase() !==
           fallback.type.trim().toLowerCase()
       ) {
         throw new ConvexError("INVALID_FALLBACK");
       }
-      decision = { basis, condition };
+      decision = { basis, condition: fallback.condition };
     } else {
       if (condition !== undefined)
         throw new ConvexError("UNEXPECTED_CONDITION");
@@ -194,6 +195,10 @@ async function prepare(
     if (outcome.reason === "incompatible_link")
       throw new ConvexError("INCOMPATIBLE_LINK");
     return {
+      change:
+        decision.basis === "fallback"
+          ? { ...change, condition: decision.condition }
+          : change,
       context,
       weeks,
       apply: async () => {
@@ -240,6 +245,7 @@ async function prepare(
     state,
   };
   return {
+    change,
     context,
     weeks,
     apply: async () => {
@@ -328,11 +334,21 @@ export async function retire(
 export const offer = internalMutation({
   args: { ...turnFields, reason: v.string(), change: planChange },
   returns: proposalValidator,
-  handler: async (ctx, { reason, change, ...turn }): Promise<ProposalView> => {
+  handler: async (
+    ctx,
+    { reason, change: requestedChange, ...turn },
+  ): Promise<ProposalView> => {
     const { record, current } = await running(ctx, turn);
     if (!reason.trim()) throw new ConvexError("REASON_REQUIRED");
     if (current.proposalId) {
       const previous = await ctx.db.get("proposals", current.proposalId);
+      const change =
+        requestedChange.kind === "linkActivity" &&
+        requestedChange.basis === "fallback" &&
+        requestedChange.condition === undefined &&
+        previous?.change.kind === "linkActivity"
+          ? { ...requestedChange, condition: previous.change.condition }
+          : requestedChange;
       if (
         !previous ||
         previous.reason !== reason ||
@@ -343,7 +359,11 @@ export const offer = internalMutation({
       }
       return view(ctx, previous);
     }
-    const { context, weeks } = await prepare(ctx, record, change);
+    const { change, context, weeks } = await prepare(
+      ctx,
+      record,
+      requestedChange,
+    );
     const versions = await Promise.all(
       [...weeks].map(async (week) => ({
         week,
