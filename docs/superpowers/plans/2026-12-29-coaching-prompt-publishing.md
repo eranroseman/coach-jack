@@ -234,7 +234,20 @@
 - [ ] Run `npm test -- scripts/hosted-acceptance-report.test.mts web/hostedAcceptanceRunner.test.ts && npm run verify:acceptance && npm run e2e:pilot -- --list`. Expect the tests and local overlay codegen to pass and six hosted cases to be listed.
 - [ ] Commit the task files as `Evaluate committed prompt revisions on hosted acceptance`.
 
-### Task 7. Verify the first activation and remove the migration fallback
+### Task 7. Automate the live prompt check
+
+**Files:** Modify `convex/coach.ts`, `convex/coachPrompts.ts`, `convex/coach.test.ts`, `scripts/coach-prompt-operator.mjs`, `web/coachPromptOperator.test.ts`, and `docs/coach-jack-pilot.md`. Regenerate tracked bindings if they change.
+
+**Interfaces:** Internal `coachPrompts.liveVerificationTarget({ targetUrl, activationId }): Promise<{ revisionId: Id<"coachPromptRevisions">; storageId: Id<"_storage">; fingerprint: string; selection: ModelSelection }>` reads only the current, reviewed activation and verifies its selection still matches runtime configuration. Internal `coach.verifyLivePrompt({ targetUrl, activationId }): Promise<{ activationId: Id<"coachPromptActivations">; revisionId: Id<"coachPromptRevisions">; fingerprint: string }>` checks the stored template and actual model connection. The operator command is `npm run prompt -- verify-live --target <deployment> --expect <activation-id>`. Hosted acceptance continues to exercise the signed-in browser and normal Coach turn. The live check uses a synthetic request with no record, session, chat history, or tools.
+
+- [ ] Add tests that require the current activation, the exact rendered synthetic prompt, the same gateway model/provider preferences as a normal turn, and no tool definitions. Assert a stale activation and an unreadable template produce zero gateway calls. Assert the CLI prints only the returned release metadata and rejects a missing activation.
+- [ ] Run `npm test -- convex/coach.test.ts web/coachPromptOperator.test.ts`. Expect failure before the check is implemented.
+- [ ] Implement the internal target query and action. Reuse template decoding and rendering, check the exact stored fingerprint, and share the model routing and request-selection check with the normal action. Send a short fixed availability prompt to the current Kilo model. Require a nonempty reply and recheck the activation and selection before returning. Sanitize gateway errors. The action issues no credentials and performs no record writes.
+- [ ] Wire the operator command and show how release scripts pass the activation ID from publish output into it. Keep the test account and Google OAuth verification on the disposable hosted suite.
+- [ ] Run `npm run verify` and `npm run verify:acceptance`. Expect both to pass, then commit the task files.
+- [ ] Deploy this reviewed bridge to the selected live target and run `verify-live` against its published activation. Require passing hosted acceptance and a passing live check before starting cleanup.
+
+### Task 8. Remove the verified migration fallback
 
 **Files:** Modify `convex/coach.ts`, `convex/coach.test.ts`, `package.json`, `biome.json`, `docs/coaching.md`, `docs/progress.md`, `docs/coach-jack-pilot.md`, `CONTRIBUTING.md`, and `README.md`. Delete `convex/coachGuidance.ts`, `scripts/build-coach-guidance.mjs`, and `scripts/coach-prompt-baseline.test.mts`. Regenerate tracked Convex bindings.
 
@@ -243,7 +256,7 @@
 - [ ] Run `npm run acceptance:hosted` from the pre-Task-1 app commit to exercise the inline baseline on authorized hosted development. Record the baseline result.
 - [ ] Run `npm run acceptance:hosted -- --prompt-source <candidate-sha> --review-minutes 45` from the committed migration release. Record template parity, release rubric outcomes, and the failed-read behavior. Require passing candidate cases and routing evidence before production activation.
 - [ ] Deploy the committed migration release to the authorized production target using the pilot runbook's existing release procedure. Check that the deployed rendering and tool behavior match the evaluated app revision and use `status` to obtain the configured selection and current activation.
-- [ ] Stage the evaluated source SHA on that exact target. Check the resulting fingerprint against the review, then `publish` using its passing reference, evaluated selection, explicit compatibility confirmation, and observed head. Record the returned revision and activation IDs. Verify the intended activation through `status` and the ordinary Coach entry point using an authorized fictional account. Keep redacted results. Begin cleanup after this verification passes.
+- [ ] Stage the evaluated source SHA on that exact target. Check the resulting fingerprint against the review, then `publish` using its passing reference, evaluated selection, explicit compatibility confirmation, and observed head. Record the returned revision and activation IDs. Confirm the intended activation through `status` and the automated live check from Task 7. Keep redacted results. Begin cleanup after this verification and hosted acceptance pass.
 - [ ] Add final cutover tests using `newPilot({initialPrompt: null})` and a historical terminal turn with no `promptRevisionId`. The historical turn fixture has a saved activity receipt.
 
   ```ts
@@ -261,4 +274,4 @@
 - [ ] Run `npm run verify && npm run verify:acceptance && npm run e2e:pilot -- --list`. Expect all local checks to pass.
 - [ ] Commit the task files as `Require an active coaching prompt revision`.
 - [ ] Run hosted acceptance on the committed cleanup release. Require passing evidence before deploying that commit.
-- [ ] Deploy the cleanup release to the authorized production target. Confirm production status and an invited fictional turn.
+- [ ] Deploy the cleanup release to the authorized production target. Confirm the active revision with the automated live check.

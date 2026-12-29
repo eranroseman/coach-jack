@@ -6,6 +6,14 @@ This repository contains the Coach Jack web app and its Convex backend. Use fict
 
 Merge branches locally into the base branch and push the base branch in the same motion; fetch before claiming something is absent from the remote.
 
+## Use existing access
+
+Retrieve logs, run IDs, deployment details, and test results through the authenticated CLI, CI, or connected tools. Resolve the live deployment from the app's configured target and confirm its exact name before writing. Use credentials in place through the service's secret store and report only setting names or status.
+
+Run authorized release checks with disposable fixtures, monitor CI through completion, and collect the redacted evidence yourself. Automate repeatable verification that would otherwise require someone to sign in or relay a result.
+
+Ask the user only for a decision, authorization, or access you still need after checking the available tools. Name the specific blocker and the smallest action that resolves it. Direct credential setup to the service's secret store.
+
 ## Design discipline
 
 Eliminate the problem > add a mechanism > add a rule.
