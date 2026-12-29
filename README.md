@@ -19,6 +19,6 @@ Verification runs the deterministic web and Convex tests, checks generated coach
 
 For interactive development, follow the [local route setup](docs/coach-jack-pilot.md#verify-locally) to run Convex and Vite. The anonymous local Convex deployment needs no access token.
 
-## Hosted pilot
+## Hosted acceptance
 
-Use the [pilot runbook](docs/coach-jack-pilot.md) to configure the development deployment and capture fictional Google sessions before running `npm run e2e:pilot`. The runbook also covers model privacy, reminder delivery, and the [coaching acceptance cases and review rubric](docs/evals.md).
+In GitHub Actions, run [Hosted acceptance](.github/workflows/hosted-acceptance.yml) from `main`. The workflow provisions a disposable development deployment and fictional test accounts. See the [pilot runbook](docs/coach-jack-pilot.md) for configuration and the [coaching evaluation rubric](docs/evals.md#recommended-release-checks) for release criteria.
