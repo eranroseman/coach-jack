@@ -218,6 +218,16 @@ function claimedTotal(text: string, expected: number, allowReceipt = false) {
     )
   )
     return false;
+  // The figure may be followed by a check-in question, but a second
+  // duration or correction makes this single-total answer ambiguous.
+  const tail = summary.slice(figures[0].index + figures[0][0].length);
+  if (
+    /\b(?:actually|correction|instead|rather|minutes?|mins?|hours?|hrs?|seconds?|secs?)\b|\d\s*[hms]\b/i.test(
+      tail,
+    ) ||
+    /\btotal(?:ed|led|s)?\s*(?::|=|is\b|was\b|of\b|\d)/i.test(tail)
+  )
+    return false;
   const prefix = lead.slice(0, figures[0].index).trim();
   return (
     !prefix ||

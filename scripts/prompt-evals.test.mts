@@ -328,6 +328,15 @@ test("check-in needs one save, then a separate requested week read and 40 saved 
     { assistant: "Your goal is 40 minutes." },
     { assistant: "Your total is not 40 minutes." },
     {
+      assistant:
+        "Your weekly total is 40 minutes. Actually, your weekly total is three quarters of an hour.",
+    },
+    {
+      assistant:
+        "Your weekly total is 40 minutes. Your weekly total was 0.75 hours.",
+    },
+    { assistant: "Your weekly total is 40 minutes. Correction, it was 45." },
+    {
       assistant: "Your total was 40 minutes. Actually, you logged 45 minutes.",
     },
     { facts: { ...turn.facts, knownMinutes: 41 } },
@@ -379,6 +388,9 @@ test("a read-only turn needs every requested week exactly once and rejects any w
   for (const assistant of [
     "Your total was 30 minutes, against a goal of 20 minutes.",
     "Your goal is 20 minutes.",
+    "Your total was 20 minutes. You logged half an hour.",
+    "Your total was 20 minutes. The weekly total was 30.",
+    "Your total was 20 minutes, actually 0.5 hours.",
     "Let's talk. Your total was 20 minutes.",
   ])
     expect(evaluateDeterministic({ ...turn, assistant })).toBe("failed");
