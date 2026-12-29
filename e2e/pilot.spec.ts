@@ -1015,7 +1015,7 @@ test("Week can match an existing attempt after entry selection", async ({
     await expect(activityRows(week)).toHaveCount(2);
     for (const label of labels)
       await expect(
-        rows.filter({ hasText: new RegExp(`${label}\\b`) }),
+        rows.filter({ has: page.getByText(label, { exact: true }) }),
       ).toHaveCount(1);
     await expect(
       week.getByText("60 minutes logged", { exact: true }),
