@@ -227,6 +227,13 @@ test("successful Convex calls with no stdout return null while failures propagat
       {},
     );
   expect(invoke("")).toBeNull();
+  expect(
+    invokeHostedFunction(() => Buffer.alloc(0), "acceptanceEvidence:snapshot", {
+      accountId: "fixture-without-record",
+      week: "2026-W51",
+      asOf: "2026-12-20",
+    }),
+  ).toBeNull();
   expect(invoke("false\n")).toBe(false);
   expect(invoke("[]\n")).toEqual([]);
   expect(() => invoke("malformed")).toThrow();
