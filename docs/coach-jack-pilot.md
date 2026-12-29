@@ -13,7 +13,7 @@ npm run verify:acceptance
 npm run e2e:pilot -- --list
 ```
 
-The first verification covers the deterministic Convex and web tests, generated guidance, TypeScript, and the frontend build. `verify:acceptance` generates Convex bindings against an anonymous local backend, then type-checks and builds the same staged app used by hosted acceptance. Its first run may download the local Convex backend. Playwright listing discovers the hosted cases without a browser or hosted settings.
+The first verification covers the deterministic Convex and web tests, TypeScript, and the frontend build. `verify:acceptance` generates Convex bindings against an anonymous local backend, then type-checks and builds the same staged app used by hosted acceptance. Its first run may download the local Convex backend. Playwright listing discovers the hosted cases without a browser or hosted settings.
 
 For a local UI and callback routing check, use a fresh checkout and start `npx convex dev` in anonymous local mode. Select the local, account-free option if prompted. Set the local deployment's required `AUTH_GOOGLE_CLIENT_ID` and `AUTH_GOOGLE_CLIENT_SECRET` to fictional placeholders via `npx convex env set` and let the watcher push again. Run `npm run dev` in another terminal and open Vite's URL. The sign-in page should offer **Continue with Google**. A request to the local HTTP Actions URL (typically `http://127.0.0.1:3211`) at `/oauth/google/callback` with no parameters should return the callback error instead of the static page. Placeholders suffice for route checks.
 
@@ -108,8 +108,7 @@ only the deployment, activation ID, revision ID and fingerprint.
 
 Keep test accounts, Google redirect and callback checks, and signed-in Coach
 turns on the disposable hosted suite. The live check creates no session or
-record and sends no history or tool definitions. Require both hosted acceptance
-and live verification to pass before removing the migration fallback.
+record and sends no history or tool definitions. On a new live deployment, stage and activate the revision that passed hosted acceptance, then run live verification before serving Coach.
 
 For a rollback, select an earlier activation with approval for the same revision
 and current model selection. If fresh evidence is required, evaluate the

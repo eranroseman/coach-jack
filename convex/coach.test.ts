@@ -865,26 +865,40 @@ test("the follow-up weekly tool result keeps private notes in the browser record
   ).toBe(notes);
 });
 
-test("an uninitialized deployment forwards migration guidance", async () => {
+test("a fresh deployment without an active prompt fails before inference", async () => {
   const { send } = await setup("", null);
-  const fetch = script(
-    { name: "readWeek", args: { week: "invalid" } },
-    "Hello",
+  const fetch = script("Hello");
+  expect(await send()).toMatchObject({
+    failed: true,
+    text: "Chat is temporarily unavailable. Try again later.",
+  });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("an old receipt stays recoverable after strict cutover", async () => {
+  const { alice, send, turn, t } = await setup("", null);
+  await alice.mutation(internal.coachTurns.reserve, {
+    ...turn,
+    consentVersion: 1,
+    sequence: 1,
+  });
+  const [savedReceipt] = await alice.mutation(
+    internal.coachTurns.saveActivities,
+    {
+      ...turn,
+      activities: [walk],
+    },
   );
-  await send("Hello");
-  const prompt = JSON.parse(String(fetch.mock.calls[0][1].body)).messages[0]
-    .content;
-  expect(
-    JSON.parse(
-      JSON.parse(String(fetch.mock.calls[1][1].body)).messages.at(-1).content,
-    ),
-  ).toEqual({ error: "Operation unavailable. Do not claim success." });
-  expect(prompt).toContain("Onboarding");
-  expect(prompt).toContain("reflect both sides in their own terms");
-  expect(prompt).toContain("Ask permission before offering unsolicited advice");
-  expect(
-    prompt.match(/CSV|evaluation|expected responses/i)?.[0],
-  ).toBeUndefined();
+  await alice.mutation(internal.coachTurns.finish, { ...turn, failed: false });
+  const historical = await t.run(({ db }) => db.query("coachTurns").unique());
+  expect(historical).toBeTruthy();
+  expect(historical).not.toHaveProperty("promptRevisionId");
+  const fetch = script();
+  expect(await send()).toMatchObject({
+    recovered: true,
+    receipts: [savedReceipt],
+  });
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 test("repeated batches reject changed contents and lengths", async () => {

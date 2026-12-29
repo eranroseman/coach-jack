@@ -50,11 +50,11 @@ When reflecting on a week, distinguish a linked attempt with no reported duratio
 
 Consider three planned 30-minute walks. On Monday the person takes the agreed 10-minute indoor walk because it rains. On Wednesday they walk for 10 minutes without using the fallback. Friday has no entry. On Saturday they go dancing for 25 minutes.
 
-| Measure | What the coach can say |
-| --- | --- |
-| Plan adherence | Of the three planned walks, one is fulfilled, one is partially completed and one has an unknown outcome. Accepting dancing as a substitution for Friday changes the result to two fulfilled and one partial. |
-| Total physical activity | The two walks and the dance session total 45 minutes either way. |
-| Consistency | One week says little. Over four or twelve weeks, the coach can point to weeks with recorded activity and returns after interruptions. |
+| Measure                 | What the coach can say                                                                                                                                                                                       |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Plan adherence          | Of the three planned walks, one is fulfilled, one is partially completed and one has an unknown outcome. Accepting dancing as a substitution for Friday changes the result to two fulfilled and one partial. |
+| Total physical activity | The two walks and the dance session total 45 minutes either way.                                                                                                                                             |
+| Consistency             | One week says little. Over four or twelve weeks, the coach can point to weeks with recorded activity and returns after interruptions.                                                                        |
 
 The coach describes consistency through these observations. A streak or composite score would hide the very return after a hard week that this coaching is meant to support.
 

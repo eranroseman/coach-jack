@@ -11,7 +11,6 @@
 import type * as activities from "../activities.js";
 import type * as auth from "../auth.js";
 import type * as coach from "../coach.js";
-import type * as coachGuidance from "../coachGuidance.js";
 import type * as coachPrompts from "../coachPrompts.js";
 import type * as coachTurns from "../coachTurns.js";
 import type * as coachingFacts from "../coachingFacts.js";
@@ -41,7 +40,6 @@ declare const fullApi: ApiFromModules<{
   activities: typeof activities;
   auth: typeof auth;
   coach: typeof coach;
-  coachGuidance: typeof coachGuidance;
   coachPrompts: typeof coachPrompts;
   coachTurns: typeof coachTurns;
   coachingFacts: typeof coachingFacts;

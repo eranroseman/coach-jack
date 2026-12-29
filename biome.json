@@ -10,7 +10,6 @@
       "**",
       "!!**/node_modules",
       "!!convex/_generated",
-      "!!convex/coachGuidance.ts",
       "!!package-lock.json",
       "!!skills-lock.json",
       "!!.agents",
@@ -58,12 +57,6 @@
   "overrides": [
     {
       "includes": ["prompts/coach-system.md"],
-      "formatter": {
-        "enabled": false
-      }
-    },
-    {
-      "includes": ["docs/coaching.md", "docs/progress.md"],
       "formatter": {
         "enabled": false
       }
