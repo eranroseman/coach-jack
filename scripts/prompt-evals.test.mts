@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { cp, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import {
   nextCapture,
   retryPassed,
@@ -450,5 +450,111 @@ test("interrupt closes Chromium once, blocks the run and returns control to host
     ).rejects.toThrow("Interrupted");
     expect(events).toEqual(["close", "hosted cleanup"]);
     expect(signals.eventNames()).toEqual([]);
+  }
+});
+
+test("an interrupted case deletes and checks its record through a fresh session before browser shutdown", async () => {
+  const { EventEmitter } = await import("node:events");
+  const signals = new EventEmitter();
+  const { Scenario, withPrivateBrowser, runScenarios, browserCaseIds } =
+    await import("./prompt-browser.mts");
+  const record = await import("../e2e/fixtures/record.ts");
+  const events: string[] = [];
+  const fresh = {} as import("@playwright/test").Page;
+  const browser = {
+    contexts: () =>
+      events.includes("abort active tab")
+        ? []
+        : [
+            {
+              close: async () => {
+                events.push("abort active tab");
+              },
+            },
+          ],
+    close: async () => {
+      events.push("close browser");
+    },
+  } as unknown as import("@playwright/test").Browser;
+  const ctx = {
+    fixtures: new Map([[browserCaseIds[0], "fictional"]]),
+    candidate: {
+      revisionId: "r",
+      fingerprint: "f",
+      appCommit: "a",
+      model: "m",
+    },
+    invoke: () => {
+      events.push("verify");
+      return null;
+    },
+    accounts: {
+      [browserCaseIds[0]]: { username: "fictional", password: "fixture" },
+    },
+    baseUrl: "https://fixture.example.test",
+  } satisfies EvalContext;
+  try {
+    vi.spyOn(Scenario.prototype, "start").mockImplementation(async function (
+      this: InstanceType<typeof Scenario>,
+    ) {
+      events.push("start");
+      this.page = {} as import("@playwright/test").Page;
+      signals.emit("SIGINT");
+    });
+    vi.spyOn(Scenario.prototype, "session").mockImplementation(async () => {
+      events.push("reopen");
+      signals.emit("SIGINT");
+      return fresh;
+    });
+    vi.spyOn(record, "discardRecord").mockImplementation(async (page) => {
+      expect(page).toBe(fresh);
+      events.push("delete");
+    });
+    await expect(
+      withPrivateBrowser(
+        (b, signal) => runScenarios(ctx, b, signal),
+        signals,
+        async () => browser,
+      ).finally(() => events.push("hosted cleanup")),
+    ).rejects.toThrow("Interrupted");
+    expect(events).toEqual([
+      "start",
+      "abort active tab",
+      "reopen",
+      "delete",
+      "verify",
+      "close browser",
+      "hosted cleanup",
+    ]);
+    expect(signals.eventNames()).toEqual([]);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+test("an interrupted cleanup gets a bounded browser lifetime", async () => {
+  const { EventEmitter } = await import("node:events");
+  const signals = new EventEmitter();
+  const { withPrivateBrowser } = await import("./prompt-browser.mts");
+  const close = vi.fn(async () => {});
+  vi.useFakeTimers();
+  try {
+    await expect(
+      withPrivateBrowser(
+        async () => {
+          signals.emit("SIGTERM");
+          expect(close).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(45000);
+          expect(close).toHaveBeenCalledTimes(1);
+        },
+        signals,
+        async () =>
+          ({ close }) as unknown as import("@playwright/test").Browser,
+      ),
+    ).rejects.toThrow("Interrupted");
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(signals.eventNames()).toEqual([]);
+  } finally {
+    vi.useRealTimers();
   }
 });

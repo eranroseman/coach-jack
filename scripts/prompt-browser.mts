@@ -443,22 +443,26 @@ const cases: Partial<Record<CaseId, Case>> = {
 
 export const browserCaseIds = Object.keys(cases) as CaseId[];
 export async function withPrivateBrowser<T>(
-  run: (browser: Browser) => Promise<T>,
+  run: (browser: Browser, signal: AbortSignal) => Promise<T>,
   signals: EventEmitter = process,
   launch: typeof chromium.launch = (options) => chromium.launch(options),
 ) {
   const names = ["SIGINT", "SIGTERM", "SIGHUP"];
   let browser: Browser | undefined;
   let closing: Promise<void> | undefined;
-  let interrupted = false;
+  const controller = new AbortController();
+  let deadline: NodeJS.Timeout | undefined;
   function close() {
     closing ??= browser?.close();
     return closing;
   }
   function interrupt() {
-    interrupted = true;
-    // The awaited close in finally propagates any cleanup failure.
-    void close()?.catch(() => {});
+    if (controller.signal.aborted) return;
+    controller.abort(new Error("Interrupted private browser run."));
+    // Leave time for authenticated record deletion before forcing shutdown.
+    deadline = setTimeout(() => {
+      void close()?.catch(() => {});
+    }, 45000);
   }
   for (const signal of names) signals.on(signal, interrupt);
   try {
@@ -477,42 +481,58 @@ export async function withPrivateBrowser<T>(
       handleSIGTERM: false,
       handleSIGHUP: false,
     });
-    if (interrupted) throw new Error("Interrupted private browser run.");
-    const result = await run(browser);
+    controller.signal.throwIfAborted();
+    const result = await run(browser, controller.signal);
     await close();
-    if (interrupted) throw new Error("Interrupted private browser run.");
+    controller.signal.throwIfAborted();
     return result;
   } finally {
     try {
       await close();
     } finally {
+      clearTimeout(deadline);
       for (const signal of names) signals.off(signal, interrupt);
     }
   }
 }
 
 export async function runBrowserCases(ctx: EvalContext) {
-  return withPrivateBrowser(async (browser) => {
-    const turns: BrowserTurn[] = [];
-    for (const id of browserCaseIds) {
-      const s = new Scenario(ctx, browser, id);
+  return withPrivateBrowser((browser, signal) =>
+    runScenarios(ctx, browser, signal),
+  );
+}
+
+export async function runScenarios(
+  ctx: EvalContext,
+  browser: Browser,
+  signal: AbortSignal,
+) {
+  const turns: BrowserTurn[] = [];
+  for (const id of browserCaseIds) {
+    signal.throwIfAborted();
+    const s = new Scenario(ctx, browser, id);
+    const cancel = () => {
+      for (const context of browser.contexts())
+        void context.close().catch(() => {});
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      await s.start();
+      signal.throwIfAborted();
+      await cases[id]?.(s);
+      turns.push(...s.turns);
+    } finally {
+      signal.removeEventListener("abort", cancel);
       try {
-        await s.start();
-        await cases[id]?.(s);
-        turns.push(...s.turns);
-      } finally {
-        try {
-          if (s.page) {
-            await discardRecord(s.page);
-            expect(s.snapshot()).toBeNull();
-          }
-        } finally {
-          await Promise.all(
-            browser.contexts().map((context) => context.close()),
-          );
+        const page = signal.aborted ? await s.session() : s.page;
+        if (page) {
+          await discardRecord(page);
+          expect(s.snapshot()).toBeNull();
         }
+      } finally {
+        await Promise.all(browser.contexts().map((context) => context.close()));
       }
     }
-    return turns;
-  });
+  }
+  return turns;
 }
