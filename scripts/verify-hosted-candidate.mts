@@ -40,6 +40,11 @@ export function verifyHostedCandidate(
     sourceCommit?: string;
     fingerprint?: string;
     visibility?: string;
+    backfill?: {
+      dryRun?: { eligible?: number; inserted?: number };
+      apply?: { eligible?: number; inserted?: number };
+      replay?: { eligible?: number; inserted?: number };
+    };
   };
   try {
     if (lines.length !== 1) throw new Error();
@@ -62,6 +67,19 @@ export function verifyHostedCandidate(
   ) {
     throw new Error(
       "Hosted evidence does not match the exact app and prompt candidate.",
+    );
+  }
+  const { dryRun, apply, replay } = evidence.backfill ?? {};
+  if (
+    dryRun?.eligible !== 1 ||
+    dryRun.inserted !== 0 ||
+    apply?.eligible !== 1 ||
+    apply.inserted !== 1 ||
+    replay?.eligible !== 0 ||
+    replay.inserted !== 0
+  ) {
+    throw new Error(
+      "Missing successful hosted legacy decline migration evidence.",
     );
   }
   return evidence.fingerprint;

@@ -410,6 +410,8 @@ async function checkVisibility(cloudUrl, account) {
       ["action", "coach:verifyLivePrompt"],
       ["mutation", "planDeclines:backfill"],
       ["mutation", "planDeclines:decline"],
+      ["mutation", "acceptanceDecisions:seedLegacyDecline"],
+      ["mutation", "acceptanceDecisions:cleanupLegacyDecline"],
     ]) {
       try {
         await client[method](ref(name), {});
@@ -619,18 +621,28 @@ async function main() {
           true,
         ),
       browser: async () => {
+        const invoke = (name, args) =>
+          JSON.parse(convex(["run", name, JSON.stringify(args)]).toString());
         const { rehearseHostedBackfill } = await import(
           "./hosted-backfill.mts"
         );
-        backfill = rehearseHostedBackfill((args) =>
-          JSON.parse(
-            convex([
-              "run",
-              "planDeclines:backfill",
-              JSON.stringify(args),
-            ]).toString(),
-          ),
-        );
+        const fixture = invoke("acceptanceDecisions:seedLegacyDecline", {});
+        try {
+          backfill = rehearseHostedBackfill(
+            (args) => invoke("planDeclines:backfill", args),
+            1,
+          );
+        } finally {
+          let clean = false;
+          for (let attempt = 0; !clean && attempt < 15; attempt++) {
+            clean = invoke("acceptanceDecisions:cleanupLegacyDecline", fixture);
+            if (!clean) await delay(1000);
+          }
+          if (!clean) {
+            // biome-ignore lint/correctness/noUnsafeFinally: Acceptance requires confirmed fixture purge.
+            throw new Error("Could not confirm legacy fixture cleanup.");
+          }
+        }
         run(
           directory,
           "npx",
