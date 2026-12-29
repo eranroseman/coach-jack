@@ -42,6 +42,7 @@ test("the hosted report preserves only the redacted save evidence from a failed 
   expect(formatPlaywrightReport(suites)).toEqual([
     "failed shared week (pilot.spec.ts:151)",
     `  Shared-week save evidence ${evidence}`,
+    "  Disposable browser record or context cleanup failed.",
   ]);
 });
 

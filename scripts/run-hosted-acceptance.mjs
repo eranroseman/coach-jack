@@ -351,7 +351,7 @@ async function provision(directory, project, runId) {
   };
 }
 
-async function provisionAccounts(cloudUrl, runId, bindProfile) {
+async function provisionAccounts(cloudUrl, bindProfile) {
   const [{ ConvexHttpClient }, { makeFunctionReference }] = await Promise.all([
     import("convex/browser"),
     import("convex/server"),
@@ -362,9 +362,18 @@ async function provisionAccounts(cloudUrl, runId, bindProfile) {
   );
   const signOut = makeFunctionReference("auth:signOut");
   const accounts = {};
-  for (const role of ["alice", "bob", "uninvited"]) {
+  const personas = {
+    alice: "alice",
+    bob: "bob",
+    uninvited: "uninvited",
+    shared: "alice",
+    decisions: "alice",
+    reflections: "alice",
+    duration: "alice",
+  };
+  for (const [role, persona] of Object.entries(personas)) {
     const account = {
-      username: `${role}-${runId}`,
+      username: `${persona}-${randomUUID()}`,
       password: randomBytes(32).toString("base64url"),
     };
     const { userId, refreshToken } = await client
@@ -643,6 +652,7 @@ async function main() {
             throw new Error("Could not confirm legacy fixture cleanup.");
           }
         }
+        console.log("Hosted legacy decline rehearsal and purge passed.");
         run(
           directory,
           "npx",
@@ -653,7 +663,6 @@ async function main() {
 
         const accounts = await provisionAccounts(
           cloudUrl,
-          runId,
           (userId, username) => {
             convex([
               "run",
@@ -662,9 +671,9 @@ async function main() {
             ]);
           },
         );
-        const addresses = [accounts.alice, accounts.bob].map(
-          ({ username }) => `${username}@example.test`,
-        );
+        const addresses = Object.entries(accounts)
+          .filter(([role]) => role !== "uninvited")
+          .map(([, { username }]) => `${username}@example.test`);
         const setInvite = (email, enabled) =>
           convex([
             "run",

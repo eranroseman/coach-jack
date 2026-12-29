@@ -59,6 +59,9 @@ export function formatPlaywrightReport(
       `${result?.status ?? "missing"} ${spec.title}${failure}${timing}`,
     );
     for (const { type, description } of result?.annotations ?? []) {
+      if (type === "cleanup") {
+        lines.push("  Disposable browser record or context cleanup failed.");
+      }
       if (
         type === "shared-week-save" &&
         description &&
