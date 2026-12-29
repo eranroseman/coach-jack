@@ -1,3 +1,4 @@
+import { evidenceTables } from "./coachEvidenceTables";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
@@ -154,6 +155,7 @@ export const mailRequest = v.object({
 });
 
 export default defineSchema({
+  ...evidenceTables(turnFields),
   coachPromptActivations: defineTable({
     ...activationFields,
     proof: v.union(approvalProof, v.object({ kind: v.literal("candidate") })),

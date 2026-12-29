@@ -2,8 +2,8 @@ import { test, vi, expect } from "vitest";
 import { api, internal } from "./_generated/api";
 import { newPilot, startFixtureRecord } from "./test.setup";
 
-test("real SDK preserves replies and privately projects registered calls only", async () => {
-  const { t, alice, bob, aliceId } = await newPilot();
+async function fixture(interrupt = false) {
+  const { t, alice, bob, aliceId, initialRevision } = await newPilot();
   const aliceRecord = await startFixtureRecord(alice);
   const bobRecord = await startFixtureRecord(bob);
   const evidence = internal.acceptanceEvidence;
@@ -12,6 +12,7 @@ test("real SDK preserves replies and privately projects registered calls only", 
   let count = 0;
   vi.stubGlobal("fetch", async () => {
     const read = count++ % 2 === 0;
+    if (!read && interrupt) return new Response(null, { status: 400 });
     return Response.json({
       id: `upstream-${count}`,
       model: "fake",
@@ -50,6 +51,22 @@ test("real SDK preserves replies and privately projects registered calls only", 
     consentVersion: 1,
     messages: [{ role: "user" as const, content: "private-fixture-sentinel" }],
   };
+  return {
+    t,
+    alice,
+    bob,
+    aliceId,
+    aliceRecord,
+    bobRecord,
+    args,
+    evidence,
+    initialRevision,
+  };
+}
+
+test("real SDK preserves replies and privately projects registered calls only", async () => {
+  const { t, alice, bob, aliceId, aliceRecord, bobRecord, args, evidence } =
+    await fixture();
   const before = await bob.action(api.coach.sendTurn, {
     ...args,
     recordId: bobRecord,
@@ -120,4 +137,26 @@ test("real SDK preserves replies and privately projects registered calls only", 
   }
   expect(await t.mutation(evidence.purge, {})).toBe(true);
   expect(await t.query(evidence.read, { accountId: aliceId })).toEqual([]);
+});
+
+test("an interrupted coaching turn keeps one partial capture until purge", async () => {
+  const { t, alice, aliceId, aliceRecord, args, evidence, initialRevision } =
+    await fixture(true);
+  const request = { ...args, recordId: aliceRecord };
+  expect(await alice.action(api.coach.sendTurn, request)).toMatchObject({
+    failed: true,
+  });
+  await alice.action(api.coach.sendTurn, request);
+  const read = () => t.query(evidence.read, { accountId: aliceId });
+  expect(await read()).toMatchObject([
+    {
+      recordId: aliceRecord,
+      conversationId: args.conversationId,
+      turnId: args.turnId,
+      revisionId: initialRevision!.revisionId,
+      steps: [{ ordinal: 1, finish: "tool-calls" }],
+    },
+  ]);
+  expect(await t.mutation(evidence.purge, {})).toBe(true);
+  expect(await read()).toEqual([]);
 });

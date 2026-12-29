@@ -358,6 +358,7 @@ export const sendTurn = action({
         messages,
         system,
         tools,
+        ...coachToolEvidence.captureOptions?.(ctx, turn),
         stopWhen: isStepCount(6),
       });
       reply = result.text.trim();

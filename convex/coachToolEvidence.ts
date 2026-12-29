@@ -1,10 +1,3 @@
-import type { StepResult, ToolSet } from "ai";
+import type { CoachEvidence } from "./coachEvidenceTypes";
 
-// The hosted acceptance runner overlays this module in the disposable app.
-export const coachToolEvidence: {
-  onTurn?(
-    sequence: number,
-    steps: readonly Pick<StepResult<ToolSet>, "toolCalls" | "toolResults">[],
-    toolNames: readonly string[],
-  ): void;
-} = {};
+export const coachToolEvidence: CoachEvidence = {};

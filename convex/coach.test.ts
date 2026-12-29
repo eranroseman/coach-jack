@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { ACTIVITY_RECEIPT_BATCH_SIZE } from "./domain/activityLimits";
+import schema from "./schema";
 import { newPilot, startFixtureRecord } from "./test.setup";
 import { seedWeek45 } from "./weekFixtures";
 import * as weekly from "./weekly";
@@ -1497,4 +1498,21 @@ test("an exact typed refusal is idempotent and leaves an incompatible link intac
       await alice.query(api.weekly.get, { ...summary.args, asOf: walk.date })
     ).planned.find((item) => item.id === mondayId)?.outcome,
   ).toMatchObject({ reason: "incompatible_link", activityId: indoorId });
+});
+
+test("production turns emit no evidence and install no private tables", async () => {
+  const { send } = await setup();
+  script("done");
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  try {
+    expect((await send()).text).toBe("done");
+    expect(log).not.toHaveBeenCalled();
+    expect(
+      Object.keys(schema.tables).filter((name) =>
+        name.startsWith("acceptance"),
+      ),
+    ).toEqual([]);
+  } finally {
+    log.mockRestore();
+  }
 });

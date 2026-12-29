@@ -1,6 +1,13 @@
 // @vitest-environment node
 import { spawnSync } from "node:child_process";
-import { cp, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import {
+  cp,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, vi } from "vitest";
@@ -176,7 +183,24 @@ test("acceptance instrumentation is private and leaves the source intact", async
     await cp("package.json", join(directory, "package.json"));
     const runner = "../scripts/run-hosted-acceptance.mjs";
     const { stagePromptCapture } = await import(runner);
+    const staged = join(directory, "convex");
+    await writeFile(
+      join(staged, "coach.ts"),
+      originalBefore.replace("stopWhen:", "stopWhen :"),
+    );
+    const before = new Map<string, Buffer>();
+    for (const name of ["coach.ts", "coachTurns.ts", "schema.ts"]) {
+      const file = join(staged, name);
+      before.set(file, await readFile(file));
+    }
+    await cp(
+      "scripts/hosted-acceptance/convex/coachToolEvidence.ts",
+      join(staged, "coachToolEvidence.ts"),
+    );
     await stagePromptCapture(directory);
+    for (const [file, original] of before) {
+      expect(await readFile(file)).toEqual(original);
+    }
     const result = spawnSync(
       process.execPath,
       [

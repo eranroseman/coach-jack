@@ -1,13 +1,9 @@
-import type { StepResult, ToolSet } from "ai";
+import type { CoachEvidence } from "./coachEvidenceTypes";
 
 type Status = "ok" | "unavailable" | "no_result";
 
-export const coachToolEvidence = {
-  onTurn(
-    sequence: number,
-    steps: readonly Pick<StepResult<ToolSet>, "toolCalls" | "toolResults">[],
-    toolNames: readonly string[],
-  ): void {
+export const coachToolEvidence: CoachEvidence = {
+  onTurn(sequence, steps, toolNames) {
     const resultStatuses = new Map<string, Status>();
     for (const step of steps) {
       for (const { toolCallId, output } of step.toolResults) {

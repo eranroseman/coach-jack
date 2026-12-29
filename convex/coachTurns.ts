@@ -1,3 +1,4 @@
+import { coachToolEvidence } from "./coachToolEvidence";
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
@@ -181,6 +182,12 @@ export const reserve = internalMutation({
         (await ctx.db.get("coachPromptRevisions", activation.revisionId))
           ?.storageId ?? null,
     };
+    await coachToolEvidence.onReserve?.(
+      ctx,
+      record.accountId,
+      turn,
+      prompt?.revisionId,
+    );
     const id = await ctx.db.insert("coachTurns", {
       ...turn,
       promptRevisionId: prompt?.revisionId,

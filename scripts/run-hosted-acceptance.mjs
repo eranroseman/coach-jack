@@ -127,55 +127,22 @@ async function prepareHostedDependencies(directory) {
 
 export async function stagePromptCapture(directory) {
   const convex = join(directory, "convex");
-  for (const file of [
-    "acceptanceEvidence.ts",
-    "acceptanceEvidence.test.ts",
-    "acceptanceProjection.ts",
+  await cp(
+    join(convex, "coachToolEvidence.ts"),
+    join(convex, "pilotToolEvidence.ts"),
+  );
+  for (const [source, target] of [
+    ["acceptanceEvidence.ts", "acceptanceEvidence.ts"],
+    ["acceptanceEvidence.test.ts", "acceptanceEvidence.test.ts"],
+    ["acceptanceProjection.ts", "acceptanceProjection.ts"],
+    ["acceptanceToolEvidence.ts", "coachToolEvidence.ts"],
+    ["acceptanceTables.ts", "coachEvidenceTables.ts"],
   ]) {
     await cp(
-      join(root, "scripts/hosted-acceptance/convex", file),
-      join(convex, file),
+      join(root, "scripts/hosted-acceptance/convex", source),
+      join(convex, target),
     );
   }
-  await update(
-    join(convex, "schema.ts"),
-    "export default defineSchema({",
-    `import { projectedStep } from "./acceptanceProjection";
-export default defineSchema({
-  acceptanceFixtures: defineTable({accountId:v.id("users")}).index("by_account",["accountId"]),
-  acceptanceTurns: defineTable({
-    accountId:v.id("users"), ...turnFields,
-    revisionId:v.union(v.id("coachPromptRevisions"),v.null()),
-    steps:v.array(projectedStep)
-  }).index("by_turn",["accountId","recordId","conversationId","turnId"]),`,
-  );
-  await update(
-    join(convex, "coachTurns.ts"),
-    "export const reserve = internalMutation({",
-    `import { expectTurn } from "./acceptanceEvidence";
-export const reserve = internalMutation({`,
-  );
-  await update(
-    join(convex, "coachTurns.ts"),
-    'const id = await ctx.db.insert("coachTurns", {',
-    `await expectTurn(ctx,record.accountId,turn,prompt?.revisionId);
-    const id = await ctx.db.insert("coachTurns", {`,
-  );
-  await update(
-    join(convex, "coach.ts"),
-    "export const sendTurn = action({",
-    `import { projectStep } from "./acceptanceProjection";
-export const sendTurn = action({`,
-  );
-  await update(
-    join(convex, "coach.ts"),
-    "stopWhen: isStepCount(6),",
-    `stopWhen: isStepCount(6),
-        include: { responseBody: true },
-        onStepEnd: async (step) => {
-          await ctx.runMutation(internal.acceptanceEvidence.capture, {...turn, step: projectStep(step)});
-        },`,
-  );
 }
 
 async function prepare(directory, appCommit, capture) {
@@ -221,7 +188,9 @@ async function prepare(directory, appCommit, capture) {
     {
       recursive: true,
       filter: (path) =>
-        !/\/acceptance(?:Evidence|Projection)(?:\.test)?\.ts$/.test(path),
+        !/\/acceptance(?:Evidence|Projection|ToolEvidence|Tables)(?:\.test)?\.ts$/.test(
+          path,
+        ),
     },
   );
   if (capture) await stagePromptCapture(directory);

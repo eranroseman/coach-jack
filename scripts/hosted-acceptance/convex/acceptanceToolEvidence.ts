@@ -1,0 +1,21 @@
+import { internal } from "./_generated/api";
+import { expectTurn } from "./acceptanceEvidence";
+import { projectStep } from "./acceptanceProjection";
+import type { CoachEvidence } from "./coachEvidenceTypes";
+import { coachToolEvidence as pilotToolEvidence } from "./pilotToolEvidence";
+
+export const coachToolEvidence: CoachEvidence = {
+  onTurn: pilotToolEvidence.onTurn,
+  onReserve: expectTurn,
+  captureOptions(ctx, turn) {
+    return {
+      include: { responseBody: true },
+      async onStepEnd(step) {
+        await ctx.runMutation(internal.acceptanceEvidence.capture, {
+          ...turn,
+          step: projectStep(step),
+        });
+      },
+    };
+  },
+};
