@@ -216,3 +216,27 @@ test("the hosted runner requires explicit confirmation of private cleanup", asyn
   for (const missing of [false, null, undefined, "true"])
     expect(() => purgePromptEvidence(() => missing)).toThrow("unconfirmed");
 });
+
+test("successful Convex calls with no stdout return null while failures propagate", async () => {
+  const runner = "../scripts/run-hosted-acceptance.mjs";
+  const { invokeHostedFunction } = await import(runner);
+  const invoke = (output: string) =>
+    invokeHostedFunction(
+      () => Buffer.from(output),
+      "acceptanceEvidence:register",
+      {},
+    );
+  expect(invoke("")).toBeNull();
+  expect(invoke("false\n")).toBe(false);
+  expect(invoke("[]\n")).toEqual([]);
+  expect(() => invoke("malformed")).toThrow();
+  expect(() =>
+    invokeHostedFunction(
+      () => {
+        throw new Error("CLI failed");
+      },
+      "acceptanceEvidence:snapshot",
+      {},
+    ),
+  ).toThrow("CLI failed");
+});

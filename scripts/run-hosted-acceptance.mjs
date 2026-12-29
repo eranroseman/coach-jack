@@ -610,6 +610,12 @@ export async function evaluateCandidate({
   };
 }
 
+export function invokeHostedFunction(convex, name, args) {
+  // The Convex CLI emits no stdout for a successful null result.
+  const output = convex(["run", name, JSON.stringify(args)]).toString();
+  return output === "" ? null : JSON.parse(output);
+}
+
 export function purgePromptEvidence(invoke) {
   for (let i = 0; i < 20; i++) {
     const clean = invoke("acceptanceEvidence:purge", {});
@@ -792,8 +798,7 @@ async function main() {
       browser: async (candidate) => {
         deployMs = performance.now() - deployStart;
         const backfillStart = performance.now();
-        const invoke = (name, args) =>
-          JSON.parse(convex(["run", name, JSON.stringify(args)]).toString());
+        const invoke = (name, args) => invokeHostedFunction(convex, name, args);
         const { rehearseHostedBackfill } = await import(
           "./hosted-backfill.mts"
         );
