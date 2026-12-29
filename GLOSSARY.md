@@ -20,27 +20,26 @@ _Avoid_: Target
 A circumstance that makes an activity harder to carry out, such as an unpredictable shift schedule.
 
 **Weekly plan**:
-The activities the person chooses for a particular week in pursuit of an activity goal.
-_Avoid_: Workout prescription
+An action plan for a particular week that describes the activities the person chooses in pursuit of an activity goal.
 
-**Planning history**:
-The weeks covered by the original weekly plans, the latest agreed dates of planned activities and the dates of completed activities after corrections. A walk moved from week 52 to week 50 and back counts only toward week 52.
+**Weeks with plans or logged activity**:
+The weeks represented in a coaching record by weekly plans, planned activities or logged activities.
+_Avoid_: Planning history
 
 **Planned activity**:
-An activity the person intends to do as part of a weekly plan, such as a walk after lunch on Wednesday.
-_Avoid_: Commitment
+An action step the person intends to take as part of a weekly plan, such as a walk after lunch on Wednesday.
 
-**Pending proposal**:
-A specific change to a weekly plan or activity goal that the person is
-considering, together with the reason for suggesting it. The proposal stays
-open if the coach's reply is interrupted, and the plan or goal stands until the
-person agrees.
+**Proposed plan or goal change**:
+A suggested change to a weekly plan or activity goal, with a reason, that awaits the person's agreement.
 
 **FITT**:
-The frequency, intensity, time and type of an activity. Time means duration; the schedule describes when it happens.
+A framework for describing an activity by its frequency, intensity, time (duration) and type.
+
+**Coping plan**:
+A plan for handling an anticipated barrier to carrying out an activity.
 
 **Fallback**:
-A coping plan that specifies an alternative activity for a particular barrier, such as walking indoors if it rains. Completing the agreed alternative when that barrier arises fulfills the planned activity.
+An alternative activity agreed in advance as part of a coping plan, such as walking indoors if it rains.
 
 ### Activity and progress
 
@@ -48,90 +47,78 @@ A coping plan that specifies an alternative activity for a particular barrier, s
 An activity the person actually did, whether or not it was in the weekly plan.
 
 **Log**:
-To save a completed activity to the coaching record, such as a walk the person just mentioned. A quick log is a request that ends once the activity is saved.
+To save a completed activity to the coaching record, such as a walk the person just mentioned.
 _Avoid_: Record (as a verb)
 
-**Activity receipt**:
-Confirmation that a completed activity was logged or removed. The person can
-see the receipt as soon as the change is saved, even if they stop waiting for
-the coach's reply.
+**Activity log confirmation**:
+A message confirming that a completed activity was logged or removed.
+_Avoid_: Activity receipt
 
-**Outcome**:
-What became of a planned activity: fulfilled, partial, skipped or unknown.
+**Planned activity status**:
+The current assessment of what happened to a planned activity. The status can be fulfilled, partial, skipped or unknown.
 
 **Partial completion**:
-An outcome in which the person did some of a planned activity without fulfilling it. The activity they did counts toward total physical activity.
+An attempt that fulfills only part of a planned activity, such as walking for 10 of the planned 30 minutes.
 
 **Rescheduled activity**:
-A planned activity whose latest agreed week, date, time of day or schedule
-differs from the original weekly plan. It counts only toward the latest agreed
-week, even when the day is still open.
+A planned activity whose latest agreed schedule differs from the original weekly plan.
 
 **Substitution**:
-A different activity that the person agrees fulfills a planned activity, such as counting a dance session in place of a walk.
+A different activity the person agrees can fulfill a planned activity, such as counting a dance session toward a planned walk.
 
 **Plan adherence**:
-How much of the weekly plan the person fulfilled, including substitutions they accepted.
+The planned activity statuses for the week's agreed plan.
 
-**Activity follow-up**:
-A question about what happened to a planned activity. Reporting a walk without its duration can settle that question, but correcting an accepted substitution can reopen it.
+**Planned activity follow-up**:
+A question about what happened to a particular planned activity.
 
 **Total physical activity**:
 All physical activity the person did, including movement at work, household chores, active travel and leisure, whether planned or unplanned.
 
 **Consistency**:
 How regularly the person is active over time, including how they return after interruptions.
-_Avoid_: Streak, consistency score
 
 ### Coaching conversations
 
 **Coaching conversation**:
-A sequence of coaching turns that share a conversation history. After renewed
-consent, the person starts a fresh conversation with the same coaching record.
+A series of exchanges between the person and the coach in one chat.
 
 **Coaching turn**:
-One message from the person, the actions the coach takes in response and the
-reply, if any. Retrying an interrupted request belongs to the same turn.
+One message from the person and any actions or reply from the coach in response.
 
 **Motivational interviewing**:
-A collaborative conversation that helps a person explore their own reasons for change and decide how to act on them.
+A collaborative, goal-oriented approach to conversation that draws out the person's own reasons for change and supports their autonomy in deciding whether and how to act.
 
-**Onboarding**:
-The initial conversation about the person's circumstances, motivations and activity goals that leads to their first weekly plan.
+**Coaching intake**:
+The process of learning about the person's circumstances, motivations and activity goals to help them make their first weekly plan. It can span several conversations.
 
 **Reflective listening**:
-The coach's practice of putting what they heard into words so the person can confirm or correct it. A reflection is one such statement by the coach.
+The coach's practice of listening for what the person is communicating and offering a reflection to check that understanding.
+
+**Reflection**:
+A statement from the coach that conveys their understanding of the person's words, feelings or meaning.
 
 **Self-reflection**:
 The person's account of how an activity or a week went and what they learned from it.
-_Avoid_: Reflection
 
 **Weekly check-in**:
 A conversation in which the person and coach review what happened, explore what helped or got in the way, and decide what to keep or change for the coming week.
-_Avoid_: Progress report
 
-**Weekly review**:
+**Weekly check-in responses**:
 The person's answers saved from a weekly check-in, such as what helped and what got in the way.
 
+### Coaching record and consent
+
 **Coaching record**:
-The person's account of their motivation, activity goals, preferences, constraints, barriers, weekly plans, completed activities and self-reflections over time.
-_Avoid_: Chat history
+The saved information that supports coaching over time, including the person's circumstances, motivations, preferences, goals, weekly plans, logged activities, weekly check-in responses and self-reflections.
 
-**First-save consent**:
-The person's agreement to start a coaching record after reviewing hosted storage and what the model gateway and inference provider receive. Starting again after deletion requires fresh, explicit agreement.
+**Consent to start a coaching record**:
+The person's agreement to create a coaching record after learning how their coaching information is kept and shared.
+_Avoid_: First-save consent
 
-**Renewed consent**:
-The person's agreement to continue chatting after a change to the requested
-model or the set of allowed inference providers. It covers the same coaching
-record across devices, and the person can still view the record and log
-completed activities directly while deciding.
+**Consent to continue coaching chat**:
+The person's agreement to continue chatting after a change to the AI model or the providers allowed to process their coaching information.
+_Avoid_: Renewed consent
 
 **Deletion preview**:
-A count of what the coaching record holds when the person reviews it for
-deletion. Changes to saved coaching information, preferences, consent or
-proposals invalidate the preview even if the counts stay the same.
-
-### Coaching evaluations
-
-**Turn evidence**:
-The observed replies, actions and changes to a fictional coaching record during one turn of an evaluation.
+A summary of what will be deleted if the person confirms deletion of their coaching record.

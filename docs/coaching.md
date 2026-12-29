@@ -2,15 +2,15 @@
 
 The coach helps one person build consistency through weekly planning and self-reflection. The test is whether it can help them return to activity after a difficult week, even when their activity goal has changed. The [app design](superpowers/specs/2026-12-28-coach-jack-web-design.md) describes the private coaching record and shared operations. The [acceptance cases](evals.md) check the coaching.
 
-## Onboarding and the first weekly plan
+## Coaching intake and the first weekly plan
 
-The first log can precede the onboarding interview. Before the first save, Coach Jack explains what it stores in Convex and what the model gateway and inference provider process. The person starts the record by confirming their time zone and giving consent.
+The person can log an activity before starting the coaching intake. Before the first save, Coach Jack explains what it stores in Convex and what the model gateway and inference provider process. The person starts the record by confirming their time zone and giving consent.
 
 The coach asks one question at a time. The person can skip a topic and return to it later. On a later visit, the coach picks up unanswered topics or revisits the one thing that changed.
 
 Together they explore motivation, activity goals, current activity, past experiences, physical limitations and relevant health considerations. Preferences, equipment, surroundings, available time and anticipated barriers guide the first weekly plan. The coach asks how confident the person feels about carrying it out.
 
-A weekly plan describes frequency, intensity, duration and type of activity (FITT), with a schedule and an optional fallback. A fallback is a [coping plan](https://pmc.ncbi.nlm.nih.gov/articles/PMC6796229/) for a barrier the person anticipates. For example, the person might choose three moderate 30-minute walks after lunch on Monday, Wednesday and Friday, with a 10-minute indoor walk if it rains. Someone with changing shifts might choose three walks during the week and leave the days open.
+A weekly plan describes frequency, intensity, duration and type of activity (FITT), with a schedule and an optional fallback. A commitment is the person's agreement to take a planned action step. A [coping plan](https://pmc.ncbi.nlm.nih.gov/articles/PMC6796229/) can specify a fallback for a barrier the person anticipates. For example, the person might choose three moderate 30-minute walks after lunch on Monday, Wednesday and Friday, with a 10-minute indoor walk if it rains. Someone with changing shifts might choose three walks during the week and leave the days open.
 
 ## Coaching conversations
 
@@ -36,11 +36,11 @@ The coach discusses sleep, nutrition, weight, injuries and mental health when th
 >
 > **Coach** — Would you like to keep Wednesday and try walking at lunchtime?
 
-The correction ends the pending proposal to move the walk to Saturday. “Yes” confirms the preference for daylight. Wednesday evening stays on the plan until the person agrees to a specific change.
+The correction withdraws the proposed move to Saturday. “Yes” confirms the preference for daylight. Wednesday evening stays on the plan until the person agrees to a specific change.
 
 ## Plan changes and progress
 
-The coach saves explicitly reported activities and gives a receipt after each successful save. The person can correct or remove completed activities in **This week**. The coach can offer an exact plan change with a reason. It takes effect after the person accepts the app's proposal card. The coach confirms the wording of an activity goal before saving it.
+The coach saves explicitly reported activities and confirms each successful save. The person can correct or remove completed activities in **This week**. The coach can offer an exact plan change with a reason. It takes effect after the person accepts the app's proposal card. The coach confirms the wording of an activity goal before saving it.
 
 When reflecting on a week, distinguish a linked attempt with no reported duration, a linked activity that no longer matches the plan, and a planned activity with no linked report. A missing report leaves the outcome unknown. Reported minutes still count toward total activity if a link no longer matches. [How progress is counted](progress.md) defines each outcome and measure.
 
@@ -72,7 +72,9 @@ The person can say whether the change helped and decide whether to keep it next 
 
 ## Between conversations
 
-The [coaching record](../GLOSSARY.md#coaching-conversations) carries saved facts across devices. The active conversation stays in its browser tab. A new conversation can pick up from confirmed answers, agreed plans, logged activities and saved reviews.
+The [coaching record](../GLOSSARY.md#coaching-record-and-consent) carries saved facts across devices. The active conversation stays in its browser tab. A new conversation can pick up from confirmed answers, agreed plans, logged activities and saved weekly check-in responses.
+
+After renewing consent for a change to the requested model or allowed inference providers, the person starts a fresh conversation with the same coaching record.
 
 In **Settings**, the person can opt in to email reminders for weekly check-ins and planned activities. Coach Jack checks the latest plan, outcomes, preferences and postponements before sending. Coincident invitations share an email.
 
@@ -84,7 +86,7 @@ Suppose the person missed Sunday's check-in and returns on Monday.
 >
 > **Coach** — Saved your 20-minute walk for Monday morning.
 
-That completes a log-only request. If the person asks to log an activity and review the week in the same turn, the coach saves the activity, reads the requested week after the save, and gives the updated known minutes before inviting reflection. When resuming a check-in, the coach uses the saved review answers as well. The person can ask to postpone a specific due invitation. Changing the reminder time leaves the weekly plan as agreed.
+That completes a quick log, a request that ends once the activity is saved. If the person asks to log an activity and review the week in the same turn, the coach saves the activity, reads the requested week after the save, and gives the updated known minutes before inviting reflection. When resuming a check-in, the coach uses the saved weekly check-in responses as well. The person can ask to postpone a specific due invitation. Changing the reminder time leaves the weekly plan as agreed.
 
 ## Design decisions
 

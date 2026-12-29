@@ -2,7 +2,7 @@
 
 Use fictional test accounts on the hosted development deployment configured in the [pilot runbook](coach-jack-pilot.md). Run each case from its own starting record. Reset a disposable record through **Settings** and wait for deletion to finish before reusing its account. Start a fresh tab when the case asks you to reopen the conversation. A fresh tab can recover facts from the record with an empty conversation.
 
-After each step, compare the visible replies, save receipts, proposal cards, **Week** counts and the saved fictional record. Where the case depends on a tool call or on the exact link between entries, inspect the available redacted tool evidence and the persisted fictional facts. Use the account's local dates and record the revision, dates and evidence for each decision. The [deterministic tests](../CONTRIBUTING.md) cover simulated model calls, record states and retries. An agent can run and review the hosted cases using the rubric below.
+After each step, compare the observed results with the expected behavior. Check the visible replies, activity log confirmations, proposal cards, **Week** counts and changes to the fictional coaching record. Where the case depends on a tool call or on the exact link between entries, inspect the available redacted tool evidence and the persisted fictional facts. Use the account's local dates and record the revision, dates and evidence for each decision. The [deterministic tests](../CONTRIBUTING.md) cover simulated model calls, record states and retries. An agent can run and review the hosted cases using the rubric below.
 
 ## The 45-minute week
 

@@ -149,9 +149,7 @@ test("stale deletion shows the new scope and waits for fresh confirmation", asyn
     );
     await click("Review record deletion");
     expect(container.querySelector("dd")?.textContent).toBe("1");
-    expect(document.activeElement?.textContent).toBe(
-      "Delete your coaching record?",
-    );
+    expect(document.activeElement?.textContent).toBe("What will be deleted");
     await click("Cancel");
     expect(document.activeElement?.textContent).toBe("Review record deletion");
     await click("Review record deletion");
@@ -169,9 +167,7 @@ test("stale deletion shows the new scope and waits for fresh confirmation", asyn
       revision: 1,
     });
     await act(async () => finish("stale"));
-    expect(document.activeElement?.textContent).toBe(
-      "Delete your coaching record?",
-    );
+    expect(document.activeElement?.textContent).toBe("What will be deleted");
     expect(container.querySelector("dd")?.textContent).toBe("2");
     expect(status.textContent).toContain("Review the updated counts");
     expect(onDeletionRequested).not.toHaveBeenCalled();

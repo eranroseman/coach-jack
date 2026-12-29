@@ -161,9 +161,7 @@ function RecordDeletion({
         </p>
       )}
       <h3 id="record-deletion-title" ref={reviewHeading} tabIndex={-1}>
-        {preview && !deleting
-          ? "Delete your coaching record?"
-          : "Delete record"}
+        {preview && !deleting ? "What will be deleted" : "Delete record"}
       </h3>
       {!deleting &&
         (preview ? (
