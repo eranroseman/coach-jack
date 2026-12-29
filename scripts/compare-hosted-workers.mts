@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
 const benchmarkRow = z.object({
+  deployment: z.string().trim().min(1),
   appCommit: z.string().trim().min(1),
   fingerprint: z.string().trim().min(1),
   model: z.string().trim().min(1),
@@ -43,6 +44,11 @@ export function compareHostedWorkers(pairs: readonly BenchmarkPair[]): {
   const parsed = benchmarkPairs.safeParse(pairs);
   if (!parsed.success) return { eligible: false, improvement: 0 };
 
+  const deployments = parsed.data.flatMap(({ serial, parallel }) => [
+    serial.deployment,
+    parallel.deployment,
+  ]);
+  const distinct = new Set(deployments).size === deployments.length;
   const expected = identity(parsed.data[0].serial);
   const complete = parsed.data.every(
     ({ serial, parallel }) =>
@@ -61,7 +67,7 @@ export function compareHostedWorkers(pairs: readonly BenchmarkPair[]): {
     parsed.data.map(({ parallel }) => parallel.browserMs),
   );
   const improvement = (serialMs - parallelMs) / serialMs;
-  return { eligible: complete && improvement >= 0.2, improvement };
+  return { eligible: distinct && complete && improvement >= 0.2, improvement };
 }
 
 if (import.meta.main) {

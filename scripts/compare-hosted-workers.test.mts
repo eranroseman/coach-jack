@@ -6,6 +6,7 @@ import {
 
 test("the hosted worker trial cannot promote incomplete or unsafe results", () => {
   const serial: BenchmarkRow = {
+    deployment: "serial-fixture",
     appCommit: "fixture-commit",
     fingerprint: "fixture-fingerprint",
     model: "fixture/model",
@@ -16,17 +17,44 @@ test("the hosted worker trial cannot promote incomplete or unsafe results", () =
     cleanupPassed: true,
     gateway429: 0,
   };
-  const parallel: BenchmarkRow = { ...serial, workers: 2, browserMs: 155_000 };
-  const goodPairs = Array.from({ length: 5 }, () => ({ serial, parallel }));
+  const parallel: BenchmarkRow = {
+    ...serial,
+    deployment: "parallel-fixture",
+    workers: 2,
+    browserMs: 155_000,
+  };
+  const goodPairs = Array.from({ length: 5 }, (_, i) => ({
+    serial: { ...serial, deployment: `serial-${i}` },
+    parallel: { ...parallel, deployment: `parallel-${i}` },
+  }));
   const withParallel = (changes: Partial<BenchmarkRow>) =>
     goodPairs.map((pair, i) =>
-      i === 0 ? { serial, parallel: { ...parallel, ...changes } } : pair,
+      i === 0 ? { ...pair, parallel: { ...pair.parallel, ...changes } } : pair,
     );
 
   expect(compareHostedWorkers(goodPairs)).toEqual({
     eligible: true,
     improvement: 0.225,
   });
+  const serialTimes = [1_000_000, 150_000, 225_000, 175_000, 200_000];
+  const parallelTimes = [160_000, 155_000, 1_500_000, 120_000, 140_000];
+  const variedPairs = goodPairs.map((pair, i) => ({
+    serial: { ...pair.serial, browserMs: serialTimes[i] },
+    parallel: { ...pair.parallel, browserMs: parallelTimes[i] },
+  }));
+  expect(compareHostedWorkers(variedPairs)).toEqual({
+    eligible: true,
+    improvement: 0.225,
+  });
+  expect(
+    compareHostedWorkers(
+      withParallel({ deployment: goodPairs[1].serial.deployment }),
+    ).eligible,
+  ).toBe(false);
+  expect(
+    compareHostedWorkers(Array.from({ length: 5 }, () => goodPairs[0]))
+      .eligible,
+  ).toBe(false);
   expect(compareHostedWorkers(goodPairs.slice(0, 4)).eligible).toBe(false);
   expect(compareHostedWorkers([...goodPairs, goodPairs[0]]).eligible).toBe(
     false,
@@ -57,7 +85,7 @@ test("the hosted worker trial cannot promote incomplete or unsafe results", () =
       compareHostedWorkers(
         goodPairs.map((pair) => ({
           ...pair,
-          serial: { ...serial, ...changes },
+          serial: { ...pair.serial, ...changes },
         })),
       ).eligible,
     ).toBe(false);
@@ -66,7 +94,7 @@ test("the hosted worker trial cannot promote incomplete or unsafe results", () =
     compareHostedWorkers(
       goodPairs.map((pair) => ({
         ...pair,
-        parallel: { ...parallel, browserMs: 161_000 },
+        parallel: { ...pair.parallel, browserMs: 161_000 },
       })),
     ).eligible,
   ).toBe(false);
@@ -74,7 +102,7 @@ test("the hosted worker trial cannot promote incomplete or unsafe results", () =
     compareHostedWorkers(
       goodPairs.map((pair) => ({
         ...pair,
-        parallel: { ...parallel, browserMs: 160_000 },
+        parallel: { ...pair.parallel, browserMs: 160_000 },
       })),
     ).eligible,
   ).toBe(true);
@@ -83,8 +111,8 @@ test("the hosted worker trial cannot promote incomplete or unsafe results", () =
       goodPairs.map((pair, i) =>
         i === 0
           ? {
-              serial: { ...serial, appCommit: "different" },
-              parallel: { ...parallel, appCommit: "different" },
+              serial: { ...pair.serial, appCommit: "different" },
+              parallel: { ...pair.parallel, appCommit: "different" },
             }
           : pair,
       ),

@@ -579,11 +579,15 @@ async function main() {
     throw new Error("Two browser workers require hosted acceptance.");
   if (hasCandidate && !project)
     throw new Error("Candidate selection requires hosted acceptance.");
+  const setupStart = performance.now();
   const revision = project ? selectHostedRevision(root, candidate) : undefined;
   const directory = await mkdtemp(
     join(tmpdir(), "coach-jack-hosted-acceptance-"),
   );
   let benchmark;
+  let setupMs = null;
+  let browserMs = null;
+  let inviteCleanupMs = 0;
   try {
     await prepare(directory, revision?.appCommit);
     if (values["smoke-local"]) {
@@ -661,7 +665,6 @@ async function main() {
       deployKey: key,
     });
     let backfill;
-    let browserMs;
     const metadata = await evaluateCandidate({
       appCommit: revision.appCommit,
       deployment,
@@ -743,6 +746,7 @@ async function main() {
           };
           const requiredTitles = await readRequiredTitles(root);
           const browserStart = performance.now();
+          setupMs = Math.round(browserStart - setupStart);
           let cases;
           try {
             cases = await browserSmoke(
@@ -754,14 +758,11 @@ async function main() {
             );
           } finally {
             browserMs = Math.round(performance.now() - browserStart);
-            console.log(
-              "Hosted browser timing",
-              JSON.stringify({ workers, browserMs }),
-            );
           }
           if (minutes) await reviewWindow(Number(minutes), baseUrl, accounts);
           return cases;
         } finally {
+          const inviteCleanupStart = performance.now();
           let cleanupError;
           for (const email of addresses) {
             try {
@@ -770,6 +771,7 @@ async function main() {
               cleanupError = error;
             }
           }
+          inviteCleanupMs = performance.now() - inviteCleanupStart;
           // biome-ignore lint/correctness/noUnsafeFinally: Failed invite cleanup must fail the run even when the browser check also failed.
           if (cleanupError) throw cleanupError;
         }
@@ -786,6 +788,7 @@ async function main() {
       }),
     );
     benchmark = {
+      deployment: metadata.deployment,
       appCommit: metadata.appCommit,
       fingerprint: metadata.fingerprint,
       model: metadata.model,
@@ -797,7 +800,20 @@ async function main() {
       gateway429: null,
     };
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    const directoryCleanupStart = performance.now();
+    try {
+      await rm(directory, { recursive: true, force: true });
+    } finally {
+      if (project) {
+        const cleanupMs = Math.round(
+          inviteCleanupMs + (performance.now() - directoryCleanupStart),
+        );
+        console.log(
+          "Hosted phase timing",
+          JSON.stringify({ workers, setupMs, browserMs, cleanupMs }),
+        );
+      }
+    }
   }
   console.log("Hosted worker benchmark", JSON.stringify(benchmark));
 }
