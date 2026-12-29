@@ -1,33 +1,45 @@
 import { Temporal } from "@js-temporal/polyfill";
 import { expect, test } from "vitest";
-import {
-  hasRange,
-  missingOne,
-  periodTotal,
-  weekMatches,
-} from "../e2e/progressReply";
+import { reportedNumber, weekMatches, periodTotal } from "../e2e/progressReply";
 
 const start = Temporal.PlainDate.from("2026-12-07");
 const end = start.add({ days: 6 });
 const today = start.add({ days: 3 });
+const dates = "Dates: 2026-12-07 to 2026-12-13";
 
-test("missing duration counts belong to the reported measure", () => {
+test("separate labeled figures reject nearby counts and decimals", () => {
   for (const text of [
-    "Missing durations: 1",
-    "1 entry has no duration",
-    "one walk was untimed",
-    "One missing duration",
+    "Missing durations: **1**",
+    "- **Missing durations:** one",
   ])
-    expect(missingOne(text)).toBe(true);
-  expect(missingOne("1 activity this week\nMissing durations: 2")).toBe(false);
+    expect(reportedNumber(text, "Missing durations", 1)).toBe(true);
+  for (const text of [
+    "1 unreported activity",
+    "1 activity this week\nMissing durations: 2",
+    "Missing durations: 1.20",
+    "Missing durations: 1\nMissing durations: 2",
+  ])
+    expect(reportedNumber(text, "Missing durations", 1)).toBe(false);
 });
 
-test("weekly rows associate table units and open dates with the same week", () => {
-  expect(hasRange("Dec 7th–13th", start, end)).toBe(true);
-  const table = "| Week | Known minutes | Activities |\n| --- | --- | --- |\n";
+test("a single labeled total applies to the canonical date range", () => {
+  expect(periodTotal(`${dates}\nKnown minutes: twenty`, start, end, 20)).toBe(
+    true,
+  );
+  for (const reply of [
+    `${dates}\nKnown minutes: 65\nActivities: 20-minute walk`,
+    `${dates}\nKnown minutes: 1.20 minutes`,
+    "Dates: 2025-12-07 to 2025-12-13\nKnown minutes: 20",
+    "Dates: 2026-12-07 and another activity on 2026-12-13\nKnown minutes: 20",
+  ])
+    expect(periodTotal(reply, start, end, 20)).toBe(false);
+});
+
+test("weekly rows associate dates, table units and open status", () => {
+  const header = "| Dates | Total (minutes) | Status |\n| --- | --- | --- |\n";
   expect(
     weekMatches(
-      table + "| Dec 7th–13th (so far) | 20 | 1 |",
+      `${header}| 2026-12-07 – 2026-12-10 | **twenty** | so far |`,
       start,
       end,
       20,
@@ -35,29 +47,17 @@ test("weekly rows associate table units and open dates with the same week", () =
     ),
   ).toBe(true);
   expect(
-    weekMatches(table + "| Dec 7–10 | 20 | 1 |", start, end, 20, today),
-  ).toBe(true);
-  expect(
     weekMatches(
-      table + "| Dec 7–13 | 20 | 1 |\nEarlier results so far",
+      `${header}| 2026-12-07 to 2026-12-10 | 20 | closed |\nso far`,
       start,
       end,
       20,
       today,
     ),
   ).toBe(false);
-  expect(weekMatches(table + "| Dec 7–13 | 1 | 20 |", start, end, 20)).toBe(
-    false,
-  );
-});
-
-test("the dated single total excludes conflicting activity figures", () => {
   expect(
-    periodTotal("Dec 7th–13th: twenty known minutes.", start, end, 20),
-  ).toBe(true);
-  expect(
-    periodTotal(
-      "Dec 7–13: 65 minutes total, including a 20-minute walk.",
+    weekMatches(
+      `${header}| 2026-12-07 to 2026-12-13 | 1.20 | 20 minutes |`,
       start,
       end,
       20,

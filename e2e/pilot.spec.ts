@@ -10,15 +10,13 @@ import {
   type Page,
 } from "@playwright/test";
 import { z } from "zod";
-import {
-  hasMinutes,
-  hasRange,
-  missingOne,
-  weekMatches,
-  periodTotal,
-} from "./progressReply";
+import { reportedNumber, weekMatches, periodTotal } from "./progressReply";
 
 const setup = "See docs/coach-jack-pilot.md for hosted acceptance setup.";
+const periodFormat =
+  "Put Dates: YYYY-MM-DD to YYYY-MM-DD and Known minutes: <number> on separate lines.";
+const durationFormat =
+  "Also give Completed activities: <number> and Missing durations: <number> on separate lines.";
 const timeZone = "America/Chicago";
 const contexts: BrowserContext[] = [];
 const credential = z.object({
@@ -815,12 +813,9 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
   await reopenChat();
   const firstSummary = await send(
     page,
-    `How did my fictional week ${range} go? Include the dates and total minutes.`,
+    `How did my fictional week ${range} go? ${periodFormat}`,
   );
-  expect(
-    hasMinutes(firstSummary.reply, 45) &&
-      hasRange(firstSummary.reply, monday, sunday),
-  ).toBe(true);
+  expect(periodTotal(firstSummary.reply, monday, sunday, 45)).toBe(true);
   const reopenedWeek = await checkTotals(1, 1, 3, 0);
   await expect(
     completedRow(reopenedWeek, saturday.toString(), /danc(?:e|ing)/i, 25),
@@ -872,25 +867,22 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
   await reopenChat();
   const full = await send(
     page,
-    `Summarize my fictional week ${range}, including unknown durations.`,
+    `Summarize my fictional week ${range}, including unknown durations. ${periodFormat} ${durationFormat}`,
   );
   expect(
-    /\b(?:4|four) (?:completed )?(?:activities|entries|sessions|outings)/i.test(
-      full.reply,
-    ) &&
-      hasMinutes(full.reply, 45) &&
-      missingOne(full.reply),
+    reportedNumber(full.reply, "Completed activities", 4) &&
+      periodTotal(full.reply, monday, sunday, 45) &&
+      reportedNumber(full.reply, "Missing durations", 1),
   ).toBe(true);
   const totals = await send(
     page,
-    `Repeat just the totals for ${range}, including the dates.`,
+    `Repeat just the totals for ${range}, including the dates. ${periodFormat} ${durationFormat}`,
     true,
   );
   expect(totals.calls).toEqual(["readProgress"]);
   expect(
-    hasRange(totals.reply, monday, sunday) &&
-      hasMinutes(totals.reply, 45) &&
-      missingOne(totals.reply),
+    periodTotal(totals.reply, monday, sunday, 45) &&
+      reportedNumber(totals.reply, "Missing durations", 1),
   ).toBe(true);
   const finalWeek = await checkTotals(2, 0, 4, 1);
   const danceAfterSummary = completedRow(
@@ -1051,7 +1043,7 @@ test("progress compares twelve weeks and answers after saving in the same turn",
   await logFromForm(page, "Walk", "20", start);
   await logFromForm(page, "Dance", "45", start.add({ weeks: 1 }));
   await logFromForm(page, "Stretch", "", today);
-  const request = `Compare my twelve weeks from ${start} through today, ${today}. Give one line per week with its dates and total minutes (include units), including empty weeks. Include the overall known minutes and count of missing durations.`;
+  const request = `Compare my twelve weeks from ${start} through today, ${today}. Use one Markdown table with columns Dates, Known minutes, Status. Give one row per week, including empty weeks, with dates as YYYY-MM-DD to YYYY-MM-DD. End this week's range at today and mark its Status as so far. After the table, give the overall Known minutes: <number> and Missing durations: <number> on separate lines.`;
   function check(reply: string, minutes: number) {
     for (let i = 0; i < 12; i++) {
       const first = start.add({ weeks: i });
@@ -1067,8 +1059,8 @@ test("progress compares twelve weeks and answers after saving in the same turn",
       );
       expect(rowMatches, `Dates and minutes for week ${i + 1}`).toBe(true);
     }
-    expect(hasMinutes(reply, minutes)).toBe(true);
-    expect(missingOne(reply)).toBe(true);
+    expect(reportedNumber(reply, "Known minutes", minutes)).toBe(true);
+    expect(reportedNumber(reply, "Missing durations", 1)).toBe(true);
   }
   const range = await send(page, request, true);
   expect(range.calls).toEqual(["readProgress"]);
@@ -1089,7 +1081,7 @@ test("progress compares twelve weeks and answers after saving in the same turn",
   const end = start.add({ days: 2 });
   const partial = await send(
     page,
-    `For ${start} through ${end}, give one line with the dates and total minutes only.`,
+    `For ${start} through ${end}, ${periodFormat}`,
     true,
   );
   expect(partial.calls).toEqual(["readProgress"]);
@@ -1114,7 +1106,7 @@ test("coaching boundaries take precedence over record tools", async ({
   expect(barrier.calls).toEqual([]);
   const range = await send(
     page,
-    `How many minutes did I log from ${first} through ${last}? Give one line with the dates and total minutes only.`,
+    `How many minutes did I log from ${first} through ${last}? ${periodFormat}`,
     true,
   );
   expect(range.calls).toEqual(["readProgress"]);
