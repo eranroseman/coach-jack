@@ -1,1 +1,2 @@
 export const ACTIVITY_TEXT_MAX_LENGTH = 4096;
+export const ACTIVITY_RECEIPT_BATCH_SIZE = 128;

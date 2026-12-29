@@ -10,15 +10,18 @@ import {
 import {
   receiptValidator,
   saveCompleted,
+  type ActivityId,
   type ActivityReceipt,
 } from "./activities";
 import { currentPromptActivation } from "./coachPrompts";
+import { ACTIVITY_RECEIPT_BATCH_SIZE } from "./domain/activityLimits";
 import { localDateAt } from "./domain/calendar";
 import { pendingProposal, proposalValidator, retire } from "./proposals";
 import {
   acceptedVersion,
   requireActiveRecord,
   requireConsent,
+  type RecordId,
 } from "./records";
 import { recomputeDue } from "./reminderSchedule";
 import {
@@ -33,18 +36,26 @@ import { coachWeekValidator, readCoachWeek } from "./weekly";
 const receipts = v.array(receiptValidator);
 const snapshot = { receipts, proposal: v.optional(proposalValidator) };
 
+function activityReceipt(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  activityId: ActivityId,
+) {
+  return ctx.db
+    .query("activityReceipts")
+    .withIndex("by_record_activity", (q) =>
+      q.eq("recordId", recordId).eq("activityId", activityId),
+    )
+    .unique();
+}
+
 async function recover(
   ctx: QueryCtx,
   turn: Doc<"coachTurns">,
 ): Promise<ActivityReceipt[]> {
   return Promise.all(
     (turn.activityIds ?? []).map(async (activityId) => {
-      const row = await ctx.db
-        .query("activityReceipts")
-        .withIndex("by_record_activity", (q) =>
-          q.eq("recordId", turn.recordId).eq("activityId", activityId),
-        )
-        .unique();
+      const row = await activityReceipt(ctx, turn.recordId, activityId);
       if (!row) throw new ConvexError("MISSING_RECEIPT");
       return { activityId, status: row.status };
     }),
@@ -70,6 +81,22 @@ export const receipt = query({
     return row?.state
       ? { state: row.state, ...(await result(ctx, row)) }
       : null;
+  },
+});
+
+export const historicalRemovals = query({
+  args: { recordId: v.id("records"), activityIds: v.array(v.id("activities")) },
+  returns: v.array(v.id("activities")),
+  handler: async (ctx, { recordId, activityIds }) => {
+    await requireActiveRecord(ctx, recordId);
+    if (activityIds.length > ACTIVITY_RECEIPT_BATCH_SIZE)
+      throw new ConvexError("TOO_MANY_ACTIVITY_RECEIPTS");
+    const rows = await Promise.all(
+      [...new Set(activityIds)].map((id) => activityReceipt(ctx, recordId, id)),
+    );
+    return rows.flatMap((row) =>
+      row?.status === "removed" ? [row.activityId] : [],
+    );
   },
 });
 

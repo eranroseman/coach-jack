@@ -652,7 +652,7 @@ test.each([
   },
 );
 
-test("show more loads the next page and a week change closes the old editor", async () => {
+test("a reflection edit survives browsing to another week and back", async () => {
   const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
@@ -660,6 +660,8 @@ test("show more loads the next page and a week change closes the old editor", as
   const container = document.createElement("div");
   const root = createRoot(container);
   const loadMore = vi.fn();
+  const save = deferred();
+  useMutation.mockReturnValue(() => save.promise);
   useQuery.mockReturnValue(empty);
   usePaginatedQuery.mockReturnValue({
     results: [
@@ -677,8 +679,18 @@ test("show more loads the next page and a week change closes the old editor", as
   const button = (name: string) =>
     [...container.querySelectorAll("button")].find(
       (button) =>
-        (button.getAttribute("aria-label") ?? button.textContent) === name,
+        button.getAttribute("aria-label") === name ||
+        button.textContent === name,
     )!;
+  const fill = (text: string) =>
+    act(async () => {
+      const textarea = container.querySelector("textarea")!;
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )?.set?.call(textarea, text);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
 
   try {
     await act(async () =>
@@ -692,7 +704,7 @@ test("show more loads the next page and a week change closes the old editor", as
     await act(async () => button("Show more self-reflections").click());
     expect(loadMore).toHaveBeenCalledWith(20);
     await act(async () => button("Edit").click());
-    expect(container.querySelector("textarea")).toBeTruthy();
+    await fill("Fictional unsaved edit.");
     await act(async () => button("Previous week").click());
     expect(usePaginatedQuery).toHaveBeenLastCalledWith(
       api.reflections.listWeek,
@@ -700,6 +712,22 @@ test("show more loads the next page and a week change closes the old editor", as
       { initialNumItems: 20 },
     );
     expect(container.querySelector("textarea")).toBeNull();
+    await act(async () => button("Current week").click());
+    expect(container.textContent).toContain("Unsaved edit");
+    await act(async () => button("Edit").click());
+    expect(container.querySelector("textarea")?.value).toBe(
+      "Fictional unsaved edit.",
+    );
+    await act(async () => button("Save changes").click());
+    await act(async () => button("Previous week").click());
+    await act(async () => button("Current week").click());
+    await act(async () => button("Edit").click());
+    await fill("Newer text entered while the previous save completes.");
+    await act(async () => save.resolve());
+    expect(container.querySelector("textarea")?.value).toBe(
+      "Newer text entered while the previous save completes.",
+    );
+    expect(container.querySelector("[role=alert]")).toBeNull();
     await act(async () =>
       root.render(
         <ThisWeek recordId={recordId} timeZone="UTC" active={false} />,
@@ -712,6 +740,7 @@ test("show more loads the next page and a week change closes the old editor", as
     );
   } finally {
     await act(async () => root.unmount());
+    useMutation.mockReset();
     usePaginatedQuery.mockReset();
     vi.useRealTimers();
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);

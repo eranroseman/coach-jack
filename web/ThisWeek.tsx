@@ -1,4 +1,3 @@
-import { Temporal } from "@js-temporal/polyfill";
 import { useMutation, useQuery } from "convex/react";
 import {
   useEffect,
@@ -8,11 +7,12 @@ import {
   type ReactNode,
 } from "react";
 import { api } from "../convex/_generated/api";
-import { localDateAt, weekBounds, weekOf } from "../convex/domain/calendar";
+import { shiftWeek, weekBounds, weekOf } from "../convex/domain/isoCalendar";
 import type { RecordId } from "../convex/records";
 import type { CompletedActivity, WeekSummary } from "../convex/weekly";
 import { ActivityForm } from "./ActivityForm";
 import { formatDate, formatTime, formatWeek } from "./formatSchedule";
+import { localCalendar } from "./localCalendar";
 import { useLocalToday } from "./useLocalToday";
 import { WeekReflections } from "./WeekReflections";
 import "./ThisWeek.css";
@@ -298,7 +298,8 @@ export function ThisWeek({
   const currentWeek = weekOf(today);
   const week = selected ?? directDraft?.week ?? draft?.week ?? currentWeek;
   const { start, end } = weekBounds(week);
-  const lastLogDate = Temporal.PlainDate.compare(today, end) < 0 ? today : end;
+  // biome-ignore lint/complexity/useMathMinMax: ISO dates are ordered strings.
+  const lastLogDate = today < end ? today : end;
   const canLog = start <= today;
   const historical = directDraft?.historical ?? week !== currentWeek;
   const [lastLogRequest, setLastLogRequest] = useState(logRequest);
@@ -370,9 +371,7 @@ export function ThisWeek({
   }
 
   function moveWeek(offset: -1 | 1) {
-    browseWeek(
-      weekOf(Temporal.PlainDate.from(start).add({ weeks: offset }).toString()),
-    );
+    browseWeek(shiftWeek(start, offset));
   }
 
   function openDraft(next: DraftSelection, button: HTMLButtonElement) {
@@ -475,9 +474,8 @@ export function ThisWeek({
               try {
                 const receipt = await save(input);
                 // Keep the receipt beside the form if its week rolled over.
-                if (week !== weekOf(localDateAt(Date.now(), timeZone))) {
-                  setSelected(week);
-                }
+                const savedOn = localCalendar(timeZone).dateAt(Date.now());
+                if (week !== weekOf(savedOn)) setSelected(week);
                 setDirectDraft(undefined);
                 return receipt;
               } finally {
@@ -680,7 +678,7 @@ export function ThisWeek({
           />
         )}
         <WeekReflections
-          key={`${recordId}:${week}`}
+          key={recordId}
           recordId={recordId}
           week={week}
           active={active}

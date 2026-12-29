@@ -134,6 +134,38 @@ test("Settings keeps its editor and saves across a paused subscription", async (
   }
 });
 
+test("a failed reminder save unpins the error and leaves the draft ready to retry", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  update.mockRejectedValueOnce(new Error("Fictional service failure"));
+  try {
+    await act(async () => root.render(<Settings record={record} active />));
+    const checkIn =
+      container.querySelector<HTMLInputElement>('[name="weekly"]')!;
+    const save = container.querySelector<HTMLButtonElement>(
+      '.settings-save button[type="submit"]',
+    )!;
+    const controls = save.parentElement!;
+    await act(async () => checkIn.click());
+    expect(controls.hasAttribute("data-pinned")).toBe(true);
+    save.focus();
+    await act(async () => save.click());
+    expect(controls.querySelector('[role="alert"]')?.textContent).toContain(
+      "Couldn’t save settings",
+    );
+    expect(controls.hasAttribute("data-pinned")).toBe(false);
+    expect(save.hasAttribute("aria-disabled")).toBe(false);
+    expect(document.activeElement).toBe(save);
+    expect(checkIn.checked).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});
+
 test("stale deletion shows the new scope and waits for fresh confirmation", async () => {
   const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);

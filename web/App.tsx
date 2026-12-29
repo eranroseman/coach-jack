@@ -124,10 +124,14 @@ function RecordWorkspace({
     const button = returnFocus.current;
     if (page !== "coach" || !button) return;
     returnFocus.current = null;
-    // History traversal can give focus to the fragment after the route changes.
+    // Browsers may still report focus on the hidden Week control during traversal.
     const frame = window.requestAnimationFrame(() => {
       const focused = document.activeElement;
-      if (focused === document.body || focused === button.closest("#coach")) {
+      if (
+        focused === document.body ||
+        focused?.closest("[hidden]") ||
+        focused === button.closest("#coach")
+      ) {
         button.focus();
       }
     });
@@ -188,6 +192,7 @@ function RecordWorkspace({
           <Suspense fallback={<p role="status">Loading Coach…</p>}>
             <Coach
               recordId={record.recordId}
+              active={page === "coach"}
               consentVersion={consentVersion}
               draftStarter={draftStarter}
               focusRequest={

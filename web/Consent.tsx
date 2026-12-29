@@ -1,5 +1,5 @@
 import { ConvexError } from "convex/values";
-import { useState, type FormEvent } from "react";
+import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
 import type { ModelSelection } from "../convex/records";
 import "./Consent.css";
 
@@ -21,7 +21,18 @@ export function Consent(props: Props) {
     (provider) => providerNames.get(provider) ?? provider,
   );
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<
+    "invalidTimeZone" | "changed" | "failed"
+  >();
+  const zoneInput = useRef<HTMLInputElement>(null);
+  const invalidTimeZone = error === "invalidTimeZone";
+
+  useLayoutEffect(() => {
+    const input = zoneInput.current;
+    if (invalidTimeZone && input?.form?.contains(document.activeElement)) {
+      input.focus();
+    }
+  }, [invalidTimeZone]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -35,13 +46,11 @@ export function Consent(props: Props) {
           String(new FormData(event.currentTarget).get("timeZone") ?? ""),
         );
     } catch (cause) {
-      setError(
-        cause instanceof ConvexError && cause.data === "CONSENT_REQUIRED"
-          ? "Chat settings changed. Review the updated notice before agreeing."
-          : renewing
-            ? "Your agreement couldn’t be saved. Please try again."
-            : "The record couldn’t be started. Check your time zone and try again.",
-      );
+      const code = cause instanceof ConvexError ? cause.data : undefined;
+      if (code === "CONSENT_REQUIRED") setError("changed");
+      else if (!renewing && code === "INVALID_TIME_ZONE")
+        setError("invalidTimeZone");
+      else setError("failed");
     } finally {
       setPending(false);
     }
@@ -74,8 +83,9 @@ export function Consent(props: Props) {
           <h3>What gets sent when you chat</h3>
           <p>
             Chat history stays in this tab. When you send a message, Kilo AI
-            Gateway and the inference provider receive the current conversation
-            and only the saved facts needed to reply.
+            Gateway and the inference provider receive your message, recent
+            messages from this conversation, and only the saved facts needed to
+            reply.
           </p>
           <p>
             Coach Jack requests <strong>{model}</strong> through{" "}
@@ -110,14 +120,38 @@ export function Consent(props: Props) {
           <label>
             Confirm your time zone
             <input
+              ref={zoneInput}
               name="timeZone"
               required
               readOnly={pending}
               defaultValue={Intl.DateTimeFormat().resolvedOptions().timeZone}
+              aria-invalid={invalidTimeZone || undefined}
+              aria-describedby={
+                invalidTimeZone ? "consent-time-zone-error" : undefined
+              }
+              onInput={() => {
+                if (invalidTimeZone) setError(undefined);
+              }}
             />
           </label>
         )}
-        {error && <p role="alert">{error}</p>}
+        {invalidTimeZone && (
+          <p id="consent-time-zone-error" role="alert">
+            Enter a time zone such as America/Chicago.
+          </p>
+        )}
+        {error === "changed" && (
+          <p role="alert">
+            Chat settings changed. Review the updated notice before agreeing.
+          </p>
+        )}
+        {error === "failed" && (
+          <p role="alert">
+            {renewing
+              ? "Your agreement couldn’t be saved. Please try again."
+              : "The record couldn’t be started. Please try again."}
+          </p>
+        )}
         <p id="consent-decision" className="muted">
           {renewing
             ? "Agreeing starts a fresh conversation across your devices. Earlier messages stay visible here and won’t be sent with new messages."
