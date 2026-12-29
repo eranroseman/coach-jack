@@ -10,6 +10,14 @@ on:
         description: Exact reviewed commit at the candidate branch tip
         type: string
 
+      browser_workers:
+        description: Chromium workers for this diagnostic
+        type: choice
+        default: "1"
+        options:
+          - "1"
+          - "2"
+
 permissions:
   contents: read
 
@@ -39,8 +47,9 @@ jobs:
           if [[ -n "$CANDIDATE_BRANCH" || -n "$CANDIDATE_SHA" ]]; then
             args=(--candidate-branch "$CANDIDATE_BRANCH" --app-source "$CANDIDATE_SHA")
           fi
-          node scripts/run-hosted-acceptance.mjs --check-config "${args[@]}"
+          node scripts/run-hosted-acceptance.mjs --check-config --browser-workers "$BROWSER_WORKERS" "${args[@]}"
         env:
+          BROWSER_WORKERS: ${{ inputs.browser_workers }}
           CANDIDATE_BRANCH: ${{ inputs.candidate_branch }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           PILOT_CONVEX_PROJECT: ${{ vars.PILOT_CONVEX_PROJECT }}
@@ -53,8 +62,9 @@ jobs:
           if [[ -n "$CANDIDATE_BRANCH" || -n "$CANDIDATE_SHA" ]]; then
             args=(--candidate-branch "$CANDIDATE_BRANCH" --app-source "$CANDIDATE_SHA")
           fi
-          npm run acceptance:hosted -- "${args[@]}"
+          npm run acceptance:hosted -- --browser-workers "$BROWSER_WORKERS" "${args[@]}"
         env:
+          BROWSER_WORKERS: ${{ inputs.browser_workers }}
           CANDIDATE_BRANCH: ${{ inputs.candidate_branch }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           PILOT_CONVEX_PROJECT: ${{ vars.PILOT_CONVEX_PROJECT }}

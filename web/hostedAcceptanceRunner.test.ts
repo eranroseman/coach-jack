@@ -434,3 +434,57 @@ test("a successful browser process must pass every required case in the candidat
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("the hosted worker trial enforces one or two workers", async () => {
+  const { browserSmoke } = await import(runnerPath);
+  const directory = await mkdtemp(join(tmpdir(), "acceptance-workers-"));
+  try {
+    const executable = join(directory, "fake-playwright");
+    const invocation = join(directory, "invocation");
+    await writeFile(
+      executable,
+      '#!/bin/sh\nprintf "%s\\n" "$@" "$PILOT_BROWSER_WORKERS" > "$INVOCATION"\nprintf "%s" "$REPORT" > "$PLAYWRIGHT_JSON_OUTPUT_FILE"\n',
+      { mode: 0o700 },
+    );
+    await mkdir(join(directory, "e2e"));
+    await writeFile(join(directory, "e2e/required-cases.json"), '["fixture"]');
+    const suites = [
+      {
+        specs: [
+          { title: "fixture", tests: [{ results: [{ status: "passed" }] }] },
+        ],
+      },
+    ];
+    const env = { INVOCATION: invocation, REPORT: JSON.stringify({ suites }) };
+    expect(await browserSmoke(directory, env, executable)).toEqual([
+      "passed fixture",
+    ]);
+    expect(await readFile(invocation, "utf8")).toMatch(
+      /--workers(?:=|\n)1\n[\s\S]*1\n$/,
+    );
+    expect(
+      await browserSmoke(directory, env, executable, [], { workers: 2 }),
+    ).toEqual(["passed fixture"]);
+    expect(await readFile(invocation, "utf8")).toMatch(
+      /--workers(?:=|\n)2\n[\s\S]*2\n$/,
+    );
+    for (const workers of ["0", "3", "02", "two"]) {
+      const result = spawnSync(
+        process.execPath,
+        [
+          "scripts/run-hosted-acceptance.mjs",
+          "--check-config",
+          "--browser-workers",
+          workers,
+        ],
+        {
+          encoding: "utf8",
+        },
+      );
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(/Supply --browser-workers 1 or 2/);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

@@ -33,6 +33,10 @@ const disposableRecords = new Map<AdmittedPersona, BrowserContext>();
 let pilotUrl: URL;
 let accounts: PilotAccounts;
 
+if (process.env.PILOT_BROWSER_WORKERS === "2") {
+  test.describe.configure({ mode: "parallel" });
+}
+
 test.use({ trace: "off", screenshot: "off", video: "off" });
 
 test.beforeAll(() => {

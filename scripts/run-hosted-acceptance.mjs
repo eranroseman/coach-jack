@@ -238,17 +238,30 @@ export async function browserSmoke(
   env,
   executable = join(root, "node_modules/.bin/playwright"),
   baseline = [],
+  { workers = 1 } = {},
 ) {
+  if (workers !== 1 && workers !== 2)
+    throw new Error("Supply --browser-workers 1 or 2.");
   const titles = [
     ...new Set([...baseline, ...(await readRequiredTitles(directory))]),
   ];
   const report = join(directory, "report.json");
   const result = spawnSync(
     executable,
-    ["test", "--reporter=json", `--output=${join(directory, "test-results")}`],
+    [
+      "test",
+      "--reporter=json",
+      "--workers",
+      String(workers),
+      `--output=${join(directory, "test-results")}`,
+    ],
     {
       cwd: directory,
-      env: { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: report },
+      env: {
+        ...env,
+        PILOT_BROWSER_WORKERS: String(workers),
+        PLAYWRIGHT_JSON_OUTPUT_FILE: report,
+      },
       stdio: "ignore",
     },
   );
@@ -529,6 +542,7 @@ async function main() {
   const { values } = parseArgs({
     options: {
       "check-config": { type: "boolean" },
+      "browser-workers": { type: "string", default: "1" },
       "build-only": { type: "boolean" },
       "verify-staged": { type: "boolean" },
       "smoke-local": { type: "boolean" },
@@ -538,6 +552,10 @@ async function main() {
       "review-minutes": { type: "string" },
     },
   });
+  const browserWorkers = values["browser-workers"];
+  if (browserWorkers !== "1" && browserWorkers !== "2")
+    throw new Error("Supply --browser-workers 1 or 2.");
+  const workers = Number(browserWorkers);
   const candidate = {
     branch: values["candidate-branch"],
     appSource: values["app-source"],
@@ -557,12 +575,15 @@ async function main() {
     values["build-only"] || values["verify-staged"] || values["smoke-local"]
       ? undefined
       : scope();
+  if (workers === 2 && !project)
+    throw new Error("Two browser workers require hosted acceptance.");
   if (hasCandidate && !project)
     throw new Error("Candidate selection requires hosted acceptance.");
   const revision = project ? selectHostedRevision(root, candidate) : undefined;
   const directory = await mkdtemp(
     join(tmpdir(), "coach-jack-hosted-acceptance-"),
   );
+  let benchmark;
   try {
     await prepare(directory, revision?.appCommit);
     if (values["smoke-local"]) {
@@ -640,6 +661,7 @@ async function main() {
       deployKey: key,
     });
     let backfill;
+    let browserMs;
     const metadata = await evaluateCandidate({
       appCommit: revision.appCommit,
       deployment,
@@ -719,12 +741,24 @@ async function main() {
             PILOT_BASE_URL: baseUrl,
             PILOT_TEST_ACCOUNTS: JSON.stringify(accounts),
           };
-          const cases = await browserSmoke(
-            directory,
-            browserEnv,
-            join(directory, "node_modules/.bin/playwright"),
-            await readRequiredTitles(root),
-          );
+          const requiredTitles = await readRequiredTitles(root);
+          const browserStart = performance.now();
+          let cases;
+          try {
+            cases = await browserSmoke(
+              directory,
+              browserEnv,
+              join(directory, "node_modules/.bin/playwright"),
+              requiredTitles,
+              { workers },
+            );
+          } finally {
+            browserMs = Math.round(performance.now() - browserStart);
+            console.log(
+              "Hosted browser timing",
+              JSON.stringify({ workers, browserMs }),
+            );
+          }
           if (minutes) await reviewWindow(Number(minutes), baseUrl, accounts);
           return cases;
         } finally {
@@ -751,9 +785,21 @@ async function main() {
         backfill,
       }),
     );
+    benchmark = {
+      appCommit: metadata.appCommit,
+      fingerprint: metadata.fingerprint,
+      model: metadata.model,
+      providers: metadata.providers,
+      workers,
+      browserMs,
+      requiredCasesPassed: true,
+      cleanupPassed: true,
+      gateway429: null,
+    };
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+  console.log("Hosted worker benchmark", JSON.stringify(benchmark));
 }
 
 if (import.meta.main) await main();
