@@ -208,6 +208,7 @@ export default defineSchema({
     .index("by_record_date", ["recordId", "date"])
     .index("by_turn", ["turnId"]),
   coachTurns: defineTable({
+    promptRevisionId: v.optional(v.id("coachPromptRevisions")),
     ...turnFields,
     current: v.boolean(),
     consentVersion: v.optional(v.number()),

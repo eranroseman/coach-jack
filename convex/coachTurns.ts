@@ -12,6 +12,7 @@ import {
   saveCompleted,
   type ActivityReceipt,
 } from "./activities";
+import { currentPromptActivation } from "./coachPrompts";
 import { localDateAt } from "./domain/calendar";
 import { pendingProposal, proposalValidator, retire } from "./proposals";
 import {
@@ -75,7 +76,17 @@ export const receipt = query({
 export const reserve = internalMutation({
   args: { ...turnFields, consentVersion: v.number(), sequence: v.number() },
   returns: v.union(
-    v.object({ today: v.string(), selection: modelSelection }),
+    v.object({
+      today: v.string(),
+      selection: modelSelection,
+      prompt: v.union(
+        v.null(),
+        v.object({
+          revisionId: v.id("coachPromptRevisions"),
+          storageId: v.union(v.id("_storage"), v.null()),
+        }),
+      ),
+    }),
     v.object({ state: turnState, result: v.object(snapshot) }),
   ),
   handler: async (ctx, { consentVersion, sequence, ...turn }) => {
@@ -116,8 +127,16 @@ export const reserve = internalMutation({
       });
       await retire(ctx, record, previous);
     }
+    const activation = await currentPromptActivation(ctx);
+    const prompt = activation && {
+      revisionId: activation.revisionId,
+      storageId:
+        (await ctx.db.get("coachPromptRevisions", activation.revisionId))
+          ?.storageId ?? null,
+    };
     const id = await ctx.db.insert("coachTurns", {
       ...turn,
+      promptRevisionId: prompt?.revisionId,
       consentVersion,
       sequence,
       current: true,
@@ -127,7 +146,11 @@ export const reserve = internalMutation({
     await ctx.scheduler.runAfter(31 * 60 * 1000, internal.coachTurns.expire, {
       id,
     });
-    return { today: localDateAt(Date.now(), record.timeZone), selection };
+    return {
+      today: localDateAt(Date.now(), record.timeZone),
+      selection,
+      prompt,
+    };
   },
 });
 

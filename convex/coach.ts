@@ -7,6 +7,8 @@ import type { Id } from "./_generated/dataModel";
 import { action, env, type ActionCtx } from "./_generated/server";
 import { receiptValidator, type ActivityReceipt } from "./activities";
 import { guidance } from "./coachGuidance";
+import { readCoachPromptBlob } from "./coachPrompts";
+import { renderCoachPrompt } from "./domain/coachPrompt";
 import { profileTopics, reviewTopics } from "./coachingFacts";
 import { weekOf } from "./domain/calendar";
 import type { PlannedId } from "./domain/outcomes";
@@ -65,24 +67,24 @@ function answerFields<T extends readonly string[]>(topics: T) {
   );
 }
 
-// Tool errors can contain validator inputs, record data or upstream response bodies.
-function operation<Input, Output>(
-  inputSchema: z.ZodType<Input>,
-  run: (input: Input) => Promise<Output>,
-) {
-  return tool<Input, unknown, Record<string, never>>({
-    inputSchema,
-    execute: async (input: Input) => {
-      try {
-        return await run(input);
-      } catch {
-        return { error: "Operation unavailable. Do not claim success." };
-      }
-    },
-  });
-}
+function coachTools(ctx: ActionCtx, turn: Turn, asOf: string, error: string) {
+  // Tool errors can contain validator inputs, record data or upstream response bodies.
+  function operation<Input, Output>(
+    inputSchema: z.ZodType<Input>,
+    run: (input: Input) => Promise<Output>,
+  ) {
+    return tool<Input, unknown, Record<string, never>>({
+      inputSchema,
+      execute: async (input: Input) => {
+        try {
+          return await run(input);
+        } catch {
+          return { error };
+        }
+      },
+    });
+  }
 
-function coachTools(ctx: ActionCtx, turn: Turn, asOf: string) {
   const facts = internal.coachingFacts;
   return {
     eligibleReminders: operation(z.object({}), () =>
@@ -277,7 +279,24 @@ export const sendTurn = action({
       };
     }
     let reply = "";
+    let failureText =
+      "I couldn’t finish this reply. Check This week before reporting an activity again.";
     try {
+      const { prompt, today } = reservation;
+      let system: string;
+      if (prompt) {
+        try {
+          const blob =
+            prompt.storageId && (await ctx.storage.get(prompt.storageId));
+          const { template } = await readCoachPromptBlob(blob);
+          system = renderCoachPrompt(template, today, weekOf(today));
+        } catch {
+          failureText = "Chat is temporarily unavailable. Try again later.";
+          throw new Error("Unavailable");
+        }
+      } else {
+        system = instructions(today);
+      }
       if (!env.KILO_API_KEY) throw new Error("Unavailable");
       const kilo = createOpenAI({
         baseURL: "https://ai-gateway.kilo.ai/api/v1",
@@ -290,8 +309,15 @@ export const sendTurn = action({
           openai: { parallelToolCalls: false, strictJsonSchema: false },
         },
         messages,
-        system: instructions(reservation.today),
-        tools: coachTools(ctx, turn, reservation.today),
+        system,
+        tools: coachTools(
+          ctx,
+          turn,
+          today,
+          prompt
+            ? "OPERATION_UNAVAILABLE"
+            : "Operation unavailable. Do not claim success.",
+        ),
         stopWhen: isStepCount(6),
         maxRetries: 0,
       });
@@ -310,9 +336,7 @@ export const sendTurn = action({
       };
     }
     return {
-      text:
-        reply ||
-        "I couldn’t finish this reply. Check This week before reporting an activity again.",
+      text: reply || failureText,
       ...saved,
       ...(!reply ? { failed: true as const } : {}),
     };

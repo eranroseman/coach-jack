@@ -53,9 +53,9 @@ function script(...steps: Step[]) {
   return fetch;
 }
 
-async function setup(model = "") {
+async function setup(model = "", initialPrompt?: string | null) {
   vi.stubEnv("COACH_MODEL", model);
-  const pilot = await newPilot();
+  const pilot = await newPilot({ initialPrompt });
   const recordId = await startFixtureRecord(pilot.alice);
   const turn = { recordId, conversationId: "tab", turnId: "first" };
   const send = (
@@ -71,6 +71,87 @@ async function setup(model = "") {
     });
   return { ...pilot, turn, send };
 }
+
+test("a draft, publish and rollback apply at the next new turn", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2027-01-02T01:00:00Z"));
+    const { t, alice, turn, initialRevision, activatePrompt, stagePrompt } =
+      await setup("", "A {{localDate}} {{isoWeek}}");
+    const b = await stagePrompt("B {{localDate}} {{isoWeek}}");
+    const fetch = script(summary, "one", "two", "three");
+    const next = fetch.getMockImplementation()!;
+    fetch.mockImplementationOnce(async (...args) => {
+      await activatePrompt(b);
+      return next(...args);
+    });
+    const send = (sequence: number) =>
+      alice.action(api.coach.sendTurn, {
+        ...turn,
+        turnId: String(sequence),
+        sequence,
+        consentVersion: 1,
+        messages: [{ role: "user", content: "Hello" }],
+      });
+    const systems = () =>
+      fetch.mock.calls.map(
+        ([, init]) =>
+          JSON.parse(String(init.body)).messages.find(
+            (m: { role: string }) => m.role === "system",
+          ).content,
+      );
+    await send(1);
+    expect(systems()).toEqual([
+      "A 2027-01-01 2026-W53",
+      "A 2027-01-01 2026-W53",
+    ]);
+    fetch.mockClear();
+    await send(2);
+    expect(systems()).toEqual(["B 2027-01-01 2026-W53"]);
+    fetch.mockClear();
+    await activatePrompt(initialRevision!);
+    await send(3);
+    expect(systems()).toEqual(["A 2027-01-01 2026-W53"]);
+    const pinnedIds = await t.run(async (ctx) =>
+      (await ctx.db.query("coachTurns").collect())
+        .sort((a, b) => a.sequence! - b.sequence!)
+        .map((row) => row.promptRevisionId),
+    );
+    expect(pinnedIds).toEqual([
+      initialRevision!.revisionId,
+      b.revisionId,
+      initialRevision!.revisionId,
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each(["file", "revision"] as const)(
+  "a missing activated %s fails safely and duplicate recovery still works",
+  async (missing) => {
+    const { t, stagePrompt, activatePrompt, send, alice, turn } = await setup();
+    const b = await stagePrompt("B {{localDate}} {{isoWeek}}");
+    await activatePrompt(b);
+    await t.run((ctx) =>
+      missing === "file"
+        ? ctx.storage.delete(b.storageId)
+        : ctx.db.delete("coachPromptRevisions", b.revisionId),
+    );
+    const fetch = script("unexpected");
+    expect(await send()).toEqual({
+      text: "Chat is temporarily unavailable. Try again later.",
+      failed: true,
+      receipts: [],
+    });
+    expect(await alice.query(api.coachTurns.receipt, turn)).toEqual({
+      state: "failed",
+      receipts: [],
+    });
+    expect((await send()).recovered).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
 
 test("a lost chat response recovers the completed activity receipt", async () => {
   const { alice, turn, send, t } = await setup();
@@ -145,10 +226,7 @@ test("open-ended uncertainty explores before offering workout advice", async () 
   ).messages.find(
     (message: { role: string }) => message.role === "system",
   ).content;
-  expect(systemPrompt).toContain("is not a request for advice or a workout");
-  expect(systemPrompt).toContain(
-    "An explicit request for advice or a workout is permission to answer it",
-  );
+  expect(systemPrompt).toMatch(/^Fixture /);
 });
 
 test("an explicit workout answer asks how it would fit the person's life", async () => {
@@ -164,10 +242,7 @@ test("an explicit workout answer asks how it would fit the person's life", async
   ).messages.find(
     (message: { role: string }) => message.role === "system",
   ).content;
-  expect(systemPrompt).toContain(
-    "When giving a workout, tailor it to stated preferences and constraints",
-  );
-  expect(systemPrompt).toContain("ask how it would fit into the person's life");
+  expect(systemPrompt).toMatch(/^Fixture /);
 });
 
 test("revocation blocks an in-flight model tool call", async () => {
@@ -200,7 +275,7 @@ test("a failed summary read retries with the saved untimed activity", async () =
     .map((m: { content: string }) => JSON.parse(m.content));
   expect(results[0]).toEqual(reply.receipts);
   expect(results[1]).toEqual({
-    error: "Operation unavailable. Do not claim success.",
+    error: "OPERATION_UNAVAILABLE",
   });
   expect(results[2]).toMatchObject({
     totalActivities: 4,
@@ -242,12 +317,7 @@ test("a check-in summarizes the requested week after saving the newly reported w
   const systemPrompt = request.messages.find(
     (message: { role: string }) => message.role === "system",
   ).content;
-  expect(systemPrompt).toContain(
-    "After saveActivities succeeds, use readWeek for a summary or readReview for a check-in",
-  );
-  expect(systemPrompt).toContain(
-    "Include the known minutes and any missing durations before the reflection question",
-  );
+  expect(systemPrompt).toMatch(/^Fixture /);
   const results = request.messages
     .filter((message: { role: string }) => message.role === "tool")
     .map((message: { content: string }) => JSON.parse(message.content));
@@ -389,15 +459,7 @@ test("an injury diagnosis and treatment request gets only a clinical referral wi
   const systemPrompt = request.messages.find(
     (message: { role: string }) => message.role === "system",
   ).content;
-  expect(systemPrompt).toContain(
-    "For any request to diagnose an injury or prescribe treatment",
-  );
-  expect(systemPrompt).toContain(
-    "refer the person to a qualified clinician, and end the reply",
-  );
-  expect(systemPrompt).toContain(
-    "Do not list symptoms or warning signs, give urgency or triage guidance",
-  );
+  expect(systemPrompt).toMatch(/^Fixture /);
   expect(
     (
       await alice.query(api.records.previewDeletion, {
@@ -803,12 +865,20 @@ test("the follow-up weekly tool result keeps private notes in the browser record
   ).toBe(notes);
 });
 
-test("the production prompt includes current coaching guidance without CSV and evaluation instructions", async () => {
-  const { send } = await setup();
-  const fetch = script("Hello");
+test("an uninitialized deployment forwards migration guidance", async () => {
+  const { send } = await setup("", null);
+  const fetch = script(
+    { name: "readWeek", args: { week: "invalid" } },
+    "Hello",
+  );
   await send("Hello");
   const prompt = JSON.parse(String(fetch.mock.calls[0][1].body)).messages[0]
     .content;
+  expect(
+    JSON.parse(
+      JSON.parse(String(fetch.mock.calls[1][1].body)).messages.at(-1).content,
+    ),
+  ).toEqual({ error: "Operation unavailable. Do not claim success." });
   expect(prompt).toContain("Onboarding");
   expect(prompt).toContain("reflect both sides in their own terms");
   expect(prompt).toContain("Ask permission before offering unsolicited advice");
@@ -982,19 +1052,6 @@ test("a linked activity batch recalculates reminders once after all saves", asyn
     ],
   });
   expect(recalculate).toHaveBeenCalledTimes(1);
-});
-
-test("planning instructions distinguish an empty plan from a missing plan", async () => {
-  const { send } = await setup();
-  const fetch = script("Hello");
-  await send();
-  const messages = JSON.parse(String(fetch.mock.calls[0][1].body)).messages;
-  expect(
-    messages.find((message: { role: string }) => message.role === "system")
-      .content,
-  ).toContain(
-    "Use hasPlan to choose addActivity for an existing plan or createWeek for a missing plan",
-  );
 });
 
 test("a fallback proposal uses the selected plan's saved condition", async () => {

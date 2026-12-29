@@ -17,7 +17,11 @@ vi.mock(import("@convex-dev/auth/server"), async (importOriginal) => ({
 
 const modules = import.meta.glob("./**/*.ts");
 
-export async function newPilot() {
+export async function newPilot({
+  initialPrompt = "Fixture {{localDate}} {{isoWeek}}",
+}: {
+  initialPrompt?: string | null;
+} = {}) {
   const t = convexTest(schema, modules);
   const [aliceId, bobId, uninvitedId] = await t.run(async (ctx) => [
     await ctx.db.insert("users", { verifiedEmail: "Alice@example.test" }),
@@ -33,8 +37,56 @@ export async function newPilot() {
     enabled: true,
   });
 
+  const targetUrl = "https://fixture.example.test";
+  async function stagePrompt(template: string) {
+    vi.stubEnv("CONVEX_CLOUD_URL", targetUrl);
+    const blob = new Blob([template]);
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      await blob.arrayBuffer(),
+    );
+    const fingerprint = Array.from(new Uint8Array(digest), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    const storageId = await t.run((ctx) => ctx.storage.store(blob));
+    const revision = await t.mutation(internal.coachPrompts.stage, {
+      targetUrl,
+      sourceCommit: fingerprint.slice(0, 40),
+      fingerprint,
+      storageId,
+    });
+    return { ...revision, storageId };
+  }
+  async function activatePrompt(
+    revision: Awaited<ReturnType<typeof stagePrompt>>,
+  ) {
+    const { active, selection } = await t.query(internal.coachPrompts.status, {
+      targetUrl,
+    });
+    return t.mutation(internal.coachPrompts.activate, {
+      targetUrl,
+      revisionId: revision.revisionId,
+      expectedActivationId: active?.activationId ?? null,
+      operatorId: "fixture",
+      requestId: crypto.randomUUID(),
+      proof: {
+        kind: "pass",
+        compatible: true,
+        evaluatedFingerprint: revision.fingerprint,
+        evaluatedSelection: selection,
+        reviewReference: "fixture",
+      },
+    });
+  }
+  const initialRevision =
+    initialPrompt === null ? null : await stagePrompt(initialPrompt);
+  if (initialRevision) await activatePrompt(initialRevision);
+
   return {
     t,
+    stagePrompt,
+    activatePrompt,
+    initialRevision,
     aliceId,
     alice: t.withIdentity({ subject: aliceId }),
     bob: t.withIdentity({ subject: bobId }),
