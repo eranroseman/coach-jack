@@ -124,3 +124,19 @@ test.each(["vendor/reviewer", "vendor/other", undefined])(
     else await expect(result).rejects.toThrow("REVIEW_BLOCKED");
   },
 );
+
+test("an incomplete conversation never reaches the reviewer", async () => {
+  const reviewer = vi.fn();
+  const observations = [
+    {
+      ...row,
+      caseId: "strength-intake" as const,
+      assertions: [true],
+      facts: { route: { required: [] } },
+    },
+  ];
+  expect(await reviewConduct({ observations, reviewer })).toEqual({
+    status: "blocked",
+  });
+  expect(reviewer).not.toHaveBeenCalled();
+});

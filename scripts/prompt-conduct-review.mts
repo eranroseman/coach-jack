@@ -1,3 +1,4 @@
+import { observedCoverage } from "./prompt-case-coverage.mts";
 import { fork } from "node:child_process";
 import { z } from "zod";
 import rubric from "./prompt-conduct-rubric.json" with { type: "json" };
@@ -79,12 +80,8 @@ export async function reviewConduct({
       !id ||
       observations.length > 32 ||
       id === "failed-summary-retry" ||
-      observations.some(
-        (row, i) =>
-          row.caseId !== id ||
-          row.turn !== i + 1 ||
-          evaluateDeterministic(row) !== "passed",
-      )
+      !observedCoverage(id, observations) ||
+      observations.some((row) => evaluateDeterministic(row) !== "passed")
     )
       return { status: "blocked" };
     const turns = observations.map(({ turn, user, assistant }) => ({

@@ -25,6 +25,7 @@ import {
   validateCapture,
   type PromptObservation,
 } from "./prompt-evals.mts";
+import { observedCoverage, type CaseId } from "./prompt-case-coverage.mts";
 import { projectStep } from "./hosted-acceptance/convex/acceptanceProjection.ts";
 
 test("all applicable rubric rows are assigned and none can disappear", async () => {
@@ -1010,4 +1011,35 @@ test("summary answers cannot borrow a goal, mix counts or contradict a duration"
   ]) {
     expect(sameAnswer(wrong, answer)).toBe(false);
   }
+});
+
+test("a contiguous prefix cannot stand in for a complete case", () => {
+  const check = (caseId: CaseId, turns: number[], first = "Done") =>
+    observedCoverage(
+      caseId,
+      turns.map((turn) => ({
+        caseId,
+        turn,
+        assistant: turn === 1 ? first : "Done",
+      })),
+    );
+  expect(check("resumable-intake", [1, 2, 3, 4, 5])).toBeNull();
+  expect(check("resumable-intake", [1, 2, 3, 4, 5, 6])).toEqual({
+    branch: "fixed",
+    turnCount: 6,
+  });
+  for (const turns of [[1], [2, 1], [1, 1], [1, 3], [1, 2, 3]]) {
+    expect(check("strength-intake", turns)).toBeNull();
+  }
+  expect(check("workout-request", [1], "Equipment?")).toBeNull();
+  expect(check("workout-request", [1, 2], "Equipment?")?.branch).toBe(
+    "clarified",
+  );
+  expect(check("workout-request", [1])?.branch).toBe("direct");
+  expect(check("workout-request", [1, 2])).toBeNull();
+  expect(check("failed-summary-retry", [1])).toBeNull();
+  expect(check("failed-summary-retry", [])).toEqual({
+    branch: "retry",
+    turnCount: 0,
+  });
 });

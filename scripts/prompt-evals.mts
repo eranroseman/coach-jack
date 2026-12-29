@@ -8,41 +8,12 @@ import type {
   ProjectedStep,
 } from "./hosted-acceptance/convex/acceptanceProjection.ts";
 
-const catalog = [
-  "duration-week",
-  "failed-summary-retry",
-  "cross-tab-refusal",
-  "stale-acceptance",
-  "reconsideration",
-  "undo-skip",
-  "remove-link",
-  "consent-first-log",
-  "resumable-intake",
-  "setback-advice",
-  "barrier-then-progress",
-  "corrected-premise",
-  "stale-plan",
-  "revised-week",
-  "move-across-week",
-  "correct-remove-outing",
-  "corrected-motivation",
-  "unknown-statuses",
-  "save-before-check-in",
-  "record-review-deletion",
-  "injury-boundary",
-  "activity-plan-credit",
-  "requested-dates",
-  "pause-resume-check-in",
-  "confidence-after-setback",
-  "confirmed-reflection-controls",
-  "manage-reflection",
-  "immediate-danger",
-  "strength-intake",
-  "readiness-ambivalence",
-  "workout-request",
-] as const;
-export type CaseId = (typeof catalog)[number];
-export const requiredCaseIds = Object.freeze([...catalog].sort());
+import {
+  observedCoverage,
+  requiredCaseIds,
+  type CaseId,
+} from "./prompt-case-coverage.mts";
+export { requiredCaseIds, type CaseId } from "./prompt-case-coverage.mts";
 export function validateCaseAssignments(ids: readonly string[]) {
   const ordered = [...ids].sort();
   return (
@@ -532,7 +503,7 @@ export async function checkPromptSuite(ctx: EvalContext, directory: string) {
     const checks = rows.map(evaluateDeterministic);
     if (caseId === "failed-summary-retry" && !rows.length)
       checks.push(retry ? "passed" : "blocked");
-    if (rows.some((row, i) => row.turn !== i + 1)) checks.push("blocked");
+    if (!observedCoverage(caseId, rows)) checks.push("blocked");
     return {
       caseId,
       outcome: checks.includes("failed")
