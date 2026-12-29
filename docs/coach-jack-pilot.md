@@ -45,6 +45,20 @@ npx playwright install chromium
 npm run acceptance:hosted
 ```
 
+### Automatic main shadow run
+
+Each push to `main` starts **Release**. Its `checks` job calls **Tests** for the exact pushed SHA and runs both offline verification and the secret-free Chromium smoke check. After the checks pass, `hosted` uses the `hosted-acceptance` environment to test the app and prompt from that SHA. Automatic runs that reach hosted acceptance after a newer push fail before provisioning. The **Release** workflow also accepts a manual dispatch from `main` for diagnostics. Both triggers run disposable acceptance only. The hosted jobs share the gateway queue with the reviewed-branch workflow.
+
+After successful cleanup, the workflow uploads only `hosted-evidence.json` as `hosted-evidence-<run-attempt>`. The redacted file binds the app and prompt to the GitHub run and attempt. The job log reports deployment, fixture provisioning, browser and cleanup times separately.
+
+### Shadow rollout rehearsal
+
+The GitHub rehearsal is pending an isolated repository with default branch `main` and a `hosted-acceptance` environment authorized for a disposable Convex project and Kilo account. Use the settings above, then push a passing fixture revision to that repository's `main`. Find the **Release** run by the pushed SHA and push event. Watch it through completion and confirm both reusable checks pass before `hosted` runs. Download `hosted-evidence-<run-attempt>` into ignored `.local/` storage. Check that it contains exactly `hosted-evidence.json` and that `appCommit`, `sourceCommit`, `runId` and `runAttempt` match the GitHub run. Confirm the job list contains only the reusable checks and hosted acceptance.
+
+Push a second fixture revision with an intentionally failing offline check. Confirm the push starts **Release**, the check fails, and `hosted` is skipped without an evidence artifact. Record both run links and redacted outcomes before relying on the shadow rollout.
+
+### Reviewed-branch diagnostic
+
 For a reviewed release candidate, push its branch to this repository and dispatch the workflow from `main` with the branch and full commit SHA.
 
 ```sh

@@ -47,6 +47,38 @@ test("the PR browser job executes Chromium without hosted credentials", async ()
   expect(browser).not.toMatch(/secrets\.|environment:/);
 });
 
+test("main pushes run reusable checks before producing only hosted release evidence", async () => {
+  const [tests, release, legacy] = await Promise.all(
+    ["tests", "release", "hosted-acceptance"].map((name) =>
+      readFile(`.github/workflows/${name}.yml`, "utf8"),
+    ),
+  );
+  expect(tests).toMatch(/push:\s+branches: \[master\]/);
+  expect(tests).toMatch(/\n {2}pull_request:\s+workflow_call:/);
+  expect(tests).not.toMatch(/secrets\.|environment:/);
+  expect(release).toMatch(/push:\s+branches: \[main\]\s+workflow_dispatch:/);
+  expect(release.split("\njobs:\n")[1]?.match(/^ {2}[^\s]+:/gm)).toEqual([
+    "  checks:",
+    "  hosted:",
+  ]);
+  expect(release).toMatch(
+    /checks:\s+if: github.ref == 'refs\/heads\/main'\s+uses: \.\/\.github\/workflows\/tests.yml/,
+  );
+  expect(release).toMatch(/hosted:\s+needs: checks\s/);
+  expect(release).toContain("environment: hosted-acceptance");
+  for (const workflow of [release, legacy]) {
+    expect(workflow).toMatch(
+      /group: hosted-acceptance\s+queue: max\s+cancel-in-progress: false/,
+    );
+  }
+  expect(release).toMatch(
+    /if: github.event_name == 'push'[\s\S]+gh api[\s\S]+npm run acceptance:hosted/,
+  );
+  expect(release).toMatch(
+    /uses: actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\s+with:\s+name: hosted-evidence-\$\{\{ github.run_attempt \}\}\s+path: \$\{\{ runner.temp \}\}\/hosted-evidence.json\s+if-no-files-found: error/,
+  );
+});
+
 test("configuration preflight reports invalid and missing setting names without their values", () => {
   const result = spawnSync(
     process.execPath,

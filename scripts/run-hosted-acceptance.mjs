@@ -612,6 +612,8 @@ async function main() {
   let evidence;
   let browserEvidence;
   let setupMs = null;
+  let deployMs = null;
+  let fixtureProvisionMs = null;
   let browserMs = null;
   let inviteCleanupMs = 0;
   try {
@@ -642,6 +644,7 @@ async function main() {
 
     if (!revision) throw new Error("Missing hosted app revision.");
     const runId = randomUUID();
+    const deployStart = performance.now();
     const { baseUrl, cloudUrl, key, deployment } = await provision(
       directory,
       project,
@@ -705,6 +708,8 @@ async function main() {
           true,
         ),
       browser: async () => {
+        deployMs = performance.now() - deployStart;
+        const backfillStart = performance.now();
         const invoke = (name, args) =>
           JSON.parse(convex(["run", name, JSON.stringify(args)]).toString());
         const { rehearseHostedBackfill } = await import(
@@ -728,6 +733,7 @@ async function main() {
           }
         }
         console.log("Hosted legacy decline rehearsal and purge passed.");
+        const uploadStart = performance.now();
         run(
           directory,
           "npx",
@@ -736,6 +742,8 @@ async function main() {
           true,
         );
 
+        const fixtureStart = performance.now();
+        deployMs = Math.round(deployMs + fixtureStart - uploadStart);
         const accounts = await provisionAccounts(
           cloudUrl,
           (userId, username) => {
@@ -773,6 +781,9 @@ async function main() {
           const requiredTitles = await readRequiredTitles(root);
           const browserStart = performance.now();
           setupMs = Math.round(browserStart - setupStart);
+          fixtureProvisionMs = Math.round(
+            uploadStart - backfillStart + browserStart - fixtureStart,
+          );
           let cases;
           try {
             cases = await browserSmoke(
@@ -874,7 +885,14 @@ async function main() {
         );
         console.log(
           "Hosted phase timing",
-          JSON.stringify({ workers, setupMs, browserMs, cleanupMs }),
+          JSON.stringify({
+            workers,
+            setupMs,
+            deployMs,
+            fixtureProvisionMs,
+            browserMs,
+            cleanupMs,
+          }),
         );
       }
     }
