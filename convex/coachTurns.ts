@@ -195,7 +195,7 @@ export const saveActivities = internalMutation({
           `coach:${current._id}:${index}`,
           activity,
           plannedId,
-          false,
+          { recompute: false },
         ),
       );
     }

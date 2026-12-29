@@ -371,6 +371,14 @@ test("the same planned activity moves to a new week", async () => {
   const origin = await details();
   const destination = await details("2026-W52");
   expect(origin.rescheduled).toContain(plannedId);
+  expect(origin.rescheduledDetails).toEqual([
+    {
+      id: plannedId,
+      type: "Walk",
+      week: "2026-W52",
+      date: "2026-12-21",
+    },
+  ]);
   expect(origin.planned).toEqual([]);
   expect(destination.planned.map(({ id }) => id)).toEqual([plannedId]);
   expect(origin.counts.unknown + destination.counts.unknown).toBe(1);

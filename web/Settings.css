@@ -1,0 +1,53 @@
+.settings-panel[hidden] {
+  display: none;
+}
+
+.settings-panel > form,
+.record-deletion {
+  max-inline-size: 41rem;
+}
+
+.settings-panel :where(form, .record-deletion) p {
+  max-inline-size: 65ch;
+}
+
+.reminder-option,
+.reminder-schedule,
+.record-deletion {
+  display: grid;
+  gap: 0.65rem;
+  inline-size: 100%;
+}
+
+.reminder-option {
+  gap: 0.25rem;
+  padding-block-start: 0.35rem;
+  border-block-start: 1px solid var(--line);
+}
+
+.reminder-schedule {
+  padding-block-end: 0.65rem;
+  padding-inline-start: 1.7rem;
+}
+
+.record-deletion {
+  justify-items: start;
+  margin-block-start: 0.25rem;
+  padding-block-start: 1.05rem;
+  border-block-start: 1px solid var(--line);
+}
+
+.record-deletion h3:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.record-deletion dl {
+  inline-size: 100%;
+}
+
+.record-deletion-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}

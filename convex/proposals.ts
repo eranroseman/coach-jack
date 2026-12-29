@@ -27,11 +27,20 @@ import {
 export type PlanChange = Infer<typeof planChange>;
 
 type Proposal = Doc<"proposals">;
+const proposalReviewLine = v.object({
+  label: v.string(),
+  day: v.union(v.object({ date: v.string() }), v.object({ week: v.string() })),
+  clockTime: v.optional(v.string()),
+  startDescription: v.optional(v.string()),
+  details: v.array(v.string()),
+});
+type ProposalReviewLine = Infer<typeof proposalReviewLine>;
 export const proposalValidator = v.object({
   id: v.id("proposals"),
   reason: v.string(),
   change: planChange,
   context: v.optional(v.array(v.string())),
+  review: v.optional(v.array(proposalReviewLine)),
   state: v.union(v.literal("pending"), closedState),
 });
 export type ProposalView = Infer<typeof proposalValidator>;
@@ -51,37 +60,58 @@ async function requireCompleted(
   return activity;
 }
 
-function describe(activity: Doc<"activities">) {
+function completedReview(
+  prefix: "Currently linked to" | "Completed ·",
+  activity: Doc<"activities">,
+): ProposalReviewLine {
   const { type, date, start, intensity, minutes } = activity;
-  return [
-    entryLabel(activity),
-    date,
-    start,
-    type,
-    intensity,
-    minutes === null ? "duration unknown" : minutes + " min",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const isClockTime = start && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(start);
+  return {
+    label: `${prefix} ${entryLabel(activity)}`,
+    day: { date },
+    clockTime: isClockTime ? start : undefined,
+    startDescription: isClockTime ? undefined : start,
+    details: [
+      type,
+      intensity,
+      minutes === null ? "duration unknown" : `${minutes} min`,
+    ].filter((part): part is string => Boolean(part)),
+  };
 }
 
-function describePlanned(planned: Doc<"plannedActivities">) {
+function plannedReview(planned: Doc<"plannedActivities">): ProposalReviewLine {
   const { type, date, minutes, intensity, localTime, schedule, fallback } =
     planned.effective;
-  return [
-    "Planned",
-    date ?? planned.effectiveWeek,
-    localTime,
-    type,
-    minutes + " min",
-    intensity,
-    schedule,
-    fallback &&
-      `If ${fallback.condition}, ${fallback.type} for ${fallback.minutes} min`,
-    planned.state === "skipped" && "skipped",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  return {
+    label: "Planned",
+    day: date === null ? { week: planned.effectiveWeek } : { date },
+    clockTime: localTime,
+    details: [
+      type,
+      `${minutes} min`,
+      intensity,
+      schedule,
+      fallback &&
+        `If ${fallback.condition}, ${fallback.type} for ${fallback.minutes} min`,
+      planned.state === "skipped" && "skipped",
+    ].filter((part): part is string => Boolean(part)),
+  };
+}
+
+function reviewFields(review: ProposalReviewLine[]) {
+  // Keep the original string context for clients that have yet to reload.
+  const context = review.map(
+    ({ label, day, clockTime, startDescription, details }) =>
+      [
+        label,
+        "date" in day ? day.date : day.week,
+        clockTime ?? startDescription,
+        ...details,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+  );
+  return { context, ...(review.length > 0 && { review }) };
 }
 
 // Resolve all dependencies in one place for both review and confirmation.
@@ -92,7 +122,7 @@ async function prepare(
   change: PlanChange,
 ) {
   const recordId = record._id;
-  const context: string[] = [];
+  const review: ProposalReviewLine[] = [];
   const weeks = new Set<string>();
   if (change.kind === "createWeek" || change.kind === "addActivity") {
     const { week } = change;
@@ -117,7 +147,7 @@ async function prepare(
     }
     return {
       change,
-      context,
+      review,
       weeks,
       apply: async () => {
         const planId =
@@ -150,12 +180,12 @@ async function prepare(
   }
   weeks.add(planned.originalWeek).add(planned.effectiveWeek);
   const { fallback } = planned.effective;
-  context.push(describePlanned(planned));
+  review.push(plannedReview(planned));
   const prior = await plannedLink(ctx, recordId, plannedId);
   if (prior) {
     const previous = await requireCompleted(ctx, recordId, prior.activityId);
     weeks.add(weekOf(previous.date));
-    context.push("Currently linked to " + describe(previous));
+    review.push(completedReview("Currently linked to", previous));
   }
 
   if (change.kind === "linkActivity") {
@@ -166,7 +196,7 @@ async function prepare(
     if (claimed && claimed.plannedId !== plannedId)
       throw new ConvexError("ACTIVITY_ALREADY_LINKED");
     weeks.add(weekOf(activity.date));
-    context.push("Completed · " + describe(activity));
+    review.push(completedReview("Completed ·", activity));
     const facts = { ...activity, id: activityId };
     let decision: Doc<"activityLinks">["decision"];
     if (basis === "fallback") {
@@ -199,7 +229,7 @@ async function prepare(
         decision.basis === "fallback"
           ? { ...change, condition: decision.condition }
           : change,
-      context,
+      review,
       weeks,
       apply: async () => {
         if (prior) await ctx.db.delete("activityLinks", prior._id);
@@ -246,7 +276,7 @@ async function prepare(
   };
   return {
     change,
-    context,
+    review,
     weeks,
     apply: async () => {
       if (prior && state !== "active")
@@ -266,7 +296,7 @@ async function view(
   ctx: QueryCtx,
   { _id, reason, change, state, versions, recordId }: Proposal,
 ): Promise<ProposalView> {
-  const context: string[] = [];
+  const review: ProposalReviewLine[] = [];
   const valid =
     state === "pending" &&
     (
@@ -281,20 +311,20 @@ async function view(
   if (valid && change.kind !== "createWeek" && change.kind !== "addActivity") {
     const planned = await ctx.db.get("plannedActivities", change.plannedId);
     if (planned?.recordId === recordId && planned.state !== "removed") {
-      context.push(describePlanned(planned));
+      review.push(plannedReview(planned));
       const prior = await plannedLink(ctx, recordId, change.plannedId);
       const previous =
         prior && (await ctx.db.get("activities", prior.activityId));
       if (previous?.recordId === recordId)
-        context.push("Currently linked to " + describe(previous));
+        review.push(completedReview("Currently linked to", previous));
       if (change.kind === "linkActivity") {
         const completed = await ctx.db.get("activities", change.activityId);
         if (completed?.recordId === recordId)
-          context.push("Completed · " + describe(completed));
+          review.push(completedReview("Completed ·", completed));
       }
     }
   }
-  return { id: _id, reason, context, change, state };
+  return { id: _id, reason, ...reviewFields(review), change, state };
 }
 
 export async function pendingProposal(ctx: QueryCtx, turn: Doc<"coachTurns">) {
@@ -359,7 +389,7 @@ export const offer = internalMutation({
       }
       return view(ctx, previous);
     }
-    const { change, context, weeks } = await prepare(
+    const { change, review, weeks } = await prepare(
       ctx,
       record,
       requestedChange,
@@ -379,7 +409,7 @@ export const offer = internalMutation({
     });
     await ctx.db.patch("coachTurns", current._id, { proposalId: id });
     await recordChanged(ctx, record, { kind: "proposalOffered" });
-    return { id, reason, context, change, state: "pending" };
+    return { id, reason, ...reviewFields(review), change, state: "pending" };
   },
 });
 

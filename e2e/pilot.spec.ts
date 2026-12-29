@@ -127,7 +127,7 @@ async function openPilot(browser: Browser, persona: "alice" | "bob") {
 
 async function discardRecord(page: Page) {
   const start = page.getByRole("button", { name: "Start my coaching record" });
-  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  const settings = page.getByRole("link", { name: "Settings", exact: true });
   await expect(start.or(settings)).toBeVisible({ timeout: 15_000 });
   if (await settings.isVisible()) {
     await settings.click();
@@ -144,13 +144,36 @@ async function discardRecord(page: Page) {
 
 async function openWeek(page: Page, timeout?: number) {
   await page
-    .getByRole("button", { name: "This week", exact: true })
+    .getByRole("link", { name: "This week", exact: true })
     .click({ timeout });
+  const current = page.getByRole("button", {
+    name: "Current week",
+    exact: true,
+  });
+  await expect(current).toBeVisible({ timeout });
+  if (await current.isEnabled()) await current.click({ timeout });
   const week = page.getByRole("region", { name: "This week" });
   await expect(
     week.getByRole("heading", { name: "Completed activities" }),
   ).toBeVisible({ timeout });
   return week;
+}
+
+function completedRow(
+  week: Locator,
+  date: string,
+  activity: string | RegExp,
+  minutes: number,
+) {
+  const page = week.page();
+  return week
+    .getByRole("region", { name: "Completed activities" })
+    .getByRole("listitem")
+    .filter({
+      has: page.getByRole("heading", { name: activity, exact: true }),
+    })
+    .filter({ has: page.locator(`time[datetime="${date}"]`) })
+    .filter({ has: page.getByText(`${minutes} min`, { exact: true }) });
 }
 
 async function logFromForm(page: Page, type: string, minutes: string) {
@@ -165,7 +188,7 @@ async function logFromForm(page: Page, type: string, minutes: string) {
 }
 
 async function send(page: Page, message: string) {
-  await page.getByRole("button", { name: "Coach", exact: true }).click();
+  await page.getByRole("link", { name: "Coach", exact: true }).click();
   const replies = page
     .getByRole("log")
     .getByText("Coach Jack", { exact: true });
@@ -210,9 +233,8 @@ test.describe("Shared week", () => {
     const receipt = alice1
       .getByRole("log")
       .getByText("Activity saved.", { exact: true });
-    const savedWalk = new RegExp(`${date} · walk(?:ing)? · 25 min`, "i");
     const savedRows = (week: Locator) =>
-      week.getByRole("listitem").filter({ hasText: savedWalk });
+      completedRow(week, date, /walk(?:ing)?/i, 25);
     const rowCounts: (number | undefined)[] = [];
     let replied = false;
     let receiptCount: number | undefined;
@@ -228,11 +250,7 @@ test.describe("Shared week", () => {
         const week = await openWeek(page);
         await expect(savedRows(week)).toHaveCount(1);
         rowCounts[index] = 1;
-        await expect(
-          week
-            .getByRole("listitem")
-            .filter({ hasText: `${date} · ${formActivity} · 20 min` }),
-        ).toHaveCount(1);
+        await expect(completedRow(week, date, formActivity, 20)).toHaveCount(1);
       }
     } finally {
       // Capture counts before teardown, without exporting activity details or retrying the write.
@@ -270,8 +288,12 @@ test.describe("Shared week", () => {
     const updated = await openWeek(alice1);
     await expect(
       updated
+        .getByRole("region", { name: "Plan", exact: true })
         .getByRole("listitem")
-        .filter({ hasText: /danc(?:e|ing) · 18 min/i }),
+        .filter({
+          has: alice1.getByRole("heading", { name: /danc(?:e|ing)/i }),
+          hasText: "18 min",
+        }),
     ).toHaveCount(1);
     await expect(
       updated.getByRole("listitem").filter({ hasText: /swim/i }),
@@ -289,19 +311,15 @@ test.describe("Account isolation", () => {
     const aliceDate = await logFromForm(alice, aliceActivity, "14");
     const bobDate = await logFromForm(bob, bobActivity, "16");
     const bobWeek = await openWeek(bob);
-    await expect(
-      bobWeek
-        .getByRole("listitem")
-        .filter({ hasText: `${bobDate} · ${bobActivity} · 16 min` }),
-    ).toHaveCount(1);
+    await expect(completedRow(bobWeek, bobDate, bobActivity, 16)).toHaveCount(
+      1,
+    );
     await expect(
       bobWeek.getByRole("listitem").filter({ hasText: aliceActivity }),
     ).toHaveCount(0);
     const aliceWeek = await openWeek(alice);
     await expect(
-      aliceWeek
-        .getByRole("listitem")
-        .filter({ hasText: `${aliceDate} · ${aliceActivity} · 14 min` }),
+      completedRow(aliceWeek, aliceDate, aliceActivity, 14),
     ).toHaveCount(1);
     await expect(
       aliceWeek.getByRole("listitem").filter({ hasText: bobActivity }),
@@ -343,7 +361,11 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
   async function readWeek() {
     const current = await openWeek(page);
     await current.getByRole("button", { name: "Previous week" }).click();
-    const week = page.getByRole("region", { name: `Week of ${monday}` });
+    const browse = page.getByRole("navigation", { name: "Browse weeks" });
+    await expect(
+      browse.getByRole("button", { name: "Current week" }),
+    ).toBeEnabled();
+    const week = page.getByRole("region").filter({ has: browse });
     await expect(
       week.getByRole("heading", { name: "Completed activities" }),
     ).toBeVisible();
@@ -368,16 +390,21 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
     missing: number,
   ) {
     const week = await readWeek();
+    const outcomes = [`${fulfilled} matched`, "1 partial"];
+    if (unknown > 0) outcomes.push(`${unknown} unconfirmed`);
     await expect(
-      week.getByText(
-        `${fulfilled} fulfilled · 1 partial · 0 skipped · ${unknown} unknown`,
-        { exact: true },
-      ),
+      week.getByRole("list", { name: "Plan outcomes" }).getByRole("listitem"),
+    ).toHaveText(outcomes);
+    await expect(
+      week.getByText("45 minutes recorded", { exact: true }),
     ).toBeVisible();
+    const unreported = missing === 0 ? "" : ` · ${missing} duration unreported`;
     await expect(
       week.getByText(
-        `${completed} activities · ${completed} active days · 45 known minutes · ${missing} missing durations`,
-        { exact: true },
+        `${completed} activities across ${completed} days${unreported}`,
+        {
+          exact: true,
+        },
       ),
     ).toBeVisible();
     return week;
@@ -396,7 +423,11 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
   );
   for (const date of [monday, wednesday, friday]) {
     await expect(
-      card().getByRole("listitem").filter({ hasText: date.toString() }),
+      card()
+        .getByRole("listitem")
+        .filter({
+          has: page.locator(`time[datetime="${date}"]`),
+        }),
     ).toContainText("30 min");
   }
   await accept();
@@ -431,11 +462,9 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
   await reopenChat();
   await send(page, `How did my fictional week ${range} go?`);
   const week = await checkTotals(1, 1, 3, 0);
-  const dance = week.getByRole("listitem").filter({
-    hasText: new RegExp(`${saturday} · danc(?:e|ing) · 25 min`, "i"),
-  });
+  const dance = completedRow(week, saturday.toString(), /danc(?:e|ing)/i, 25);
   await expect(dance).toHaveCount(1);
-  const entry = (await dance.innerText()).match(/^Entry #\d+/)?.[0];
+  const entry = (await dance.innerText()).match(/Entry #\d+/)?.[0];
   if (!entry) throw new Error("Could not identify the original dance entry.");
 
   await send(
@@ -443,13 +472,16 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
     `I changed my mind. Count my already saved ${saturday} Dance in place of the planned ${friday} Walk. Show the confirmation card for this substitution.`,
   );
   await expect(
-    card().getByText(`Completed · ${entry} · ${saturday}`, { exact: false }),
+    card()
+      .locator(".proposal-context")
+      .filter({ has: page.getByText(`Completed · ${entry}`, { exact: true }) })
+      .locator(`time[datetime="${saturday}"]`),
   ).toBeVisible();
   await expect(
     card().getByText("Link as a substitution", { exact: false }),
   ).toBeVisible();
   await checkTotals(1, 1, 3, 0);
-  await page.getByRole("button", { name: "Coach", exact: true }).click();
+  await page.getByRole("link", { name: "Coach", exact: true }).click();
   await accept();
   await checkTotals(2, 0, 3, 0);
 
@@ -467,11 +499,11 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
   );
   await send(page, `Repeat just the totals for ${range}.`);
   const finalWeek = await checkTotals(2, 0, 4, 1);
-  const danceAfterSummary = finalWeek
-    .getByRole("listitem")
-    .filter({ hasText: entry })
-    .filter({
-      hasText: new RegExp(`${saturday} · danc(?:e|ing) · 25 min`, "i"),
-    });
+  const danceAfterSummary = completedRow(
+    finalWeek,
+    saturday.toString(),
+    /danc(?:e|ing)/i,
+    25,
+  ).filter({ hasText: entry });
   await expect(danceAfterSummary).toHaveCount(1);
 });

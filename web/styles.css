@@ -54,9 +54,14 @@ a {
   text-underline-offset: 0.2em;
 }
 
-:where(a, button, input, select, textarea):focus-visible {
+:where(a, button, input, select, textarea, [tabindex="-1"]):focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 3px;
+}
+
+::selection {
+  color: var(--brand-dark);
+  background: #e7dba6;
 }
 
 .app-shell {
@@ -157,21 +162,13 @@ button:disabled {
   cursor: default;
 }
 
-:is(
-  .button-primary,
-  button[type="submit"],
-  .record-nav [aria-pressed="true"]
-):enabled {
+:is(.button-primary, button[type="submit"]):enabled {
   border-color: var(--brand);
   color: white;
   background: var(--brand);
 }
 
-:is(
-  .button-primary,
-  button[type="submit"],
-  .record-nav [aria-pressed="true"]
-):hover:enabled {
+:is(.button-primary, button[type="submit"]):hover:enabled {
   background: var(--brand-dark);
 }
 
@@ -201,10 +198,29 @@ button:disabled {
   background: #e9ede3;
 }
 
-.record-nav button {
-  padding-inline: 0.35rem;
-  border-color: transparent;
-  background: transparent;
+.record-nav a {
+  display: grid;
+  min-block-size: 2.75rem;
+  place-items: center;
+  padding: 0.45rem 0.35rem;
+  border-radius: 0.55rem;
+  color: var(--brand-dark);
+  font-weight: 650;
+  text-align: center;
+  text-decoration: none;
+}
+
+.record-nav a:hover {
+  background: var(--brand-wash);
+}
+
+.record-nav [aria-current="page"] {
+  color: white;
+  background: var(--brand);
+}
+
+.record-nav [aria-current="page"]:hover {
+  background: var(--brand-dark);
 }
 
 .week-layout:not([hidden]) {
@@ -215,8 +231,7 @@ button:disabled {
 }
 
 .panel nav,
-.activity-actions,
-.proposal {
+.activity-actions {
   min-inline-size: 0;
 }
 
@@ -229,16 +244,8 @@ button:disabled {
 
 .record-list {
   display: grid;
-  gap: 0.55rem;
   padding-inline-start: 0;
   list-style: none;
-}
-
-.record-list li {
-  padding: 0.75rem 0.85rem;
-  border: 1px solid var(--line);
-  border-radius: 0.55rem;
-  background: #f8faf6;
 }
 
 .activity-actions {
@@ -299,6 +306,7 @@ textarea {
   border-radius: 0.55rem;
   color: var(--text);
   background: var(--surface);
+  caret-color: var(--brand);
   font-weight: 400;
 }
 
@@ -314,58 +322,6 @@ textarea {
   border-block-start: 1px solid var(--line);
 }
 
-.conversation:not(:empty) {
-  display: grid;
-  gap: 0.7rem;
-}
-
-.conversation:empty {
-  display: none;
-}
-
-.message {
-  inline-size: fit-content;
-  max-inline-size: min(100%, 42rem);
-  padding: 0.75rem 0.9rem;
-  border: 1px solid var(--line);
-  border-radius: 0.7rem;
-  background: #f8faf6;
-  white-space: pre-wrap;
-}
-
-.message strong {
-  display: block;
-  margin-block-end: 0.15rem;
-  color: var(--brand-dark);
-  font-size: 0.9rem;
-}
-
-.message[data-author="user"] {
-  justify-self: end;
-  background: var(--brand-wash);
-}
-
-.chat-receipt {
-  color: var(--brand);
-  font-size: 0.9rem;
-  font-weight: 650;
-}
-
-.proposal {
-  padding: 0.9rem;
-  border: 1px solid var(--line);
-  border-inline-start: 0.25rem solid var(--brand);
-  border-radius: 0.65rem;
-  background: #f8faf6;
-}
-
-.proposal > * + * {
-  margin-block-start: 0.55rem;
-}
-.proposal > button + button {
-  margin-inline-start: 0.45rem;
-}
-
 .panel dl > div {
   display: flex;
   justify-content: space-between;
@@ -376,10 +332,6 @@ textarea {
 
 .panel dd {
   margin: 0;
-}
-
-.panel > .button-danger + button {
-  margin-block-start: -0.3rem;
 }
 
 button:hover:enabled {
