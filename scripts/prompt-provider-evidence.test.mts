@@ -31,6 +31,7 @@ const exactTwoRequestFixture = {
   expectedModel: first.model,
   allowedProviders: ["azure", "amazon-bedrock"],
   policy: { approvals },
+  runStartedAt: new Date("2026-12-28T18:59:00Z"),
   now: new Date("2026-12-28T19:03:00Z"),
 };
 
@@ -100,6 +101,34 @@ describe("verifyObservedRoutes", () => {
     ).toThrow("ROUTE_EVIDENCE_MISMATCH");
   });
 
+  it("rejects matching evidence from before the trusted run started", () => {
+    expect(() =>
+      verifyObservedRoutes({
+        ...exactTwoRequestFixture,
+        runStartedAt: new Date("2026-12-28T19:01:00Z"),
+      }),
+    ).toThrow("ROUTE_EVIDENCE_MISMATCH");
+  });
+
+  it.each([
+    { runStartedAt: new Date(Number.NaN) },
+    { now: new Date(Number.NaN) },
+    { runStartedAt: new Date("2026-12-28T19:04:00Z") },
+  ])("rejects an invalid trusted run window", (window) => {
+    expect(() =>
+      verifyObservedRoutes({ ...exactTwoRequestFixture, ...window }),
+    ).toThrow("ROUTE_EVIDENCE_MISMATCH");
+  });
+
+  it("requires the policy to cover the run before the first request", () => {
+    expect(() =>
+      verifyObservedRoutes({
+        ...exactTwoRequestFixture,
+        runStartedAt: new Date("2026-11-30T23:59:59Z"),
+      }),
+    ).toThrow("RETENTION_EVIDENCE_INVALID");
+  });
+
   it("rejects unknown and disallowed providers", () => {
     expect(() =>
       verifyObservedRoutes({
@@ -143,6 +172,7 @@ describe("verifyObservedRoutes", () => {
   it.each([
     { reference: "http://example.test/policies/kilo" },
     { reference: "https://example.test/policies/kilo?token=private" },
+    { reference: "https://example.test/policies/kilo#token=private" },
     { reviewedOn: "2026-12-29" },
     { expiresOn: "2026-12-32" },
   ])("rejects invalid or out-of-window policy evidence", (override) => {

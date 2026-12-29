@@ -43,7 +43,7 @@ function utcTimestamp(value: string): number {
 function approvedPolicy(
   provider: string,
   policy: RetentionPolicy,
-  firstRequest: number,
+  runStart: number,
   now: number,
 ): RetentionPolicyEntry {
   const entries = policy.approvals.filter(
@@ -59,10 +59,11 @@ function approvedPolicy(
     url.username ||
     url.password ||
     url.search ||
+    url.hash ||
     !Number.isFinite(review) ||
     !Number.isFinite(expiry) ||
     review > expiry ||
-    review > firstRequest
+    review > runStart
   ) {
     throw new Error("RETENTION_EVIDENCE_INVALID");
   }
@@ -76,11 +77,29 @@ export function verifyObservedRoutes(input: {
   expectedModel: string;
   allowedProviders: readonly string[];
   policy: RetentionPolicy;
+  runStartedAt: Date;
   now: Date;
 }): RouteApproval {
-  const { requests, records, expectedModel, allowedProviders, policy, now } =
-    input;
+  const {
+    requests,
+    records,
+    expectedModel,
+    allowedProviders,
+    policy,
+    runStartedAt,
+    now,
+  } = input;
   if (!requests.length) throw new Error("ROUTE_EVIDENCE_MISSING");
+
+  const runStart = runStartedAt.getTime();
+  const runEnd = now.getTime();
+  if (
+    !Number.isFinite(runStart) ||
+    !Number.isFinite(runEnd) ||
+    runStart > runEnd
+  ) {
+    throw new Error("ROUTE_EVIDENCE_MISMATCH");
+  }
 
   const recordsById = new Map<string, GatewayRouteRecord[]>();
   for (const record of records) {
@@ -91,8 +110,6 @@ export function verifyObservedRoutes(input: {
 
   const seen = new Set<string>();
   const providerCounts: Record<string, number> = {};
-  const runEnd = now.getTime();
-  let firstRequest = runEnd;
   for (const request of requests) {
     const { requestId, inferenceIdentity, model, requestedAt } = request;
     const requestTime = utcTimestamp(requestedAt);
@@ -102,7 +119,7 @@ export function verifyObservedRoutes(input: {
       !expectedModel.trim() ||
       model !== expectedModel ||
       !Number.isFinite(requestTime) ||
-      !Number.isFinite(runEnd) ||
+      requestTime < runStart ||
       requestTime > runEnd
     ) {
       throw new Error("ROUTE_EVIDENCE_MISMATCH");
@@ -129,11 +146,10 @@ export function verifyObservedRoutes(input: {
 
     providerCounts[record.provider] =
       (providerCounts[record.provider] ?? 0) + 1;
-    firstRequest = Math.min(firstRequest, requestTime);
   }
 
   const policyReferences = ["kilo", ...Object.keys(providerCounts)].map(
-    (provider) => approvedPolicy(provider, policy, firstRequest, runEnd),
+    (provider) => approvedPolicy(provider, policy, runStart, runEnd),
   );
   return { providerCounts, matchedRequests: seen.size, policyReferences };
 }
