@@ -79,9 +79,9 @@ Confirm the live deployment’s Google callback, origin, provider settings and i
 
 ### Carry forward historical substitution declines
 
-Hosted acceptance runs a dry pass, application pass and replay on its disposable deployment and records aggregate counts. The local proposal tests reproduce existing records with legacy declines and verify the migration preserves their decisions.
+Hosted acceptance seeds one fictional record with a historical decline. It checks that the dry run finds it, the migration inserts it once and the replay leaves it unchanged. The runner records aggregate counts and confirms the fixture was purged. Local proposal tests verify how the migration handles a wider range of historical records.
 
-Run a live pass only under the existing app and prompt release authorization. Deploy the compatible app commit first. Get the deployment name from `npm run prompt -- status --live` and set `decision_deployment` to that name. Start with a dry pass.
+Run a live pass only under the existing app and prompt release authorization. Deploy the compatible app commit first. Set `decision_deployment` to the `target` reported by `npm run prompt -- status --live`. Start with a dry pass.
 
 ```sh
 npx convex run planDeclines:backfill '{"paginationOpts":{"numItems":25,"cursor":null},"dryRun":true}' --deployment "$decision_deployment"
