@@ -1,25 +1,31 @@
 import { randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
 import { Temporal } from "@js-temporal/polyfill";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
-import { acceptanceSignInPath, linkFromEmail, pilotInbox, reminderSubject, signInSubject, type PilotPersona } from "./pilot-inbox";
+import { z } from "zod";
 
 const setup = "See docs/coach-jack-pilot.md for hosted acceptance setup.";
 const timeZone = "America/Chicago";
 const contexts: BrowserContext[] = [];
 const disposableRecords = new Map<"alice" | "bob", BrowserContext>();
+const credential = z.object({ username: z.string().min(1), password: z.string().min(1) });
+const testAccounts = z.object({ alice: credential, bob: credential, uninvited: credential });
+type PilotAccounts = z.infer<typeof testAccounts>;
 let pilotUrl: URL;
-let inbox: ReturnType<typeof pilotInbox>;
+let accounts: PilotAccounts;
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 
-test.beforeAll(async () => {
+test.beforeAll(() => {
   const url = URL.parse(process.env.PILOT_BASE_URL ?? "");
   if (!url || url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
     throw new Error(`Set PILOT_BASE_URL to the HTTPS development app origin. ${setup}`);
   }
   pilotUrl = url;
-  inbox = pilotInbox();
+  try {
+    accounts = testAccounts.parse(JSON.parse(process.env.PILOT_TEST_ACCOUNTS ?? ""));
+  } catch {
+    throw new Error(`Run the hosted acceptance runner to provision fictional test accounts. ${setup}`);
+  }
 });
 
 test.afterEach(async ({}, testInfo) => {
@@ -46,25 +52,19 @@ test.afterEach(async ({}, testInfo) => {
   }
 });
 
-async function signIn(browser: Browser, persona: PilotPersona) {
+async function signIn(browser: Browser, persona: keyof PilotAccounts) {
   const context = await browser.newContext();
   contexts.push(context);
   const page = await context.newPage();
-  const recipient = inbox.address(persona);
-  await page.goto(new URL(acceptanceSignInPath, pilotUrl).href);
-  await page.getByLabel("Email", { exact: true }).fill(recipient).catch(() => {
-    throw new Error("Could not enter the fictional test account on the acceptance sign-in page.");
-  });
-  const notBefore = Date.now();
-  await page.getByRole("button", { name: "Send sign-in link" }).click();
-  await expect(page.getByRole("status").filter({ hasText: "Check your test inbox" })).toBeVisible();
-  const email = await inbox.waitForMessage({ to: recipient, subject: signInSubject, notBefore });
-  const link = linkFromEmail(email.text, pilotUrl);
+  const { username, password } = accounts[persona];
+  await page.goto(new URL("/acceptance-sign-in", pilotUrl).href);
   try {
-    await page.goto(link.href);
-    await page.waitForURL(url => url.origin === pilotUrl.origin && url.pathname === "/" && !url.search && !url.hash);
+    await page.getByLabel("Username", { exact: true }).fill(username);
+    await page.getByLabel("Password", { exact: true }).fill(password);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page).toHaveURL(pilotUrl.href);
   } catch {
-    throw new Error("The test sign-in link did not establish a session on the acceptance deployment.");
+    throw new Error("Could not establish a session for the fictional test account.");
   }
   return page;
 }
@@ -280,33 +280,4 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
     .filter({ hasText: entry })
     .filter({ hasText: new RegExp(`${saturday} · danc(?:e|ing) · 25 min`, "i") });
   await expect(danceAfterSummary).toHaveCount(1);
-});
-
-test("the hosted scheduler delivers a generic check-in while the browser is closed", async ({ browser }) => {
-  test.setTimeout(420_000);
-  const page = await openPilot(browser, "bob");
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  const weekly = page.getByRole("checkbox", { name: "Weekly check-in" });
-  await expect(weekly).toBeVisible();
-  const notBefore = Date.now();
-  const due = Temporal.Now.zonedDateTimeISO("UTC").add({ minutes: 2 })
-    .round({ smallestUnit: "minute", roundingMode: "ceil" });
-  await page.getByLabel("Time zone", { exact: true }).fill("UTC");
-  await weekly.check();
-  await page.getByLabel("Day", { exact: true }).selectOption(String(due.dayOfWeek));
-  await page.getByLabel("Check-in time", { exact: true }).fill(due.toPlainTime().toString({ smallestUnit: "minute" }));
-  await page.getByRole("button", { name: "Save reminder preferences" }).click();
-  await expect(page.getByRole("status").filter({ hasText: "Reminder preferences saved." })).toBeVisible();
-  await page.close();
-  expect(Date.now(), "The browser must close before the scheduled check-in").toBeLessThan(due.epochMilliseconds);
-
-  const filter = { to: inbox.address("bob"), subject: reminderSubject, notBefore };
-  const email = await inbox.waitForMessage(filter, due.epochMilliseconds - Date.now() + 120_000);
-  expect(Date.parse(email.created_at), "The check-in must arrive on or after its scheduled time")
-    .toBeGreaterThanOrEqual(due.epochMilliseconds);
-  const text = email.text?.trim();
-  const expected = `Open Coach Jack when you're ready: ${pilotUrl.origin}`;
-  expect(text === expected || text === `${expected}/`, "The reminder should contain only the generic text and Coach Jack link").toBe(true);
-  await delay(60_000);
-  expect((await inbox.list(filter)).length, "The test inbox should receive one check-in").toBe(1);
 });

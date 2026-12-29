@@ -25,7 +25,6 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@convex-dev/resend": "^0.2.10",
     "@edge-runtime/vm": "^5.0.0",
     "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.12",

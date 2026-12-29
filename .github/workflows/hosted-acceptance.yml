@@ -33,7 +33,3 @@ jobs:
           PILOT_CONVEX_ACCESS_TOKEN: ${{ secrets.PILOT_CONVEX_ACCESS_TOKEN }}
           PILOT_KILO_API_KEY: ${{ secrets.PILOT_KILO_API_KEY }}
           PILOT_COACH_MODEL: ${{ vars.PILOT_COACH_MODEL }}
-          PILOT_INBOX_DOMAIN: ${{ vars.PILOT_INBOX_DOMAIN }}
-          PILOT_RESEND_READ_KEY: ${{ secrets.PILOT_RESEND_READ_KEY }}
-          PILOT_RESEND_SEND_KEY: ${{ secrets.PILOT_RESEND_SEND_KEY }}
-          PILOT_REMINDER_FROM: ${{ vars.PILOT_REMINDER_FROM }}

@@ -30,8 +30,6 @@ test("the experimental acceptance runner cannot mutate a deployment without safe
         TEST_MARKER: marker,
         CONVEX_DEPLOY_KEY: "dev:fictional|fake",
         PILOT_BASE_URL: "https://fictional.convex.site",
-        PILOT_INBOX_DOMAIN: "inbox.example.test",
-        PILOT_RESEND_READ_KEY: "fake",
       },
     });
     expect(result.status).not.toBe(0);

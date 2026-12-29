@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { cp, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,10 +10,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const buildOnly = process.argv[2] === "--build-only";
 const {
   PILOT_CONVEX_ACCESS_TOKEN,
-  PILOT_RESEND_READ_KEY,
-  PILOT_RESEND_SEND_KEY,
   PILOT_KILO_API_KEY,
-  PILOT_REMINDER_FROM,
   ...deploymentEnv
 } = process.env;
 delete deploymentEnv.CONVEX_DEPLOYMENT;
@@ -45,13 +42,12 @@ async function prepare(directory) {
   await symlink(join(root, "node_modules"), join(directory, "node_modules"), "dir");
   await cp(join(root, "scripts/hosted-acceptance"), directory, { recursive: true });
   const config = join(directory, "convex/convex.config.ts");
-  await update(config, 'import { defineApp } from "convex/server";', `import acceptanceEmail from "@convex-dev/auth/components/email/convex.config.js";
-import acceptanceResend from "@convex-dev/resend/convex.config.js";
+  await update(config, 'import { defineApp } from "convex/server";', `import acceptancePassword from "@convex-dev/auth/components/password/convex.config.js";
+import acceptanceUsername from "@convex-dev/auth/components/username/convex.config.js";
 import { defineApp } from "convex/server";`);
-  await update(config, "  env: {", "  env: {\n    PILOT_INBOX_DOMAIN: v.optional(v.string()),");
   await update(config, "app.use(staticHosting);", `app.use(staticHosting);
-app.use(acceptanceEmail, { name: "acceptanceEmail" });
-app.use(acceptanceResend, { name: "acceptanceResend" });`);
+app.use(acceptancePassword, { name: "acceptancePassword" });
+app.use(acceptanceUsername, { name: "acceptanceUsername" });`);
   const main = join(directory, "web/main.tsx");
   await update(main, 'import App from "./App";', `import App from "./App";
 import { AcceptanceSignIn } from "./AcceptanceSignIn";`);
@@ -90,14 +86,8 @@ function scope() {
   if (!project || !/^[a-z0-9-]+:[a-z0-9-]+$/.test(project) || !PILOT_CONVEX_ACCESS_TOKEN) {
     throw new Error("Hosted acceptance deployment is disabled without PILOT_CONVEX_PROJECT and PILOT_CONVEX_ACCESS_TOKEN for provisioning disposable development deployments.");
   }
-  const domain = deploymentEnv.PILOT_INBOX_DOMAIN;
-  if (!domain || !/^(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/.test(domain)) {
-    throw new Error("Set PILOT_INBOX_DOMAIN to the lowercase test inbox domain.");
-  }
-  if (!PILOT_RESEND_READ_KEY || !PILOT_RESEND_SEND_KEY || !PILOT_KILO_API_KEY || !PILOT_REMINDER_FROM) {
-    throw new Error("Set PILOT_RESEND_READ_KEY, PILOT_RESEND_SEND_KEY, PILOT_KILO_API_KEY and PILOT_REMINDER_FROM for the hosted test services.");
-  }
-  return { project, domain };
+  if (!PILOT_KILO_API_KEY) throw new Error("Set PILOT_KILO_API_KEY for the live coaching cases.");
+  return project;
 }
 
 async function provision(directory, project, runId) {
@@ -116,31 +106,59 @@ async function provision(directory, project, runId) {
   const { CONVEX_DEPLOY_KEY: key } = parseEnv(await readFile(keyPath, "utf8"));
   await rm(keyPath);
   if (!key?.startsWith(`dev:${deployment}|`)) throw new Error("Convex did not issue a key for the disposable development deployment.");
-  return { key, baseUrl: `https://${deployment}.convex.site` };
+  return {
+    key,
+    baseUrl: `https://${deployment}.convex.site`,
+    cloudUrl: `https://${deployment}.convex.cloud`,
+  };
+}
+
+async function provisionAccounts(cloudUrl, runId, bindProfile) {
+  const [{ ConvexHttpClient }, { makeFunctionReference }] = await Promise.all([
+    import("convex/browser"),
+    import("convex/server"),
+  ]);
+  const client = new ConvexHttpClient(cloudUrl, { logger: false });
+  const signUp = makeFunctionReference("acceptanceAuth:signUpWithUsernamePassword");
+  const signOut = makeFunctionReference("auth:signOut");
+  const accounts = {};
+  for (const role of ["alice", "bob", "uninvited"]) {
+    const account = {
+      username: `${role}-${runId}`,
+      password: randomBytes(32).toString("base64url"),
+    };
+    const { userId, refreshToken } = await client.mutation(signUp, account).then((result) => {
+      if (result.status !== "complete") throw new Error("Registration was rejected.");
+      return result.tokens;
+    }).catch(() => { throw new Error(`Could not create the ${role} fixture account.`); });
+    await client.mutation(signOut, { refreshToken }).catch(() => {
+      throw new Error(`Could not close the ${role} setup session.`);
+    });
+    bindProfile(userId, account.username);
+    accounts[role] = account;
+  }
+  return accounts;
 }
 
 async function main() {
-  const target = buildOnly ? undefined : scope();
+  const project = buildOnly ? undefined : scope();
   const directory = await mkdtemp(join(tmpdir(), "coach-jack-hosted-acceptance-"));
   try {
     await prepare(directory);
-    if (!target) {
+    if (!project) {
       run(directory, "npm", ["run", "build"], { ...deploymentEnv, VITE_CONVEX_URL: "https://fictional.convex.cloud" });
       return;
     }
 
     const runId = randomUUID();
-    const { baseUrl, key } = await provision(directory, target.project, runId);
+    const { baseUrl, cloudUrl, key } = await provision(directory, project, runId);
     const scopedEnv = { ...deploymentEnv, CONVEX_DEPLOY_KEY: key };
     const convex = (args, quiet) => run(directory, join(root, "node_modules/.bin/convex"), args, scopedEnv, quiet);
     const settings = {
       SITE_URL: baseUrl,
       AUTH_GOOGLE_CLIENT_ID: "000000000000-acceptance.apps.googleusercontent.com",
       AUTH_GOOGLE_CLIENT_SECRET: "fictional-acceptance-client",
-      PILOT_INBOX_DOMAIN: target.domain,
       KILO_API_KEY: PILOT_KILO_API_KEY,
-      RESEND_API_KEY: PILOT_RESEND_SEND_KEY,
-      REMINDER_FROM: PILOT_REMINDER_FROM,
       ...(deploymentEnv.PILOT_COACH_MODEL ? { COACH_MODEL: deploymentEnv.PILOT_COACH_MODEL } : {}),
     };
     const settingsFile = join(directory, ".acceptance-env");
@@ -150,15 +168,17 @@ async function main() {
     convex(["dev", "--once", "--typecheck", "enable", "--tail-logs", "disable"]);
     run(directory, "npx", ["--no-install", "@convex-dev/static-hosting", "upload", "--build"], scopedEnv);
 
-    const addresses = ["alice", "bob"].map((role) => `${role}-${runId}@${target.domain}`);
+    const accounts = await provisionAccounts(cloudUrl, runId, (userId, username) => {
+      convex(["run", "acceptanceAuth:setFixtureEmail", JSON.stringify({ userId, username })], true);
+    });
+    const addresses = [accounts.alice, accounts.bob].map(({ username }) => `${username}@example.test`);
     const setInvite = (email, enabled) => convex(["run", "pilot:setInvite", JSON.stringify({ email, enabled })], true);
     try {
       for (const email of addresses) setInvite(email, true);
       const browserEnv = {
         ...deploymentEnv,
-        PILOT_RESEND_READ_KEY,
         PILOT_BASE_URL: baseUrl,
-        PILOT_RUN_ID: runId,
+        PILOT_TEST_ACCOUNTS: JSON.stringify(accounts),
       };
       await browserSmoke(directory, browserEnv);
     } finally {
