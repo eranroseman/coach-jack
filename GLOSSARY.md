@@ -30,7 +30,7 @@ _Avoid_: Planning history
 An action step the person intends to take as part of a weekly plan, such as a walk after lunch on Wednesday.
 
 **Proposed plan or goal change**:
-A suggested change to a weekly plan or activity goal, with a reason, that awaits the person's agreement.
+A suggested change to a weekly plan or activity goal, with a reason, that awaits the person's agreement. A proposal is stale when the facts or decisions it relies on have changed and the person needs a fresh review.
 
 **FITT**:
 A framework for describing an activity by its frequency, intensity, time (duration) and type.
@@ -50,9 +50,15 @@ An activity the person actually did, whether or not it was in the weekly plan.
 To save a completed activity to the coaching record, such as a walk the person just mentioned.
 _Avoid_: Record (as a verb)
 
+**Activity log draft**:
+One or more completed activities the person can review, correct or remove before choosing to log them together. The draft includes any suggested matches to planned activities.
+
 **Activity log confirmation**:
 A message confirming that a completed activity was logged or removed.
 _Avoid_: Activity receipt
+
+**Ordinary attempt**:
+A completed activity of the planned type that the person identifies as an attempt at that planned activity. For example, a 10-minute walk can be an ordinary attempt at a planned 30-minute walk.
 
 **Planned activity status**:
 The current assessment of what happened to a planned activity. The status can be fulfilled, partial, skipped or unknown.
@@ -84,7 +90,7 @@ How regularly the person is active over time, including how they return after in
 A series of exchanges between the person and the coach in one chat.
 
 **Coaching turn**:
-One message from the person and any actions or reply from the coach in response.
+One message from the person and the coach's actions and replies in response. If the person asks to log an activity and check progress, the answer after they save the activity belongs to the same turn.
 
 **Motivational interviewing**:
 A collaborative, goal-oriented approach to conversation that draws out the person's own reasons for change and supports their autonomy in deciding whether and how to act.
@@ -117,7 +123,7 @@ The person's agreement to create a coaching record after learning how their coac
 _Avoid_: First-save consent
 
 **Consent to continue coaching chat**:
-The person's agreement to continue chatting after a change to the AI model or the providers allowed to process their coaching information.
+The person's agreement to continue chatting after a change to the AI model or the providers allowed to process their coaching information. A person can still log completed activities while deciding whether to continue chatting.
 _Avoid_: Renewed consent
 
 **Deletion preview**:
