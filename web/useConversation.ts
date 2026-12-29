@@ -24,9 +24,15 @@ type Draft = NonNullable<Reply["draft"]>;
 type Review = {
   request: Request;
   draft: Draft;
-  status: "editing" | "saving" | "uncertain";
   conflict?: number;
   invalid?: boolean;
+};
+type PendingSave = {
+  request: Request;
+  activities: FunctionArgs<
+    typeof api.coachTurns.confirmActivities
+  >["activities"];
+  status: "saving" | "uncertain";
 };
 type Read = {
   request: Request;
@@ -68,6 +74,7 @@ type Conversation = {
     detail?: Pick<Draft["activities"][number], "type" | "date" | "minutes">;
   })[];
   review?: Review;
+  save?: PendingSave;
   read?: Read;
   savedTurnId?: string;
   proposal?: Reply["proposal"];
@@ -117,11 +124,11 @@ function mergeResult(
   if (!turn) return chat;
   const source = saveFor ?? turn.request;
   const review = chat.review;
+  const save = chat.save;
   const confirmed =
-    review &&
-    review.request === source &&
-    review.status !== "editing" &&
-    result.receipts.length === review.draft.activities.length;
+    save &&
+    save.request === source &&
+    result.receipts.length === save.activities.length;
   const receipts = new Map(
     chat.receipts.map((receipt) => [receipt.activityId, receipt]),
   );
@@ -135,7 +142,7 @@ function mergeResult(
       !previous ||
       (previous.status !== "removed" && receipt.status === "removed")
     ) {
-      const item = confirmed && review.draft.activities[index];
+      const item = confirmed && save.activities[index];
       receipts.set(receipt.activityId, {
         ...receipt,
         turnId: source.turnId,
@@ -148,13 +155,18 @@ function mergeResult(
     }
   }
   if (confirmed) {
+    // The editor owns permission to continue. A later reservation retires
+    // that permission without losing the frozen save or its receipts.
+    const currentReview = review?.request === source;
     chat = {
       ...chat,
-      review: undefined,
+      save: undefined,
+      review: currentReview ? undefined : review,
       savedTurnId: source.turnId,
-      read: review.draft.reads.length
-        ? { request: source, reads: review.draft.reads }
-        : undefined,
+      read:
+        currentReview && review.draft.reads.length
+          ? { request: source, reads: review.draft.reads }
+          : chat.read,
     };
   }
   // A confirmation for a previous draft never reserves a newer message.
@@ -197,7 +209,7 @@ export function useConversation(
 ) {
   const confirm = useMutation(api.coachTurns.confirmActivities);
   const resumeRead = useAction(api.coach.continueAfterSave);
-  const submitted = useRef(new WeakSet<Review>());
+  const submitted = useRef(new WeakSet<Review | PendingSave>());
   const startedReads = useRef(new WeakSet<Read>());
   const sendTurn = useAction(api.coach.sendTurn);
   // Ordering stays per tab across renewals. Only the context sent to the model resets.
@@ -207,8 +219,8 @@ export function useConversation(
   const request = turn?.request;
   const currentId = request?.turnId;
   const review = chat.review;
-  const savingRequest =
-    review && review.status !== "editing" ? review.request : undefined;
+  const save = chat.save;
+  const savingRequest = save?.request;
   const queries = useMemo(() => {
     const queries: RequestForQueries = {};
     if (currentId && !turn?.stopped) {
@@ -351,7 +363,7 @@ export function useConversation(
         return {
           ...updated,
           review: reply.draft
-            ? { request: next, draft: reply.draft, status: "editing" }
+            ? { request: next, draft: reply.draft }
             : undefined,
           transcript: state.transcript.map((entry) =>
             entry.id === next.turnId ? { ...entry, reply: reply.text } : entry,
@@ -386,8 +398,9 @@ export function useConversation(
     savingDraft ||
     (review?.request !== request && turn?.delivery === "sending");
   // Guard repeated events before React commits the disabled controls.
+  const attempt = save ?? review;
   function submitting() {
-    return !!review && submitted.current.has(review);
+    return !!attempt && submitted.current.has(attempt);
   }
 
   function changeDraft(draft: Draft) {
@@ -419,40 +432,39 @@ export function useConversation(
   }
 
   async function saveDraft() {
-    if (
-      !review ||
-      review.conflict !== undefined ||
-      review.status === "saving" ||
-      (draftLocked && review.status !== "uncertain") ||
-      submitting()
-    )
-      return;
-    submitted.current.add(review);
-    const { request: source, draft } = review;
+    if (!attempt || submitting() || save?.status === "saving") return;
+    if (!save && (review?.conflict !== undefined || draftLocked)) return;
+    submitted.current.add(attempt);
+    const source = attempt.request;
+    const activities =
+      "activities" in attempt
+        ? attempt.activities
+        : attempt.draft.activities.map(({ planned, ...item }) => item);
     setChat({
       ...chat,
-      review: { ...review, status: "saving", invalid: false },
+      save: { request: source, activities, status: "saving" },
+      review: review && { ...review, invalid: false },
     });
     try {
-      const receipts = await confirm({
-        ...turnFields(source),
-        activities: draft.activities.map(({ planned, ...item }) => item),
-      });
+      const receipts = await confirm({ ...turnFields(source), activities });
       setChat((state) => mergeResult(state, { receipts }, true, false, source));
     } catch (error) {
       setChat((state) => {
-        if (state.review?.request !== source) return state;
+        if (state.save?.request !== source) return state;
         if (!(error instanceof ConvexError))
-          return { ...state, review: { ...state.review, status: "uncertain" } };
+          return { ...state, save: { ...state.save, status: "uncertain" } };
         if (revoked(error.data)) return { ...empty, revoked: true };
-        if (error.data === "STALE_TURN") return { ...state, review: undefined };
+        if (state.review?.request !== source)
+          return { ...state, save: undefined };
+        if (error.data === "STALE_TURN")
+          return { ...state, save: undefined, review: undefined };
         const conflict =
           error.data?.code === "MATCH_CHANGED" ? error.data.index : undefined;
         return {
           ...state,
+          save: undefined,
           review: {
             ...state.review,
-            status: "editing",
             conflict,
             invalid: conflict === undefined,
           },
@@ -587,14 +599,14 @@ export function useConversation(
 
   return {
     draft: review?.draft,
-    draftTurnId: review?.request.turnId,
+    draftTurnId: savingRequest?.turnId ?? review?.request.turnId,
     draftLocked,
     changeDraft,
     discardDraft,
     saveDraft,
     saveState:
-      review?.status ??
-      (chat.savedTurnId ? ("saved" as const) : ("editing" as const)),
+      save?.status ??
+      (!review && chat.savedTurnId ? ("saved" as const) : ("editing" as const)),
     savedTurnId: chat.savedTurnId,
     conflict: review?.conflict,
     invalidDraft: review?.invalid,

@@ -25,7 +25,9 @@ const watch = vi.fn(
         name,
         args.activityIds
           ? (historyError ?? args.activityIds.filter((id) => removed.has(id)))
-          : observed,
+          : name === "save"
+            ? observedSave
+            : observed,
       ]),
     ),
 );
@@ -87,11 +89,13 @@ const proposal = {
 const completed = { state: "complete", receipts: [saved], proposal };
 const reply = { text: "Original answer", receipts: [saved], proposal };
 let observed: unknown;
+let observedSave: unknown;
 let historyError: Error | undefined;
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
 beforeEach(() => {
+  observedSave = null;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   window.history.replaceState(null, "", "/");
   send.mockReset();
@@ -1190,3 +1194,48 @@ test("a late mutation can remove an earlier confirmation without another read", 
     "Next",
   );
 });
+
+test.each(["together", "mutation", "retry"])(
+  "a newer reservation preserves the earlier save until confirmation via %s",
+  async (order) => {
+    send
+      .mockResolvedValueOnce(invitation)
+      .mockRejectedValueOnce(new Error("lost"));
+    const mutation = deferred<(typeof saved)[]>();
+    confirm
+      .mockReturnValueOnce(mutation.promise)
+      .mockResolvedValueOnce([saved]);
+    await render();
+    await submit();
+    await submit("Next");
+    await click("Save activity");
+    observed = { state: "complete", receipts: [], proposal };
+    observedSave = {
+      state: "complete",
+      receipts: order === "together" ? [saved] : [],
+    };
+    await render();
+    expect(editor()).toBeNull();
+    if (order !== "together") {
+      expect(container.querySelector(".chat-receipt")).toBeNull();
+      expect(watch.mock.calls.at(-1)![0].save?.args.turnId).toBe(
+        send.mock.calls[0][0].turnId,
+      );
+      if (order === "retry") {
+        await updateView(() => mutation.reject(new Error("lost")));
+        await click("Retry save");
+        expect(confirm.mock.calls[1]).toEqual(confirm.mock.calls[0]);
+      } else await updateView(() => mutation.resolve([saved]));
+    }
+    const [earlier, latest] = container.querySelectorAll(".chat-turn");
+    expect(earlier.querySelector(".chat-receipt")?.textContent).toContain(
+      "Activity saved. Walk",
+    );
+    expect(latest.querySelector(".chat-receipt")).toBeNull();
+    if (order === "together") await updateView(() => mutation.resolve([saved]));
+    expect(container.querySelectorAll(".chat-receipt")).toHaveLength(1);
+    expect(container.textContent).toContain("More daylight");
+    expect(resume).not.toHaveBeenCalled();
+    expect(editor()).toBeNull();
+  },
+);

@@ -394,17 +394,19 @@ function Conversation({
           </Suspense>
         </div>
       )}
-      {chat.draft && (
+      {chat.draftTurnId && (
         <div className="draft-controls">
-          <ActivityLogDraft
-            key={chat.draftTurnId}
-            draft={chat.draft}
-            locked={chat.draftLocked}
-            conflict={chat.conflict}
-            onChange={chat.changeDraft}
-            onSave={save}
-            onDiscard={chat.discardDraft}
-          />
+          {chat.draft && (
+            <ActivityLogDraft
+              key={chat.draftTurnId}
+              draft={chat.draft}
+              locked={chat.draftLocked}
+              conflict={chat.conflict}
+              onChange={chat.changeDraft}
+              onSave={save}
+              onDiscard={chat.discardDraft}
+            />
+          )}
           {chat.invalidDraft && (
             <p role="alert">
               Check each activity and date. Only completed activities through
