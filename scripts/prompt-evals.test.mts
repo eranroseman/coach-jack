@@ -169,6 +169,44 @@ test("missing, duplicated or incomplete turns block private correlation", () => 
   );
 });
 
+test("one coaching turn can contain two complete phases with distinct response IDs", () => {
+  const initial = projectStep(step);
+  const next = projectStep(
+    { ...step, response: { id: "next", body: { id: "next" } } },
+    "continuation",
+  );
+  const valid = (...steps: (typeof initial)[]) =>
+    validateCapture(
+      [
+        {
+          accountId: "alice",
+          recordId: "record",
+          conversationId: "tab",
+          turnId: "one",
+          revisionId: "revision",
+          steps,
+        },
+      ],
+      "revision",
+    );
+  expect(initial.phase).toBe("initial");
+  expect(valid(initial, next)).toBe(true);
+  expect(valid({ ...initial, phase: undefined })).toBe(true);
+  expect(valid(next)).toBe(false);
+  expect(valid(initial, { ...next, ordinal: 2 })).toBe(false);
+  expect(valid(initial, { ...next, responseId: initial.responseId })).toBe(
+    false,
+  );
+  expect(valid(initial, next, { ...initial, responseId: "late" })).toBe(false);
+  expect(
+    valid({
+      ...initial,
+      finish: "tool-calls",
+      tools: [{ name: "readWeek", code: "ok", dates: [] }],
+    }),
+  ).toBe(false);
+});
+
 test("acceptance instrumentation is private and leaves the source intact", async () => {
   const directory = await mkdtemp(join(tmpdir(), "prompt-stage-"));
   try {

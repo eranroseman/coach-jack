@@ -102,6 +102,28 @@ function complete(steps: ProjectedStep[]) {
     )
   );
 }
+function completeTurn(steps: ProjectedStep[]) {
+  const continuationStart = steps.findIndex(
+    (step) => step.phase === "continuation",
+  );
+  const initial =
+    continuationStart === -1 ? steps : steps.slice(0, continuationStart);
+  if (
+    !initial.every(
+      (step) => step.phase === undefined || step.phase === "initial",
+    ) ||
+    !complete(initial)
+  )
+    return false;
+  if (continuationStart === -1) return true;
+
+  const continuation = steps.slice(continuationStart);
+  return (
+    continuation.every((step) => step.phase === "continuation") &&
+    complete(continuation)
+  );
+}
+
 function key(row: TurnKey) {
   return JSON.stringify([row.recordId, row.conversationId, row.turnId]);
 }
@@ -118,7 +140,7 @@ export function validateCapture(rows: CapturedTurn[], revisionId: string) {
         row.conversationId &&
         row.turnId &&
         row.revisionId === revisionId &&
-        complete(row.steps),
+        completeTurn(row.steps),
     )
   );
 }

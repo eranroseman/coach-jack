@@ -7,13 +7,13 @@ import { coachToolEvidence as pilotToolEvidence } from "./pilotToolEvidence";
 export const coachToolEvidence: CoachEvidence = {
   onTurn: pilotToolEvidence.onTurn,
   onReserve: expectTurn,
-  captureOptions(ctx, turn) {
+  captureOptions(ctx, turn, phase) {
     return {
       include: { responseBody: true },
       async onStepEnd(step) {
         await ctx.runMutation(internal.acceptanceEvidence.capture, {
           ...turn,
-          step: projectStep(step),
+          step: projectStep(step, phase),
         });
       },
     };

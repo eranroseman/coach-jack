@@ -17,6 +17,7 @@ const names = [
 ] as const;
 export const projectedStep = v.object({
   ordinal: v.number(),
+  phase: v.optional(v.union(v.literal("initial"), v.literal("continuation"))),
   responseId: v.union(v.string(), v.null()),
   finish: v.union(
     v.literal("stop"),
@@ -75,7 +76,10 @@ function progressRange(input: Record<string, unknown>): ProgressRange | null {
     return null;
   return { start, end, includePlanAdherence: includePlanAdherence ?? false };
 }
-export function projectStep(step: Step): ProjectedStep {
+export function projectStep(
+  step: Step,
+  phase: ProjectedStep["phase"] = "initial",
+): ProjectedStep {
   const id = fields(step.response.body).id;
   const paired =
     step.toolCalls.length === step.toolResults.length &&
@@ -83,6 +87,7 @@ export function projectStep(step: Step): ProjectedStep {
       step.toolCalls.length;
   return {
     ordinal: step.stepNumber + 1,
+    phase,
     responseId:
       typeof id === "string" &&
       /^[A-Za-z0-9._:-]{1,256}$/.test(id) &&
