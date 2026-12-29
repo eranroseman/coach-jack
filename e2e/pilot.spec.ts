@@ -130,7 +130,7 @@ async function send(page: Page, message: string) {
   await expect(failed).toHaveCount(0);
 }
 
-async function proposal(page: Page, message: string, activity: string, minutes: number) {
+async function proposal(page: Page, message: string, activity: RegExp, minutes: number) {
   await send(page, message);
   const card = page.getByRole("article", { name: "Proposed plan change" });
   await expect(card).toContainText(activity);
@@ -143,31 +143,27 @@ test.describe("Shared week", () => {
     test.setTimeout(300_000);
     const alice1 = await openPilot(browser, "alice");
     const alice2 = await openPilot(browser, "alice");
-    const marker = randomUUID().slice(0, 8);
-    const chatActivity = `fictional Alice walk ${marker}`;
-    const formActivity = `fictional Alice cycle ${marker}`;
+    const formActivity = "Cycling";
     const date = await logFromForm(alice2, formActivity, "20");
-    await send(alice1, `For this fictional pilot, log my completed activity with the exact type "${chatActivity}" on ${date} for 25 minutes.`);
+    await send(alice1, `I went for a 25-minute walk on ${date}. Please log it.`);
     await expect(alice1.getByRole("log").getByText("Activity saved.", { exact: true })).toBeVisible();
     for (const page of [alice1, alice2]) {
       const week = await openWeek(page);
-      await expect(week.getByRole("listitem").filter({ hasText: `${date} · ${chatActivity} · 25 min` })).toHaveCount(1);
+      await expect(week.getByRole("listitem").filter({ hasText: new RegExp(`${date} · walk(?:ing)? · 25 min`, "i") })).toHaveCount(1);
       await expect(week.getByRole("listitem").filter({ hasText: `${date} · ${formActivity} · 20 min` })).toHaveCount(1);
     }
 
-    const oldActivity = `fictional Alice swim ${marker}`;
-    const newActivity = `fictional Alice dance ${marker}`;
     const createPlan = (activity: string, minutes: number) =>
-      `For this fictional pilot, propose a new plan for the ISO week containing ${date}. It has exactly one item, "${activity}", on ${date} for ${minutes} minutes, light intensity, flexible time. Show the confirmation card.`;
-    const stale = await proposal(alice1, createPlan(oldActivity, 12), oldActivity, 12);
-    const current = await proposal(alice2, createPlan(newActivity, 18), newActivity, 18);
+      `Please propose a plan for the week that includes ${date}. Put one ${minutes}-minute light ${activity} on ${date} with a flexible time. Show the confirmation card.`;
+    const stale = await proposal(alice1, createPlan("swim", 12), /swim/i, 12);
+    const current = await proposal(alice2, createPlan("dance", 18), /danc(?:e|ing)/i, 18);
     await current.getByRole("button", { name: "Accept", exact: true }).click();
     await expect(current.getByRole("status")).toHaveText("Plan updated.");
     await stale.getByRole("button", { name: "Accept", exact: true }).click();
     await expect(stale.getByRole("status")).toHaveText("The facts changed. Ask Coach Jack for a fresh review.");
     const updated = await openWeek(alice1);
-    await expect(updated.getByRole("listitem").filter({ hasText: `${newActivity} · 18 min` })).toHaveCount(1);
-    await expect(updated.getByRole("listitem").filter({ hasText: oldActivity })).toHaveCount(0);
+    await expect(updated.getByRole("listitem").filter({ hasText: /danc(?:e|ing) · 18 min/i })).toHaveCount(1);
+    await expect(updated.getByRole("listitem").filter({ hasText: /swim/i })).toHaveCount(0);
   });
 });
 
