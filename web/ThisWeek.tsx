@@ -8,6 +8,7 @@ import type { CompletedActivity, WeekSummary } from "../convex/weekly";
 import { ActivityForm } from "./ActivityForm";
 import { formatDate, formatTime, formatWeek } from "./formatSchedule";
 import { useLocalToday } from "./useLocalToday";
+import { WeekReflections } from "./WeekReflections";
 import "./ThisWeek.css";
 
 type PlannedActivity = WeekSummary["planned"][number];
@@ -592,6 +593,12 @@ export function ThisWeek({
             }}
           />
         )}
+        <WeekReflections
+          key={`${recordId}:${week}`}
+          recordId={recordId}
+          week={week}
+          active={active}
+        />
       </section>
       <ActivityForm
         recordId={recordId}

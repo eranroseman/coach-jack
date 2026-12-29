@@ -114,3 +114,45 @@
     flex-wrap: wrap;
   }
 }
+
+.week-reflection-date,
+.week-reflection-form {
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+
+.week-reflection-date + .week-reflection-date {
+  margin-block-start: 0.65rem;
+}
+
+.week-reflection-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.week-reflection-form {
+  display: grid;
+  gap: 0.5rem;
+  margin-block-start: 0.4rem;
+}
+
+fieldset.week-reflection-form {
+  margin-inline: 0;
+  padding: 0;
+  border: 0;
+}
+
+.week-reflection-form legend {
+  padding: 0;
+}
+
+.week-reflection-form blockquote {
+  margin: 0;
+  padding-inline-start: 0.75rem;
+  border-inline-start: 2px solid var(--line);
+}
+
+.week-reflection-form textarea {
+  min-block-size: 6rem;
+  resize: vertical;
+}

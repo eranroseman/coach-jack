@@ -10,11 +10,18 @@ import type { Id } from "../convex/_generated/dataModel";
 import type { WeekSummary } from "../convex/weekly";
 import { ThisWeek, WeekDetails } from "./ThisWeek";
 
-const { useQuery, useMutation } = vi.hoisted(() => ({
+const { useQuery, useMutation, usePaginatedQuery } = vi.hoisted(() => ({
   useQuery: vi.fn(),
   useMutation: vi.fn(),
+  usePaginatedQuery: vi.fn<
+    () => { results: unknown[]; status: string; loadMore: () => void }
+  >(() => ({
+    results: [],
+    status: "Exhausted",
+    loadMore: vi.fn(),
+  })),
 }));
-vi.mock("convex/react", () => ({ useQuery, useMutation }));
+vi.mock("convex/react", () => ({ useQuery, useMutation, usePaginatedQuery }));
 
 const empty: WeekSummary = {
   week: "2026-W51",
@@ -503,3 +510,69 @@ test.each([
     }
   },
 );
+
+test("show more loads the next page and a week change closes the old editor", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-22T12:00Z"));
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const loadMore = vi.fn();
+  useQuery.mockReturnValue(empty);
+  usePaginatedQuery.mockReturnValue({
+    results: [
+      {
+        id: "test-reflection" as Id<"reflections">,
+        date: "2026-12-22",
+        text: "Enjoyed the walk.",
+        version: 1,
+        editable: true,
+      },
+    ],
+    status: "CanLoadMore",
+    loadMore,
+  });
+  const button = (name: string) =>
+    [...container.querySelectorAll("button")].find(
+      (button) =>
+        (button.getAttribute("aria-label") ?? button.textContent) === name,
+    )!;
+
+  try {
+    await act(async () =>
+      root.render(<ThisWeek recordId={recordId} timeZone="UTC" />),
+    );
+    expect(usePaginatedQuery).toHaveBeenLastCalledWith(
+      api.reflections.listWeek,
+      { recordId, week: "2026-W52" },
+      { initialNumItems: 20 },
+    );
+    await act(async () => button("Show more reflections").click());
+    expect(loadMore).toHaveBeenCalledWith(20);
+    await act(async () => button("Edit").click());
+    expect(container.querySelector("textarea")).toBeTruthy();
+    await act(async () => button("Previous week").click());
+    expect(usePaginatedQuery).toHaveBeenLastCalledWith(
+      api.reflections.listWeek,
+      { recordId, week: "2026-W51" },
+      { initialNumItems: 20 },
+    );
+    expect(container.querySelector("textarea")).toBeNull();
+    await act(async () =>
+      root.render(
+        <ThisWeek recordId={recordId} timeZone="UTC" active={false} />,
+      ),
+    );
+    expect(usePaginatedQuery).toHaveBeenLastCalledWith(
+      api.reflections.listWeek,
+      "skip",
+      { initialNumItems: 20 },
+    );
+  } finally {
+    await act(async () => root.unmount());
+    usePaginatedQuery.mockClear();
+    vi.useRealTimers();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});

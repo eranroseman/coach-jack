@@ -41,6 +41,11 @@ vi.mock("convex/react", () => ({
   useQueries: (input: Parameters<typeof watch>[0]) => watch(input),
   useAction: () => send,
   useMutation: () => vi.fn(),
+  usePaginatedQuery: () => ({
+    results: [],
+    status: "Exhausted",
+    loadMore: vi.fn(),
+  }),
   useConvexAuth: () => ({ isAuthenticated: true }),
   useQuery: (query: Parameters<typeof getFunctionName>[0], args: unknown) =>
     args === "skip" ? undefined : queries(getFunctionName(query)),
