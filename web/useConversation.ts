@@ -1,13 +1,19 @@
-import { useAction, useQueries } from "convex/react";
+import { useAction, useQueries, type RequestForQueries } from "convex/react";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { ConvexError } from "convex/values";
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { api } from "../convex/_generated/api";
+import { ACTIVITY_RECEIPT_BATCH_SIZE } from "../convex/domain/activityLimits";
 import type { RecordId } from "../convex/records";
 
 type Request = FunctionArgs<typeof api.coach.sendTurn>;
 type Reply = FunctionReturnType<typeof api.coach.sendTurn>;
 type Receipt = FunctionReturnType<typeof api.coachTurns.receipt>;
+type RemovedActivityIds = FunctionReturnType<
+  typeof api.coachTurns.historicalRemovals
+>;
+const MAX_CONTEXT_MESSAGES = 24;
+const CONTEXT_CHARACTER_BUDGET = 24_000;
 type TranscriptTurn = {
   id: string;
   consentVersion: number;
@@ -34,6 +40,23 @@ type Conversation = {
   };
 };
 const empty: Conversation = { transcript: [], context: [], receipts: [] };
+
+function recentContext(
+  messages: Request["messages"],
+  budget = CONTEXT_CHARACTER_BUDGET,
+): Request["messages"] {
+  // The context contains complete successful exchanges. Keep a contiguous
+  // suffix and never split a user's message from its reply.
+  let start = messages.length;
+  while (start > 0 && messages.length - start < MAX_CONTEXT_MESSAGES) {
+    const cost =
+      messages[start - 2].content.length + messages[start - 1].content.length;
+    if (cost > budget) break;
+    budget -= cost;
+    start -= 2;
+  }
+  return messages.slice(start);
+}
 
 // The subscription and action can arrive in either order. A removal is final,
 // and a delayed running snapshot must never reopen a finished turn.
@@ -91,6 +114,7 @@ function mergeResult(
 export function useConversation(
   recordId: RecordId,
   consentVersion: number | null,
+  active: boolean,
 ) {
   const sendTurn = useAction(api.coach.sendTurn);
   // Ordering stays per tab across renewals. Only the context sent to the model resets.
@@ -100,23 +124,48 @@ export function useConversation(
   const request = turn?.request;
   const currentId = request?.turnId;
   const queries = useMemo(() => {
-    const ids = new Set<string>();
-    if (currentId && !turn?.stopped) ids.add(currentId);
-    for (const { turnId, status } of chat.receipts) {
-      if (turnId !== currentId && status === "saved") ids.add(turnId);
+    const queries: RequestForQueries = {};
+    if (currentId && !turn?.stopped) {
+      queries.current = {
+        query: api.coachTurns.receipt,
+        args: { recordId, conversationId, turnId: currentId },
+      };
     }
-    return Object.fromEntries(
-      [...ids].map((turnId) => [
-        turnId,
-        {
-          query: api.coachTurns.receipt,
-          args: { recordId, conversationId, turnId },
-        },
-      ]),
-    );
-  }, [recordId, conversationId, currentId, turn?.stopped, chat.receipts]);
-  const observed: Record<string, Receipt | Error | undefined> =
-    useQueries(queries);
+    if (active) {
+      const activityIds = chat.receipts.flatMap(
+        ({ activityId, turnId, status }) =>
+          turnId !== currentId && status === "saved" ? [activityId] : [],
+      );
+      for (
+        let offset = 0;
+        offset < activityIds.length;
+        offset += ACTIVITY_RECEIPT_BATCH_SIZE
+      ) {
+        queries[`history-${offset}`] = {
+          query: api.coachTurns.historicalRemovals,
+          args: {
+            recordId,
+            activityIds: activityIds.slice(
+              offset,
+              offset + ACTIVITY_RECEIPT_BATCH_SIZE,
+            ),
+          },
+        };
+      }
+    }
+    return queries;
+  }, [
+    recordId,
+    conversationId,
+    currentId,
+    turn?.stopped,
+    chat.receipts,
+    active,
+  ]);
+  const observed: Record<
+    string,
+    Receipt | RemovedActivityIds | Error | undefined
+  > = useQueries(queries);
   const accessLost = Object.values(observed).some(
     (result) => result instanceof Error,
   );
@@ -128,19 +177,19 @@ export function useConversation(
       if (accessLost) return { ...empty, revoked: true };
       // A missing turn may still be starting. Earlier turns can only update
       // visible receipts, never the current proposal or reply.
-      const current = observed[request.turnId];
+      const current = observed.current;
       const updated =
-        current && !(current instanceof Error) && !state.turn.stopped
+        current &&
+        !(current instanceof Error) &&
+        !Array.isArray(current) &&
+        !state.turn.stopped
           ? mergeResult(state, current, current.state !== "running", true)
           : state;
-      const removed = new Set<string>();
-      for (const [turnId, result] of Object.entries(observed)) {
-        if (turnId === request.turnId || !result || result instanceof Error)
-          continue;
-        for (const receipt of result.receipts) {
-          if (receipt.status === "removed") removed.add(receipt.activityId);
-        }
-      }
+      const removed = new Set(
+        Object.values(observed).flatMap((result) =>
+          Array.isArray(result) ? result : [],
+        ),
+      );
       if (
         !updated.receipts.some(
           (r) => r.status === "saved" && removed.has(r.activityId),
@@ -190,7 +239,13 @@ export function useConversation(
           transcript: state.transcript.map((entry) =>
             entry.id === next.turnId ? { ...entry, reply: reply.text } : entry,
           ),
-          context: reply.failed ? state.context : [...next.messages, message],
+          context: reply.failed
+            ? state.context
+            : recentContext([
+                ...state.context,
+                next.messages[next.messages.length - 1],
+                message,
+              ]),
         };
       });
     } catch (error) {
@@ -243,7 +298,13 @@ export function useConversation(
       consentVersion,
       turnId: crypto.randomUUID(),
       sequence: (request?.sequence ?? 0) + 1,
-      messages: [...context, message],
+      messages: [
+        ...recentContext(
+          context,
+          CONTEXT_CHARACTER_BUDGET - message.content.length,
+        ),
+        message,
+      ],
     };
     setChat({
       ...chat,

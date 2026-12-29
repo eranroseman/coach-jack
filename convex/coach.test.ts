@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
+import { ACTIVITY_RECEIPT_BATCH_SIZE } from "./domain/activityLimits";
 import { newPilot, startFixtureRecord } from "./test.setup";
 import { seedWeek45 } from "./weekFixtures";
 import * as weekly from "./weekly";
@@ -808,6 +809,77 @@ test("a concurrent duplicate recovers committed receipts without a second infere
     { ...reply.receipts[0], status: "removed" },
   ]);
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+test("historical removals are bounded and scoped to the exact active record", async () => {
+  const { alice, bob, uninvited, send, turn } = await setup();
+  script(log, "Saved.");
+  const { recordId } = turn;
+  const { activityId } = (await send()).receipts[0];
+  expect(
+    await alice.query(api.coachTurns.receipt, {
+      ...turn,
+      conversationId: "another-tab",
+    }),
+  ).toBeNull();
+  expect(
+    await alice.query(api.coachTurns.historicalRemovals, {
+      recordId,
+      activityIds: [activityId],
+    }),
+  ).toEqual([]);
+
+  const otherRecordId = await startFixtureRecord(bob);
+  const foreign = await bob.mutation(api.activities.log, {
+    recordId: otherRecordId,
+    submissionId: "other-activity",
+    activity: walk,
+  });
+  for (const [actor, id, receiptId] of [
+    [alice, recordId, activityId],
+    [bob, otherRecordId, foreign.activityId],
+  ] as const) {
+    await actor.mutation(api.activities.remove, {
+      recordId: id,
+      activityId: receiptId,
+      expectedVersion: 1,
+    });
+  }
+  vi.stubEnv("COACH_MODEL", "different-model-awaiting-agreement");
+  const args = {
+    recordId,
+    activityIds: [activityId, foreign.activityId, activityId],
+  };
+  expect(await alice.query(api.coachTurns.historicalRemovals, args)).toEqual([
+    activityId,
+  ]);
+  expect(
+    await bob.query(api.coachTurns.historicalRemovals, {
+      ...args,
+      recordId: otherRecordId,
+    }),
+  ).toEqual([foreign.activityId]);
+  for (const actor of [bob, uninvited]) {
+    await expect(
+      actor.query(api.coachTurns.historicalRemovals, args),
+    ).rejects.toThrow();
+  }
+  await expect(
+    alice.query(api.coachTurns.historicalRemovals, {
+      recordId,
+      activityIds: Array.from(
+        { length: ACTIVITY_RECEIPT_BATCH_SIZE + 1 },
+        () => activityId,
+      ),
+    }),
+  ).rejects.toThrow("TOO_MANY_ACTIVITY_RECEIPTS");
+  const { revision } = await alice.query(api.records.previewDeletion, {
+    recordId,
+  });
+  await alice.mutation(api.records.confirmDeletion, { recordId, revision });
+  await expect(
+    alice.query(api.coachTurns.historicalRemovals, args),
+  ).rejects.toThrow("ACTIVE_RECORD_REQUIRED");
 });
 
 test("a sixth tool call ends generation and leaves the saved receipt available", async () => {

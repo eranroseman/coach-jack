@@ -18,6 +18,7 @@ import type * as crons from "../crons.js";
 import type * as domain_activityLimits from "../domain/activityLimits.js";
 import type * as domain_calendar from "../domain/calendar.js";
 import type * as domain_coachPrompt from "../domain/coachPrompt.js";
+import type * as domain_isoCalendar from "../domain/isoCalendar.js";
 import type * as domain_outcomes from "../domain/outcomes.js";
 import type * as http from "../http.js";
 import type * as pilot from "../pilot.js";
@@ -49,6 +50,7 @@ declare const fullApi: ApiFromModules<{
   "domain/activityLimits": typeof domain_activityLimits;
   "domain/calendar": typeof domain_calendar;
   "domain/coachPrompt": typeof domain_coachPrompt;
+  "domain/isoCalendar": typeof domain_isoCalendar;
   "domain/outcomes": typeof domain_outcomes;
   http: typeof http;
   pilot: typeof pilot;

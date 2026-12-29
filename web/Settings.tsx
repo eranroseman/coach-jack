@@ -307,6 +307,10 @@ function RecordPreferences({
   const dailyChanged = Object.keys(daily).length > 0;
   const timeZoneChanged = timeZone !== savedFields.timeZone;
   const hasChanges = timeZoneChanged || weeklyChanged || dailyChanged;
+  const pinSave =
+    status !== "failed" &&
+    status !== "invalidTimeZone" &&
+    (hasChanges || status === "saved");
 
   function changeDraft<Field extends keyof PreferencesFields>(
     field: Field,
@@ -496,10 +500,7 @@ function RecordPreferences({
           )}
         </div>
       </fieldset>
-      <div
-        className="settings-save"
-        data-pinned={hasChanges || status !== undefined ? "" : undefined}
-      >
+      <div className="settings-save" data-pinned={pinSave ? "" : undefined}>
         <button
           ref={saveButton}
           type="submit"

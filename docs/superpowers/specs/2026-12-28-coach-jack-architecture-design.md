@@ -91,9 +91,10 @@ trigger a daily reminder.
 [Coach](../../../web/Coach.tsx) renders the conversation. The
 [`useConversation` hook](../../../web/useConversation.ts) handles sending,
 retrying and stopping observation.
-Keep message text in tab memory between requests. The hook selects only
-the current conversation for the next model request. Clear all messages and
-protected results on sign-out, revocation or replacement of the active record.
+Keep message text in tab memory between requests. The hook sends each new
+message with a limited set of recent exchanges from the current conversation.
+Clear all messages and protected results on sign-out, revocation or replacement
+of the active record.
 
 A turn is identified by record, conversation and turn IDs. The
 [turn module](../../../convex/coachTurns.ts) supplies the same saved result

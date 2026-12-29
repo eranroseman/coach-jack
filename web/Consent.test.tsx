@@ -117,3 +117,38 @@ test("a stale notice needs another explicit agreement with the updated providers
   expect(renew).toHaveBeenCalledTimes(2);
   expect(container.querySelector('[role="alert"]')).toBeNull();
 });
+
+test("an invalid first-use time zone keeps the entered value and moves focus to its error", async () => {
+  const start = vi
+    .fn()
+    .mockRejectedValueOnce(new ConvexError("INVALID_TIME_ZONE"))
+    .mockResolvedValue(null);
+  await act(async () =>
+    root.render(
+      <Consent
+        selection={{ model: "chosen-model", providers: ["azure"] }}
+        start={start}
+      />,
+    ),
+  );
+  const input = container.querySelector("input")!;
+  const button = container.querySelector("button")!;
+  input.value = "Invalid/Fixture";
+  button.focus();
+  await act(async () => button.click());
+
+  const error = container.querySelector('[role="alert"]')!;
+  expect(error.textContent).toContain("America/Chicago");
+  expect(input.getAttribute("aria-describedby")).toBe(error.id);
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe("Invalid/Fixture");
+
+  await act(async () => {
+    input.value = "America/Chicago";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(input.hasAttribute("aria-invalid")).toBe(false);
+  await act(async () => button.click());
+  expect(start).toHaveBeenLastCalledWith("America/Chicago");
+});

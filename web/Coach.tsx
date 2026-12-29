@@ -24,10 +24,12 @@ const starters = [
     message: "Can you help me get moving after a setback?",
   },
 ];
+const TRANSCRIPT_PAGE_SIZE = 30;
 
 type Props = {
   recordId: RecordId;
   consentVersion: number | null;
+  active?: boolean;
   onLogActivity?: (button: HTMLButtonElement) => void;
   draftStarter?: { message: string };
   focusRequest?: object;
@@ -40,16 +42,20 @@ export function Coach(props: Props) {
 function Conversation({
   recordId,
   consentVersion,
+  active = true,
   onLogActivity,
   draftStarter,
   focusRequest,
 }: Props) {
-  const chat = useConversation(recordId, consentVersion);
+  const chat = useConversation(recordId, consentVersion, active);
   const latestTurn = chat.transcript.at(-1);
   const heading = useRef<HTMLHeadingElement>(null);
+  const revokedNotice = useRef<HTMLParagraphElement>(null);
   const handledFocus = useRef<Props["focusRequest"]>(undefined);
   const latestResponse = useRef<HTMLElement>(null);
   const focusTurn = useRef<string | undefined>(undefined);
+  const restoreRecoveryFocus = useRef(false);
+  const earlierMessage = useRef<HTMLParagraphElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const proposalPosition = useRef<HTMLDivElement>(null);
   const usedStarter = useRef<Props["draftStarter"]>(undefined);
@@ -61,8 +67,28 @@ function Conversation({
     consentVersion: number;
   }>();
   const [decidedProposal, setDecidedProposal] = useState<string>();
+  const [earliestRevealed, setEarliestRevealed] = useState<number>();
+  const transcriptStart = Math.min(
+    earliestRevealed ?? Infinity,
+    Math.max(0, chat.transcript.length - TRANSCRIPT_PAGE_SIZE),
+  );
   const starterChoice =
     suggestion?.consentVersion === consentVersion ? suggestion : undefined;
+  const recoveryAction = chat.retry ?? chat.stop ?? chat.resume;
+  const recoveryLabel = chat.retry
+    ? "Retry"
+    : chat.stop
+      ? "Stop waiting"
+      : chat.resume
+        ? "Resume waiting"
+        : undefined;
+  const recoveryControl = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    restoreRecoveryFocus.current = false;
+    return () => {
+      restoreRecoveryFocus.current = document.activeElement === button;
+    };
+  }, []);
 
   const offerStarter = useCallback(
     (message: string) => {
@@ -114,17 +140,44 @@ function Conversation({
   }, [starterChoice]);
 
   useLayoutEffect(() => {
-    if (!latestTurn || focusTurn.current !== latestTurn.id) return;
-    focusTurn.current = undefined;
-    const response = latestResponse.current;
-    if (response && !response.closest("[hidden]")) response.focus();
-  }, [latestTurn]);
+    const sent = latestTurn && focusTurn.current === latestTurn.id;
+    const restore =
+      (chat.revoked || !recoveryLabel) &&
+      restoreRecoveryFocus.current &&
+      document.activeElement === document.body;
+    if (sent) focusTurn.current = undefined;
+    restoreRecoveryFocus.current = false;
+    if (!sent && !restore) return;
+
+    const target = chat.revoked
+      ? revokedNotice.current
+      : latestResponse.current;
+    if (active && target && !target.closest("[hidden]")) target.focus();
+  }, [active, chat.revoked, latestTurn, recoveryLabel]);
+
+  useLayoutEffect(() => {
+    const target = earlierMessage.current;
+    if (
+      earliestRevealed !== undefined &&
+      target &&
+      !target.closest("[hidden]")
+    ) {
+      target.focus();
+    }
+  }, [earliestRevealed]);
 
   if (chat.revoked)
-    return <p role="alert">This coaching record is no longer available.</p>;
+    return (
+      <p ref={revokedNotice} role="alert" tabIndex={-1}>
+        This coaching record is no longer available.
+      </p>
+    );
 
   const receiptsByTurn = new Map<string, typeof chat.receipts>();
+  const visibleTurns = chat.transcript.slice(transcriptStart);
+  const visibleTurnIds = new Set(visibleTurns.map(({ id }) => id));
   for (const receipt of chat.receipts) {
+    if (!visibleTurnIds.has(receipt.turnId)) continue;
     const receipts = receiptsByTurn.get(receipt.turnId) ?? [];
     receipts.push(receipt);
     receiptsByTurn.set(receipt.turnId, receipts);
@@ -138,11 +191,17 @@ function Conversation({
     !chat.recovered &&
     !chat.interrupted &&
     !chat.retry;
-  const status = chat.resume
-    ? "Waiting paused. Your message can still finish processing and save changes."
-    : waitingForReply
-      ? "Waiting for Coach Jack’s reply…"
-      : "";
+  let status = "";
+  if (chat.recovered)
+    status =
+      "The original reply was lost. Check the saved results here or in Week.";
+  else if (chat.interrupted)
+    status =
+      "Chat settings changed. Your previous message won’t be sent again.";
+  else if (chat.resume)
+    status =
+      "Waiting paused. Your message can still finish processing and save changes.";
+  else if (waitingForReply) status = "Waiting for Coach Jack’s reply…";
 
   return (
     <section id="coach" className="panel" aria-labelledby="coach-heading">
@@ -168,16 +227,34 @@ function Conversation({
         Reloading or closing this tab clears this chat. Saved activities and
         coaching facts carry over to other devices.
       </p>
+      {transcriptStart > 0 && (
+        <button
+          type="button"
+          onClick={() =>
+            setEarliestRevealed(
+              Math.max(0, transcriptStart - TRANSCRIPT_PAGE_SIZE),
+            )
+          }
+        >
+          Show earlier messages
+        </button>
+      )}
       <div className="conversation" role="log" aria-label="Conversation">
-        {chat.transcript.map((entry, index) => {
-          const previous = chat.transcript[index - 1];
+        {visibleTurns.map((entry, index) => {
+          const previous = chat.transcript[transcriptStart + index - 1];
           const latest = entry.id === latestTurn?.id;
+          const firstRevealed = index === 0 && earliestRevealed !== undefined;
           return (
             <div className="chat-turn" key={entry.id}>
               {previous && previous.consentVersion !== entry.consentVersion && (
                 <ConversationBoundary />
               )}
-              <p className="message" data-author="user">
+              <p
+                ref={firstRevealed ? earlierMessage : undefined}
+                tabIndex={firstRevealed ? -1 : undefined}
+                className="message"
+                data-author="user"
+              >
                 <strong>You</strong>
                 {entry.message}
               </p>
@@ -204,36 +281,21 @@ function Conversation({
                 ))}
                 {latest && (
                   <>
-                    {status && (
-                      <p role="status" className="chat-status">
-                        {status}
-                      </p>
-                    )}
-                    {chat.recovered && (
-                      <p role="status">
-                        The original reply was lost. Check the saved results
-                        here or in Week.
-                      </p>
-                    )}
-                    {chat.interrupted && (
-                      <p role="status">
-                        Chat settings changed. Your previous message won’t be
-                        sent again.
-                      </p>
-                    )}
+                    <p role="status" className="action-status">
+                      {status}
+                    </p>
                     {chat.retry && (
-                      <div className="chat-recovery">
-                        <p role="alert">
-                          No reply received. Retry to check the same request.
-                        </p>
-                        <button type="button" onClick={chat.retry}>
-                          Retry
-                        </button>
-                      </div>
+                      <p role="alert">
+                        No reply received. Retry to check the same request.
+                      </p>
                     )}
-                    {(chat.stop || chat.resume) && (
-                      <button type="button" onClick={chat.stop ?? chat.resume}>
-                        {chat.stop ? "Stop waiting" : "Resume waiting"}
+                    {recoveryAction && (
+                      <button
+                        ref={recoveryControl}
+                        type="button"
+                        onClick={recoveryAction}
+                      >
+                        {recoveryLabel}
                       </button>
                     )}
                   </>

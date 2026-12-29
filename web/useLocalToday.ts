@@ -1,28 +1,23 @@
-import { Temporal } from "@js-temporal/polyfill";
-import { useEffect, useState } from "react";
-import { localDateAt } from "../convex/domain/calendar";
+import { useEffect, useMemo, useState } from "react";
+import { localCalendar } from "./localCalendar";
 
 export function useLocalToday(timeZone: string): string;
 export function useLocalToday(timeZone: string | undefined): string | undefined;
 export function useLocalToday(timeZone: string | undefined) {
-  const [today, setToday] = useState(
-    () => timeZone && localDateAt(Date.now(), timeZone),
+  const calendar = useMemo(
+    () => (timeZone ? localCalendar(timeZone) : undefined),
+    [timeZone],
   );
+  const [today, setToday] = useState(() => calendar?.dateAt(Date.now()));
   useEffect(() => {
-    if (!timeZone) return;
-    const zone = timeZone;
+    if (!calendar) return;
+    const { dateAt, nextDayAt } = calendar;
     let timer: ReturnType<typeof setTimeout>;
     function refresh() {
       clearTimeout(timer);
-      const now = Temporal.Instant.fromEpochMilliseconds(
-        Date.now(),
-      ).toZonedDateTimeISO(zone);
-      setToday(now.toPlainDate().toString());
-      const midnight = now.add({ days: 1 }).startOfDay();
-      timer = setTimeout(
-        refresh,
-        midnight.epochMilliseconds - now.epochMilliseconds,
-      );
+      const now = Date.now();
+      setToday(dateAt(now));
+      timer = setTimeout(refresh, nextDayAt(now) - now);
     }
     refresh();
     window.addEventListener("focus", refresh);
@@ -32,6 +27,6 @@ export function useLocalToday(timeZone: string | undefined) {
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [timeZone]);
+  }, [calendar]);
   return today;
 }

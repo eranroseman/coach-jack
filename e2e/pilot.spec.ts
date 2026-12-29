@@ -338,21 +338,30 @@ test.describe("Shared week", () => {
     test.setTimeout(300_000);
     const first = await openPilot(browser, "shared");
     const second = await openPilot(browser, "shared");
-    await test.step("the quick log returns focus to Coach", async () => {
-      await openWeek(second);
-      await second.getByRole("link", { name: "Coach", exact: true }).click();
-      await expect(second).toHaveURL(/#coach$/);
+    await test.step("the quick log returns focus from either Coach URL", async () => {
       const opener = second
         .getByRole("region", { name: "Talk to Coach Jack", exact: true })
         .getByRole("button", { name: "Log activity", exact: true });
-      await opener.press("Enter");
       const form = second.getByRole("region", {
         name: "Log completed activity",
       });
-      await expect(form.getByLabel("Activity type")).toBeFocused();
-      await form.getByRole("button", { name: "Back to Coach" }).press("Enter");
-      await expect(second).toHaveURL(/#coach$/);
-      await expect(opener).toBeFocused();
+      for (const hash of ["", "#coach"]) {
+        if (hash) {
+          await openWeek(second);
+          await second
+            .getByRole("link", { name: "Coach", exact: true })
+            .click();
+        }
+        const coachUrl = new URL(hash, pilotUrl).href;
+        await expect(second).toHaveURL(coachUrl);
+        await opener.press("Enter");
+        await expect(form.getByLabel("Activity type")).toBeFocused();
+        await form
+          .getByRole("button", { name: "Back to Coach" })
+          .press("Enter");
+        await expect(second).toHaveURL(coachUrl);
+        await expect(opener).toBeFocused();
+      }
     });
     const formActivity = "Cycling";
     const date = await logFromForm(second, formActivity, "20");
@@ -567,7 +576,7 @@ test("saved reflections can be edited and removed across sessions", async ({
 
   const originalSecond = reflection(second, original);
   await originalSecond
-    .getByRole("button", { name: "Remove", exact: true })
+    .getByRole("button", { name: /^Remove self-reflection \d/ })
     .click();
   await originalSecond
     .getByRole("button", { name: "Cancel", exact: true })
@@ -576,7 +585,7 @@ test("saved reflections can be edited and removed across sessions", async ({
     originalSecond.getByText(original, { exact: true }),
   ).toBeVisible();
   await originalSecond
-    .getByRole("button", { name: "Remove", exact: true })
+    .getByRole("button", { name: /^Remove self-reflection \d/ })
     .click();
 
   await first.getByRole("link", { name: "Settings", exact: true }).click();
@@ -593,7 +602,9 @@ test("saved reflections can be edited and removed across sessions", async ({
 
   await openWeek(first);
   const editor = reflection(first, original);
-  await editor.getByRole("button", { name: "Edit", exact: true }).click();
+  await editor
+    .getByRole("button", { name: /^Edit self-reflection \d/ })
+    .click();
   await editor.getByRole("textbox").fill(updated);
   await editor
     .getByRole("button", { name: "Save changes", exact: true })
@@ -618,7 +629,9 @@ test("saved reflections can be edited and removed across sessions", async ({
   await expect(factCount.locator("dd")).toHaveText("1");
   await expect(activityCount.locator("dd")).toHaveText("1");
 
-  await revised.getByRole("button", { name: "Remove", exact: true }).click();
+  await revised
+    .getByRole("button", { name: /^Remove self-reflection \d/ })
+    .click();
   await revised
     .getByRole("button", { name: /^Remove (?:self-)?reflection$/i })
     .click();

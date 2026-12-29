@@ -1,29 +1,37 @@
-import { Temporal } from "@js-temporal/polyfill";
-import { weekBounds } from "../convex/domain/calendar";
+import { weekBounds } from "../convex/domain/isoCalendar";
+
+const dates = new Intl.DateTimeFormat(undefined, {
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  timeZone: "UTC",
+});
+const times = new Intl.DateTimeFormat(undefined, {
+  hour: "numeric",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
+const ranges = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  timeZone: "UTC",
+});
 
 export function formatDate(date: string) {
-  return Temporal.PlainDate.from(date).toLocaleString(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
+  return dates.format(new Date(`${date}T12:00:00Z`));
 }
 
 export function formatTime(time: string) {
-  return Temporal.PlainTime.from(time).toLocaleString(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  return times.format(new Date(`1970-01-01T${time}Z`));
 }
 
 export function formatDateRange(start: string, end: string) {
-  return new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    timeZone: "UTC",
-  }).formatRange(new Date(`${start}T00:00:00Z`), new Date(`${end}T00:00:00Z`));
+  return ranges.formatRange(
+    new Date(`${start}T00:00:00Z`),
+    new Date(`${end}T00:00:00Z`),
+  );
 }
 
 export function formatWeek(week: string) {
