@@ -66,9 +66,7 @@
 
 - [ ] Run `npm test -- convex/domain/coachPrompt.test.ts scripts/coach-prompt-baseline.test.mts`. Expect failures for the missing renderer and template.
 - [ ] Implement the decoder and renderer. Accept strict UTF-8 up to 65,536 bytes inclusive, with both literal tokens `{{localDate}}` and `{{isoWeek}}` present. Replace every occurrence. Reject a BOM, NUL, or any malformed or unknown `{{…}}` placeholder with `INVALID_COACH_PROMPT`. Keep line endings in the decoded template.
-- [ ] Write the template from `instructions` at the implementation base, including its generated `guidance`. Substitute the two tokens for the inline date expressions. Append a blank line and the following paragraph before the final newline. Use this paragraph as `failureRule` in the test.
-
-  > If a tool returns error OPERATION_UNAVAILABLE, say that operation could not be completed and never claim success for it. Preserve any earlier successful receipts. When retrying a failed read after a successful save, retry only the read.
+- [ ] Write the template from `instructions` at the implementation base, including its generated `guidance`. Substitute the two tokens for the inline date expressions. Use the failure paragraph captured with the [migration baseline](https://github.com/eranroseman/coach-jack/blob/55e0ac1/prompts/coach-system.md) as `failureRule` in the parity test. See [App behavior](../../../prompts/coach-system.md#app-behavior) and [Log completed activity](../../../prompts/coach-system.md#log-completed-activity) for today's guidance.
 
 - [ ] Disable Biome formatting for `prompts/coach-system.md` in a dedicated override. Running Biome against the extracted baseline changes its Markdown bytes. The override preserves the exact migration input and keeps linting available.
 - [ ] Run `npm test -- convex/domain/coachPrompt.test.ts scripts/coach-prompt-baseline.test.mts && npm run guidance:check && npm run format:check`. Expect all to pass.

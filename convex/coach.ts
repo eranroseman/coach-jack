@@ -125,7 +125,7 @@ function coachTools(ctx: ActionCtx, turn: Turn, asOf: string) {
       }),
       (input) =>
         ctx.runQuery(internal.coachTurns.progress, { ...input, asOf, ...turn }),
-      "Read exact-date activity totals and weekly comparisons for an inclusive date range of up to 84 days, with optional plan adherence.",
+      "Read aggregate progress for an inclusive date range.",
     ),
     saveActivities: operation(
       z.object({

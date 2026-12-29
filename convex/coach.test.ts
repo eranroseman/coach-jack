@@ -219,11 +219,7 @@ test("open-ended uncertainty explores before offering workout advice", async () 
     "What matters most to you about starting strength training?",
   );
   expect(
-    (
-      await send(
-        "I want to start strength training, but I have no idea where to begin.",
-      )
-    ).text,
+    (await send("Starting strength training feels overwhelming.")).text,
   ).toContain("What matters most");
   expect(read).not.toHaveBeenCalled();
   const systemPrompt = JSON.parse(

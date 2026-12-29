@@ -14,11 +14,11 @@ Coach Jack carries forward four behaviors identified in the [coaching source aud
 
 ### Remember a declined substitution
 
-Declining a current substitution card or explicitly asking in Coach to keep a specific completed entry separate from a specific planned activity saves a refusal for that exact pair. Asking to see options and letting a card expire leave the decision open. A chat refusal can be saved once the two entries are unambiguous. It leaves a link that is already in force available for a separate, confirmed removal.
+Declining a current substitution card saves a refusal for that exact pair. Expiration leaves the decision open. The [plan decision instructions](../../../prompts/coach-system.md#match-a-saved-entry-or-change-a-plan) cover chat requests for a refusal.
 
 The refusal follows the stable IDs across conversations, devices and plan moves. The backend enforces it when making or accepting an ordinary substitution proposal. The coach may see the IDs for live pairs from the week it reads, without any refusal reason or transcript. Older cards become stale when a new refusal changes the affected weeks. Repeated delivery of the same refusal changes nothing. Deleting either entry or the entire record removes the corresponding refusal data.
 
-The person can explicitly ask the coach to reconsider a known pair. The resulting fresh card identifies both entries and the effect of counting one for the other. **Reconsider and count** applies the substitution and clears the refusal in one transaction. Declining or leaving the card open keeps the refusal. Re-check the refusal and all affected weeks at acceptance.
+The reconsideration card identifies both entries and the effect of counting one for the other. **Reconsider and count** applies the substitution and clears the refusal in one transaction. Declining or leaving the card open keeps the refusal. Re-check the refusal and all affected weeks at acceptance.
 
 Carry forward unambiguous decisions from previously declined substitution cards. Use only cards with live entries, intact week versions, and a pair that is currently separate. Old stale or ambiguous history stays historical.
 
@@ -30,9 +30,9 @@ A **Remove link** card names the current planned and completed activities. Accep
 
 Use the current proposal confirmation and stale-card flow for all three changes. A client must identify the new kind of change it reviewed to accept it. A confirmation from an earlier app bundle or from a stale review cannot modify the record.
 
-### Prompt layout
+### Coaching instructions
 
-Give `prompts/coach-system.md` the H1 **Coach Jack system prompt** and the H2 **Operating instructions** before the opening instructions. Separate the opening topics into paragraphs with blank lines. Keep the date placeholders, instruction order, and later heading levels.
+See [Match a saved entry or change a plan](../../../prompts/coach-system.md#match-a-saved-entry-or-change-a-plan) for the model’s instructions.
 
 ## Self-reflection management
 
@@ -40,7 +40,7 @@ Show date-grouped self-reflections in **Week** for the selected week. List all s
 
 **Edit** changes the text in place, keeping the same self-reflection ID, date, provenance and activity link. Save exact nonblank wording. **Remove** shows the selected self-reflection and requires a separate confirmation. Cancel leaves it intact. Removal deletes only the selected self-reflection and decreases the coaching-fact count by one. An older edit or removal cannot overwrite a more recent change.
 
-Keep self-reflection text in the browser's direct record view for this flow. The existing coach can continue to save and read self-reflections on request. An entry is read-only until its source coaching turn finishes or expires so a retried save cannot recreate old wording. The initial version for existing rows is `1`.
+Keep self-reflection text in the browser's direct record view for this flow. An entry is read-only until its source coaching turn finishes or expires so a retried save cannot recreate old wording. The initial version for existing rows is `1`. See [Intake and self-reflection records](../../../prompts/coach-system.md#intake-and-self-reflection-records) for the chat flow.
 
 ## Release verification
 
