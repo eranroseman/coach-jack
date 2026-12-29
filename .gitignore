@@ -12,6 +12,9 @@ dist/
 # Reference material: third-party PDFs and links kept local, not versioned
 sources/
 
+.worktrees/
+.claude/worktrees/
+
 # Local secrets and machine-specific settings
 /.local/
 .env
