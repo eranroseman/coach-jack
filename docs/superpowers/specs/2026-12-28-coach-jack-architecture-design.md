@@ -130,6 +130,10 @@ order and keeps the same number on retry. An earlier message arriving late
 cannot displace a newer reservation, even after **Stop waiting**. A message
 in another tab leaves this tab's turn alone.
 
+The [prompt publishing design](2026-12-28-coaching-prompt-publishing-design.md#storage-access-and-turn-behavior)
+adds the active prompt revision to that reservation. Each model step uses
+that revision throughout the turn.
+
 The [pending proposal module](../../../convex/proposals.ts) owns validation
 and the exact change the person reviews. Only the current running turn can
 make an offer. An identical retry during that turn reuses the offer.
@@ -211,10 +215,11 @@ patches once the caller's interface tests cover the same behavior.
   Check confirmation after each. Log multiple activities together and verify
   unique, stable references and rollback on failure.
 
-Run local verification before using the [pilot runbook](../../coach-jack-pilot.md).
-Reserve hosted checks for cross-device behavior on an authorized development
-deployment, actual gateway routing and retention, and real delivery. Request
-preferences alone cannot establish how an external provider handled a request.
+The [Hosted acceptance workflow](../../../.github/workflows/hosted-acceptance.yml)
+exercises cross-device behavior on a disposable development deployment. Verify
+actual gateway routing, retention, and delivery in hosted development where
+required. Request preferences alone cannot establish how an external provider
+handled a request.
 
 ## Conversation continuity after renewal
 
