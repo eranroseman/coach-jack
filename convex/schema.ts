@@ -121,6 +121,12 @@ export const mailRequest = v.object({
 });
 
 export default defineSchema({
+  coachPromptRevisions: defineTable({
+    sourceCommit: v.string(),
+    fingerprint: v.string(),
+    byteLength: v.number(),
+    storageId: v.id("_storage"),
+  }).index("by_source_commit", ["sourceCommit"]),
   reminderSlots: defineTable({
     recordId: v.id("records"),
     occurrenceId: v.string(),
