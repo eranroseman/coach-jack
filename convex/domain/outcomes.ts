@@ -51,6 +51,10 @@ function comparisonValue(value: string) {
   return value.trim().toLowerCase();
 }
 
+export function sameActivityType(a: string, b: string): boolean {
+  return comparisonValue(a) === comparisonValue(b);
+}
+
 export function substitutionFingerprint(activity: CompletedFacts): string {
   return JSON.stringify([
     activity.id,
@@ -85,10 +89,10 @@ export function assessOutcome(
       : incompatible;
   }
 
-  const type = comparisonValue(completed.type);
-  const ordinary = type === comparisonValue(planned.type);
+  const ordinary = sameActivityType(completed.type, planned.type);
   const fallback = planned.fallback;
-  const alternative = fallback && type === comparisonValue(fallback.type);
+  const alternative =
+    fallback && sameActivityType(completed.type, fallback.type);
   if (
     link.basis === "fallback" &&
     (!alternative || link.condition !== fallback.condition)

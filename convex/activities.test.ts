@@ -425,3 +425,186 @@ test("oversized activity text is rejected on save and correction", async () => {
     await t.run((ctx) => ctx.db.get("activities", receipt.activityId)),
   ).not.toHaveProperty("notes");
 });
+
+test("reviewed batch conflicts roll back and retries recover removed entries", async () => {
+  const { t, alice, bob } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  const { fridayId } = await seedWeek45(t, recordId);
+  const turn = { recordId, conversationId: "tab", turnId: "one" };
+  await alice.mutation(internal.coachTurns.reserve, {
+    ...turn,
+    consentVersion: 1,
+    sequence: 1,
+  });
+  const batch = { ...turn, activities: [activity, activity] };
+  const save = api.coachTurns.confirmActivities;
+  await expect(alice.mutation(save, batch)).rejects.toThrow("TURN_CLOSED");
+  await alice.mutation(internal.coachTurns.finish, {
+    ...turn,
+    failed: false,
+    draftOffered: true,
+  });
+  await expect(bob.mutation(save, batch)).rejects.toThrow("STALE_RECORD");
+  const preview = () => alice.query(api.records.previewDeletion, { recordId });
+  const before = await preview();
+  const match = { plannedId: fridayId, version: 1 };
+  for (const item of [
+    { ...activity, match: { ...match, version: 2 } },
+    { ...activity, type: "Indoor walk", match },
+    { ...activity, type: "Dance", match },
+    { ...activity, date: "2026-12-13", match },
+  ]) {
+    await expect(
+      alice.mutation(save, { ...turn, activities: [activity, item] }),
+    ).rejects.toMatchObject({ data: { code: "MATCH_CHANGED", index: 1 } });
+    expect(await preview()).toEqual(before);
+    expect((await alice.query(api.coachTurns.receipt, turn))?.receipts).toEqual(
+      [],
+    );
+  }
+  await expect(
+    alice.mutation(save, {
+      ...turn,
+      activities: [
+        { ...activity, match },
+        { ...activity, match },
+      ],
+    }),
+  ).rejects.toMatchObject({ data: { code: "MATCH_CHANGED", index: 1 } });
+  expect(await preview()).toEqual(before);
+  const saved = await alice.mutation(save, batch);
+  expect(new Set(saved.map((r) => r.activityId)).size).toBe(2);
+  expect(await alice.mutation(save, batch)).toEqual(saved);
+  await alice.mutation(internal.coachTurns.reserve, {
+    ...turn,
+    turnId: "two",
+    consentVersion: 1,
+    sequence: 2,
+  });
+  expect(await alice.mutation(save, batch)).toEqual(saved);
+  for (const activities of [
+    [activity],
+    [activity, { ...activity, minutes: 10 }],
+  ]) {
+    await expect(alice.mutation(save, { ...turn, activities })).rejects.toThrow(
+      "SUBMISSION_MISMATCH",
+    );
+  }
+  await alice.mutation(api.activities.remove, {
+    recordId,
+    activityId: saved[0].activityId,
+    expectedVersion: 1,
+  });
+  const after = await preview();
+  expect(await alice.mutation(save, batch)).toEqual([
+    { ...saved[0], status: "removed" },
+    saved[1],
+  ]);
+  expect(await preview()).toEqual(after);
+});
+
+test("reviewed replay checks surviving matches and terminal item keys", async () => {
+  const { t, alice } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  const { fridayId } = await seedWeek45(t, recordId);
+  const turn = { recordId, conversationId: "tab", turnId: "linked" };
+  await alice.mutation(internal.coachTurns.reserve, {
+    ...turn,
+    consentVersion: 1,
+    sequence: 1,
+  });
+  await alice.mutation(internal.coachTurns.finish, {
+    ...turn,
+    failed: false,
+    draftOffered: true,
+  });
+  const row = await t.run(({ db }) =>
+    db
+      .query("coachTurns")
+      .withIndex("by_turn", (q) =>
+        q
+          .eq("recordId", recordId)
+          .eq("conversationId", turn.conversationId)
+          .eq("turnId", turn.turnId),
+      )
+      .unique(),
+  );
+  if (!row) throw new Error("Missing fixture turn");
+  await expect(
+    alice.mutation(api.activities.log, {
+      recordId,
+      submissionId: `review:${row._id}:0`,
+      activity,
+    }),
+  ).rejects.toThrow("INVALID_SUBMISSION_ID");
+
+  const linked = {
+    ...activity,
+    type: " walk ",
+    minutes: 10,
+    match: { plannedId: fridayId, version: 1 },
+  };
+  const batch = { ...turn, activities: [activity, linked] };
+  const save = api.coachTurns.confirmActivities;
+  const [first, second] = await alice.mutation(save, batch);
+  const removed = await alice.mutation(api.activities.remove, {
+    recordId,
+    activityId: first.activityId,
+    expectedVersion: 1,
+  });
+  const { receipt, link } = await t.run(async ({ db }) => {
+    const receipt = await db
+      .query("activityReceipts")
+      .withIndex("by_record_activity", (q) =>
+        q.eq("recordId", recordId).eq("activityId", first.activityId),
+      )
+      .unique();
+    const link = await db
+      .query("activityLinks")
+      .withIndex("by_record_planned", (q) =>
+        q.eq("recordId", recordId).eq("plannedId", fridayId),
+      )
+      .unique();
+    return { receipt, link };
+  });
+  expect(link).toMatchObject({
+    activityId: second.activityId,
+    decision: { basis: "attempt" },
+  });
+  if (!receipt) throw new Error("Missing removed receipt");
+  expect(receipt.digest).toBeUndefined();
+  await t.run(({ db }) =>
+    db.patch("plannedActivities", fridayId, { version: 2 }),
+  );
+  expect(
+    await alice.mutation(save, {
+      ...batch,
+      activities: [{ ...activity, notes: "Edited" }, linked],
+    }),
+  ).toEqual([removed, second]);
+  await expect(
+    alice.mutation(save, {
+      ...batch,
+      activities: [
+        activity,
+        { ...linked, match: { ...linked.match, version: 2 } },
+      ],
+    }),
+  ).rejects.toThrow("SUBMISSION_MISMATCH");
+
+  await t.run(({ db }) =>
+    db.patch("coachTurns", row._id, {
+      activityIds: [second.activityId, first.activityId],
+    }),
+  );
+  await expect(alice.mutation(save, batch)).rejects.toThrow(
+    "SUBMISSION_MISMATCH",
+  );
+  await t.run(async ({ db }) => {
+    await db.patch("coachTurns", row._id, {
+      activityIds: [first.activityId, second.activityId],
+    });
+    await db.delete("activityReceipts", receipt._id);
+  });
+  await expect(alice.mutation(save, batch)).rejects.toThrow("MISSING_RECEIPT");
+});

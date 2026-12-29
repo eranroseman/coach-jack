@@ -4,18 +4,23 @@ import type { Doc } from "./_generated/dataModel";
 import {
   internalMutation,
   internalQuery,
+  mutation,
   query,
   type QueryCtx,
 } from "./_generated/server";
 import {
+  normalizeActivity,
   receiptValidator,
+  REVIEW_SUBMISSION_PREFIX,
   saveCompleted,
+  type ActivityDraft,
   type ActivityId,
   type ActivityReceipt,
 } from "./activities";
 import { currentPromptActivation } from "./coachPrompts";
 import { ACTIVITY_RECEIPT_BATCH_SIZE } from "./domain/activityLimits";
-import { localDateAt } from "./domain/calendar";
+import { localDateAt, weekOf } from "./domain/calendar";
+import { sameActivityType, type PlannedId } from "./domain/outcomes";
 import { pendingProposal, proposalValidator, retire } from "./proposals";
 import {
   acceptedVersion,
@@ -30,13 +35,19 @@ import {
   turnFields,
   turnState,
 } from "./schema";
-import { findTurn, requireRunningTurn, running } from "./turnAccess";
+import { findTurn, requireRunningTurn, running, type Turn } from "./turnAccess";
 import {
   coachProgressValidator,
   coachWeekValidator,
+  plannedLink,
   readCoachProgress,
   readCoachWeek,
 } from "./weekly";
+
+export type ReviewedItem = ActivityDraft & {
+  match?: { plannedId: PlannedId; version: number };
+};
+export type ReviewBatch = Turn & { activities: ReviewedItem[] };
 
 const receipts = v.array(receiptValidator);
 const snapshot = { receipts, proposal: v.optional(proposalValidator) };
@@ -57,11 +68,14 @@ function activityReceipt(
 async function recover(
   ctx: QueryCtx,
   turn: Doc<"coachTurns">,
+  submissionIds?: string[],
 ): Promise<ActivityReceipt[]> {
   return Promise.all(
-    (turn.activityIds ?? []).map(async (activityId) => {
+    (turn.activityIds ?? []).map(async (activityId, index) => {
       const row = await activityReceipt(ctx, turn.recordId, activityId);
       if (!row) throw new ConvexError("MISSING_RECEIPT");
+      if (submissionIds && row.submissionId !== submissionIds[index])
+        throw new ConvexError("SUBMISSION_MISMATCH");
       return { activityId, status: row.status };
     }),
   );
@@ -208,14 +222,22 @@ export const checkAccess = internalQuery({
 });
 
 export const finish = internalMutation({
-  args: { ...turnFields, failed: v.boolean() },
+  args: {
+    ...turnFields,
+    failed: v.boolean(),
+    draftOffered: v.optional(v.literal(true)),
+  },
   returns: v.object({ ...snapshot, interrupted: v.optional(v.literal(true)) }),
-  handler: async (ctx, { failed, ...turn }) => {
+  handler: async (ctx, { failed, draftOffered, ...turn }) => {
     const { record, current } = await requireRunningTurn(ctx, turn);
     const interrupted = acceptedVersion(record) !== current.consentVersion;
     const state = failed || interrupted ? "failed" : "complete";
     await ctx.db.patch("coachTurns", current._id, {
       state,
+      draftOffered:
+        state === "complete" && !current.proposalId && !current.activityIds
+          ? draftOffered
+          : undefined,
       declineReceipts: undefined,
     });
     const saved = await result(ctx, { ...current, state });
@@ -290,6 +312,101 @@ export const saveActivities = internalMutation({
     await ctx.db.patch("coachTurns", current._id, {
       activityIds: saved.map((item) => item.activityId),
     });
+    return saved;
+  },
+});
+
+async function checkMatches(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  items: ReviewedItem[],
+): Promise<void> {
+  const seen = new Set<PlannedId>();
+  for (const [index, { match, type, date }] of items.entries()) {
+    if (!match) continue;
+    const { plannedId, version } = match;
+    const planned = await ctx.db.get("plannedActivities", plannedId);
+    if (
+      seen.has(plannedId) ||
+      planned?.recordId !== recordId ||
+      planned.version !== version ||
+      planned.state !== "active" ||
+      planned.effectiveWeek !== weekOf(date) ||
+      !sameActivityType(type, planned.effective.type) ||
+      (await plannedLink(ctx, recordId, plannedId))
+    ) {
+      throw new ConvexError({ code: "MATCH_CHANGED", index });
+    }
+    seen.add(plannedId);
+  }
+}
+
+export const confirmActivities = mutation({
+  args: {
+    ...turnFields,
+    activities: v.array(
+      v.object({
+        ...activityFields,
+        match: v.optional(
+          v.object({
+            plannedId: v.id("plannedActivities"),
+            version: v.number(),
+          }),
+        ),
+      }),
+    ),
+  },
+  returns: receipts,
+  handler: async (ctx, { activities, ...turn }: ReviewBatch) => {
+    await requireActiveRecord(ctx, turn.recordId, "STALE_RECORD");
+    const row = await findTurn(ctx, turn);
+    if (row?.state !== "complete" || !row.draftOffered)
+      throw new ConvexError("TURN_CLOSED");
+    if (!activities.length) throw new ConvexError("EMPTY_REPORT");
+
+    const submissionIds = activities.map(
+      (_, index) => `${REVIEW_SUBMISSION_PREFIX}${row._id}:${index}`,
+    );
+    const committed = row.activityIds !== undefined;
+    if (row.activityIds) {
+      if (row.activityIds.length !== activities.length)
+        throw new ConvexError("SUBMISSION_MISMATCH");
+      // Establish that every original item key has a receipt before any call that can insert.
+      await recover(ctx, row, submissionIds);
+    } else if (!row.current) {
+      throw new ConvexError("STALE_TURN");
+    }
+
+    const items = activities.map(({ match, ...activity }) => ({
+      ...(committed ? activity : normalizeActivity(activity)),
+      match,
+    }));
+    if (!committed) await checkMatches(ctx, turn.recordId, items);
+
+    const saved: ActivityReceipt[] = [];
+    for (const [index, { match, ...activity }] of items.entries()) {
+      saved.push(
+        await saveCompleted(
+          ctx,
+          turn.recordId,
+          submissionIds[index],
+          activity,
+          match?.plannedId,
+          {
+            recompute: false,
+            requirePlannedMatch: !!match,
+            reviewedVersion: match?.version,
+          },
+        ),
+      );
+    }
+    if (!committed) {
+      await ctx.db.patch("coachTurns", row._id, {
+        activityIds: saved.map((item) => item.activityId),
+      });
+      if (items.some((item) => item.match))
+        await recomputeDue(ctx, turn.recordId, Date.now());
+    }
     return saved;
   },
 });

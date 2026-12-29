@@ -10,6 +10,8 @@ import { declinesForActivity } from "./planDeclines";
 import { activityFields } from "./schema";
 import { ACTIVITY_TEXT_MAX_LENGTH } from "./domain/activityLimits";
 
+export const REVIEW_SUBMISSION_PREFIX = "review:";
+
 const activityValidator = v.object(activityFields);
 export const receiptValidator = v.object({
   activityId: v.id("activities"),
@@ -48,12 +50,14 @@ async function submissionDigest(
   activity: ActivityDraft,
   plannedId?: PlannedId,
   requirePlannedMatch = false,
+  reviewedVersion?: number,
 ): Promise<string> {
   const bytes = new TextEncoder().encode(
     JSON.stringify({
       ...activity,
       plannedId,
       ...(requirePlannedMatch && { requirePlannedMatch }),
+      ...(reviewedVersion !== undefined && { reviewedVersion }),
     }),
   );
   const digest = await crypto.subtle.digest("SHA-256", bytes);
@@ -68,7 +72,15 @@ export async function saveCompleted(
   submissionId: string,
   activity: ActivityDraft,
   plannedId?: PlannedId,
-  { recompute = true, requirePlannedMatch = false } = {},
+  {
+    recompute = true,
+    requirePlannedMatch = false,
+    reviewedVersion,
+  }: {
+    recompute?: boolean;
+    requirePlannedMatch?: boolean;
+    reviewedVersion?: number;
+  } = {},
 ): Promise<ActivityReceipt> {
   const record = await requireActiveRecord(ctx, recordId, "STALE_RECORD");
   if (!submissionId.trim()) throw new ConvexError("INVALID_SUBMISSION_ID");
@@ -88,6 +100,7 @@ export async function saveCompleted(
     normalized,
     plannedId,
     requirePlannedMatch,
+    reviewedVersion,
   );
   if (receipt) {
     if (receipt.digest !== digest) throw new ConvexError("SUBMISSION_MISMATCH");
@@ -160,10 +173,13 @@ export const log = mutation({
   handler: (
     ctx,
     { recordId, submissionId, activity, plannedId, requirePlannedMatch },
-  ) =>
-    saveCompleted(ctx, recordId, submissionId, activity, plannedId, {
+  ) => {
+    if (submissionId.startsWith(REVIEW_SUBMISSION_PREFIX))
+      throw new ConvexError("INVALID_SUBMISSION_ID");
+    return saveCompleted(ctx, recordId, submissionId, activity, plannedId, {
       requirePlannedMatch,
-    }),
+    });
+  },
 });
 
 async function requireActivity(
