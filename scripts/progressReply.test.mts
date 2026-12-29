@@ -57,6 +57,15 @@ test("weekly rows associate dates, table units and open status", () => {
   ).toBe(false);
   expect(
     weekMatches(
+      `${header}| 2026-12-07 to 2026-12-10 | 20 | Complete (not so far) |`,
+      start,
+      end,
+      20,
+      today,
+    ),
+  ).toBe(false);
+  expect(
+    weekMatches(
       `${header}| 2026-12-07 to 2026-12-13 | 1.20 | 20 minutes |`,
       start,
       end,

@@ -101,7 +101,7 @@ export function weekMatches(
     if (dates < 0 || !rangeMatches(cells[dates], start, today ?? end)) continue;
     if (
       !numberMatches(cells[known], minutes, true) ||
-      (today && !/\bso far\b/.test(cells[status] ?? ""))
+      (today && cells[status] !== "so far")
     )
       return false;
     matches++;
