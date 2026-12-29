@@ -1245,3 +1245,70 @@ test("live verification sanitizes gateway failures and rejects empty replies", a
   await expect(verify()).rejects.toThrow("PROMPT_VERIFICATION_FAILED");
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+test("an exact typed refusal is idempotent and leaves an incompatible link intact", async () => {
+  const { t, alice, turn, send } = await setup();
+  const { recordId } = turn;
+  const {
+    fridayId: plannedId,
+    danceId: activityId,
+    mondayId,
+    indoorId,
+  } = await seedWeek45(t, recordId);
+  const decline = {
+    name: "declineSubstitution",
+    args: { plannedId, activityId },
+  };
+  const preview = () => alice.query(api.records.previewDeletion, { recordId });
+  const before = await preview();
+  const fetch = script(decline, decline, "Dance will stay separate.");
+  const run = fetch.getMockImplementation()!;
+  let afterFirstWrite: Awaited<ReturnType<typeof preview>> | undefined;
+  fetch.mockImplementationOnce(run).mockImplementationOnce(async (...args) => {
+    afterFirstWrite = await preview();
+    return run(...args);
+  });
+  await send("Keep the Saturday dance separate from the Friday walk.");
+  const toolResult = (gateway: ReturnType<typeof script>, call = 1) =>
+    JSON.parse(String(gateway.mock.calls[call][1].body)).messages.at(-1)
+      .content;
+  expect(toolResult(fetch)).toBe("declined");
+  expect(toolResult(fetch, 2)).toBe("unchanged");
+  expect(afterFirstWrite?.revision).toBe(before.revision + 1);
+  expect(await preview()).toEqual(afterFirstWrite);
+
+  const read = script(summary, "Here is your plan.");
+  await send("Review my week.", { ...turn, conversationId: "new" });
+  const weekResult = JSON.parse(toolResult(read));
+  expect(weekResult.declinedSubstitutions).toEqual([
+    { plannedId, activityId, declineId: expect.any(String) },
+  ]);
+
+  const linked = { plannedId: mondayId, activityId: indoorId };
+  await t.run(async ({ db }) => {
+    const existing = await db
+      .query("activityLinks")
+      .withIndex("by_record_planned", (q) =>
+        q.eq("recordId", recordId).eq("plannedId", linked.plannedId),
+      )
+      .unique();
+    await db.patch("activityLinks", existing!._id, {
+      decision: { basis: "substitution", fingerprint: "different facts" },
+    });
+  });
+  const linkedFetch = script(
+    { ...decline, args: linked },
+    "That link is still in place.",
+  );
+  await send("Keep the Monday entries separate.", {
+    ...turn,
+    conversationId: "linked",
+  });
+  expect(toolResult(linkedFetch)).toBe("alreadyLinked");
+  expect(await preview()).toEqual(afterFirstWrite);
+  expect(
+    (
+      await alice.query(api.weekly.get, { ...summary.args, asOf: walk.date })
+    ).planned.find((item) => item.id === mondayId)?.outcome,
+  ).toMatchObject({ reason: "incompatible_link", activityId: indoorId });
+});

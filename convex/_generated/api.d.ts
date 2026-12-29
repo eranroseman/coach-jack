@@ -21,6 +21,7 @@ import type * as domain_coachPrompt from "../domain/coachPrompt.js";
 import type * as domain_outcomes from "../domain/outcomes.js";
 import type * as http from "../http.js";
 import type * as pilot from "../pilot.js";
+import type * as planDeclines from "../planDeclines.js";
 import type * as proposals from "../proposals.js";
 import type * as records from "../records.js";
 import type * as reminderDelivery from "../reminderDelivery.js";
@@ -50,6 +51,7 @@ declare const fullApi: ApiFromModules<{
   "domain/outcomes": typeof domain_outcomes;
   http: typeof http;
   pilot: typeof pilot;
+  planDeclines: typeof planDeclines;
   proposals: typeof proposals;
   records: typeof records;
   reminderDelivery: typeof reminderDelivery;

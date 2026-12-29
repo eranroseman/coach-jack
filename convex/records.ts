@@ -62,7 +62,7 @@ export function requireConsent(
 type RecordChange =
   | { kind: "activityLogged" | "activityCorrected" | "activityRemoved" }
   | { kind: "coachingFact"; added: boolean }
-  | { kind: "proposalOffered" }
+  | { kind: "proposalOffered" | "substitutionDecision" }
   | { kind: "proposalClosed"; weeklyPlans?: number; plannedActivities?: number }
   | { kind: "preferences" | "postponement" | "consent" };
 
@@ -254,6 +254,11 @@ function recordChildren(ctx: MutationCtx, recordId: RecordId) {
     ctx.db
       .query("activityLinks")
       .withIndex("by_record_planned", (q) => q.eq("recordId", recordId)),
+    ctx.db
+      .query("declinedSubstitutions")
+      .withIndex("by_record_planned_activity", (q) =>
+        q.eq("recordId", recordId),
+      ),
     ctx.db
       .query("weekVersions")
       .withIndex("by_record_week", (q) => q.eq("recordId", recordId)),

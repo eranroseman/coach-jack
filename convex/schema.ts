@@ -293,6 +293,18 @@ export default defineSchema({
   })
     .index("by_record_planned", ["recordId", "plannedId"])
     .index("by_record_activity", ["recordId", "activityId"]),
+  declinedSubstitutions: defineTable({
+    recordId: v.id("records"),
+    plannedId: v.id("plannedActivities"),
+    activityId: v.id("activities"),
+    sourceTurnId: v.id("coachTurns"),
+  })
+    .index("by_record_planned_activity", [
+      "recordId",
+      "plannedId",
+      "activityId",
+    ])
+    .index("by_record_activity", ["recordId", "activityId"]),
   weekVersions: defineTable({
     recordId: v.id("records"),
     week: v.string(),

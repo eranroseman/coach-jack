@@ -165,6 +165,7 @@ test("the four weekly views share outcomes and select just their own facts after
   expect(await summary()).toStrictEqual({
     ...totals,
     hasPlan: true,
+    declinedSubstitutions: [],
     planned,
     rescheduled: 0,
     activities: [completed],

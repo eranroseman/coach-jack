@@ -6,6 +6,7 @@ import { assessOutcome, type PlannedId } from "./domain/outcomes";
 import { bumpWeeks, completedLink, plannedLink } from "./weekly";
 import { localDateAt, validateLocalDate, weekOf } from "./domain/calendar";
 import { recordChanged, requireActiveRecord, type RecordId } from "./records";
+import { declinesForActivity } from "./planDeclines";
 import { activityFields } from "./schema";
 import { ACTIVITY_TEXT_MAX_LENGTH } from "./domain/activityLimits";
 
@@ -277,6 +278,8 @@ export const remove = mutation({
     if (!receipt) throw new ConvexError("ACTIVITY_RECEIPT_REQUIRED");
 
     await activityChanged(ctx, recordId, activityId, activity.date);
+    for await (const decline of declinesForActivity(ctx, recordId, activityId))
+      await ctx.db.delete("declinedSubstitutions", decline._id);
     await ctx.db.delete("activities", activityId);
     await ctx.db.patch("activityReceipts", receipt._id, {
       status: "removed",

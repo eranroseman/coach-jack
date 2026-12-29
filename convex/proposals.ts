@@ -13,6 +13,11 @@ import {
   substitutionFingerprint,
   validatePlannedDraft,
 } from "./domain/outcomes";
+import {
+  currentDecline,
+  declinesForPlan,
+  rememberDecline,
+} from "./planDeclines";
 import { recordChanged, requireActiveRecord, type RecordId } from "./records";
 import { closedState, planChange, turnFields } from "./schema";
 import { findTurn, running } from "./turnAccess";
@@ -310,7 +315,12 @@ async function prepare(
         plannedId,
         ...revision,
       });
-      return state === "removed" ? { plannedActivities: -1 } : {};
+      if (state === "removed") {
+        for await (const decline of declinesForPlan(ctx, recordId, plannedId))
+          await ctx.db.delete("declinedSubstitutions", decline._id);
+        return { plannedActivities: -1 };
+      }
+      return {};
     },
   };
 }
@@ -384,6 +394,11 @@ export async function retire(
   if (pending) await close(ctx, record, pending.id, "retired");
 }
 
+function ordinarySubstitution(change: PlanChange) {
+  if (change.kind === "linkActivity" && change.basis === "substitution")
+    return { plannedId: change.plannedId, activityId: change.activityId };
+}
+
 export const offer = internalMutation({
   args: { ...turnFields, reason: v.string(), change: planChange },
   returns: proposalValidator,
@@ -393,6 +408,10 @@ export const offer = internalMutation({
   ): Promise<ProposalView> => {
     const { record, current } = await running(ctx, turn);
     if (!reason.trim()) throw new ConvexError("REASON_REQUIRED");
+    const substitution = ordinarySubstitution(requestedChange);
+    if (substitution && (await currentDecline(ctx, record._id, substitution))) {
+      throw new ConvexError("SUBSTITUTION_DECLINED");
+    }
     if (current.proposalId) {
       const previous = await ctx.db.get("proposals", current.proposalId);
       const change =
@@ -460,23 +479,36 @@ export const respond = mutation({
     const turn = await findTurn(ctx, proposal);
     if (!turn?.current || turn.proposalId !== proposalId)
       return close(ctx, record, proposalId, "retired");
-    if (decision === "decline")
+    const { change } = proposal;
+    const substitution = ordinarySubstitution(change);
+    if (decision === "decline" && !substitution)
       return close(ctx, record, proposalId, "declined");
-    const { kind } = proposal.change;
     if (
-      (kind === "unskipActivity" || kind === "unlinkActivity") &&
-      reviewedKind !== kind
+      decision === "accept" &&
+      (change.kind === "unskipActivity" || change.kind === "unlinkActivity") &&
+      reviewedKind !== change.kind
     ) {
       throw new ConvexError("PROPOSAL_REVIEW_REQUIRED");
     }
+    if (substitution && (await currentDecline(ctx, recordId, substitution)))
+      return close(ctx, record, proposalId, "stale");
     for (const { week, version } of proposal.versions) {
       if (
         ((await weekVersion(ctx, recordId, week))?.version ?? 0) !== version
       ) {
-        return close(ctx, record, proposalId, "stale");
+        return close(
+          ctx,
+          record,
+          proposalId,
+          decision === "decline" ? "declined" : "stale",
+        );
       }
     }
-    const { apply, weeks } = await prepare(ctx, record, proposal.change);
+    if (decision === "decline" && substitution) {
+      await rememberDecline(ctx, recordId, substitution, turn._id);
+      return close(ctx, record, proposalId, "declined");
+    }
+    const { apply, weeks } = await prepare(ctx, record, change);
     const counts = await apply();
     await bumpWeeks(ctx, recordId, weeks);
     await recomputeDue(ctx, recordId, Date.now());

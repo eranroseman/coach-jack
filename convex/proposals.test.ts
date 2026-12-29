@@ -1033,3 +1033,186 @@ test("unlink advances the original, effective and completed weeks", async () => 
   );
   expect(moved?.outcome).toEqual({ status: "unknown", reason: "no_link" });
 });
+
+test("a declined substitution persists across tabs and follows a moved plan", async () => {
+  const { alice, recordId, turn, advance, offer, respond, link, summary } =
+    await setup();
+  const other = { ...turn, conversationId: "other" };
+  await alice.mutation(internal.coachTurns.reserve, {
+    ...other,
+    sequence: 1,
+    consentVersion: 1,
+  });
+  const first = await offer(link);
+  const competing = await alice.mutation(internal.proposals.offer, {
+    ...other,
+    reason: "Count the dance",
+    change: link,
+  });
+
+  const preview = () => alice.query(api.records.previewDeletion, { recordId });
+  const before = await preview();
+  expect((await respond(first, "decline")).state).toBe("declined");
+  const after = await preview();
+  expect(after.revision).toBe(before.revision + 1);
+  expect((await respond(first, "decline")).state).toBe("declined");
+  expect(await preview()).toEqual(after);
+  expect((await respond(competing)).state).toBe("stale");
+
+  await advance("fresh");
+  const coachWeek = (which = week) =>
+    alice.query(internal.coachTurns.week, {
+      ...turn,
+      turnId: "fresh",
+      week: which,
+      asOf: activity.date,
+    });
+  const { plannedId, activityId } = link;
+  const { declinedSubstitutions } = await coachWeek();
+  expect(declinedSubstitutions).toEqual([
+    { plannedId, activityId, declineId: expect.any(String) },
+  ]);
+  await expect(offer(link, "fresh")).rejects.toThrow("SUBSTITUTION_DECLINED");
+  expect((await summary()).knownMinutes).toBe(45);
+  const destination = "2026-W52";
+  expect((await summary(destination)).knownMinutes).toBe(0);
+
+  const move = await offer(
+    {
+      kind: "reviseActivity",
+      plannedId,
+      patch: { date: "2026-12-25" },
+    },
+    "fresh",
+  );
+  expect((await respond(move)).state).toBe("applied");
+  expect((await coachWeek()).declinedSubstitutions).toEqual([]);
+  expect((await coachWeek(destination)).declinedSubstitutions).toEqual(
+    declinedSubstitutions,
+  );
+  expect((await summary()).knownMinutes).toBe(45);
+  expect((await summary(destination)).knownMinutes).toBe(0);
+});
+
+test("retired and stale declines leave no refusal", async () => {
+  const { alice, t, recordId, advance, offer, respond, link } = await setup();
+  const retired = await offer(link);
+  await advance("current");
+  expect((await respond(retired, "decline")).state).toBe("retired");
+  const stale = await offer(link, "current");
+  await alice.mutation(api.activities.remove, {
+    recordId,
+    activityId: link.activityId,
+    expectedVersion: 1,
+  });
+  expect((await respond(stale, "decline")).state).toBe("declined");
+  expect(
+    await t.run(({ db }) => db.query("declinedSubstitutions").collect()),
+  ).toHaveLength(0);
+});
+
+test.each(["completed", "planned", "record"] as const)(
+  "removing the %s clears its refusals",
+  async (removed) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { alice, t, recordId, advance, offer, respond, link } = await setup();
+    await respond(await offer(link), "decline");
+    const pairs = () =>
+      t.run(({ db }) => db.query("declinedSubstitutions").collect());
+    expect(await pairs()).toHaveLength(1);
+    if (removed === "completed") {
+      await alice.mutation(api.activities.remove, {
+        recordId,
+        activityId: link.activityId,
+        expectedVersion: 1,
+      });
+    } else if (removed === "planned") {
+      await advance("remove");
+      expect(
+        (
+          await respond(
+            await offer(
+              {
+                kind: "removePlannedActivity",
+                plannedId: link.plannedId,
+              },
+              "remove",
+            ),
+          )
+        ).state,
+      ).toBe("applied");
+    } else {
+      const { revision } = await alice.query(api.records.previewDeletion, {
+        recordId,
+      });
+      expect(
+        await alice.mutation(api.records.confirmDeletion, {
+          recordId,
+          revision,
+        }),
+      ).toBe("deleting");
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+    }
+    expect(await pairs()).toHaveLength(0);
+  },
+);
+
+test("a stored refusal invalidates an ordinary card even with matching versions", async () => {
+  const { t, recordId, offer, respond, link } = await setup();
+  const card = await offer(link);
+  const { plannedId, activityId } = link;
+  // Backfilled refusals may coexist with cards that captured the same versions.
+  await t.run(async ({ db }) => {
+    const source = await db.query("coachTurns").first();
+    await db.insert("declinedSubstitutions", {
+      recordId,
+      plannedId,
+      activityId,
+      sourceTurnId: source!._id,
+    });
+  });
+  expect((await respond(card)).state).toBe("stale");
+});
+
+test("a late tool retry leaves the newer refusal and revision in place", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(new Date("2026-12-20T12:00:00Z"));
+  const { alice, t, turn, recordId, link } = await setup();
+  const { plannedId, activityId } = link;
+  const older = { ...turn, plannedId, activityId };
+  const newer = { ...older, conversationId: "newer" };
+  const preview = () => alice.query(api.records.previewDeletion, { recordId });
+  const rows = () =>
+    t.run(({ db }) => db.query("declinedSubstitutions").collect());
+
+  expect(await alice.mutation(internal.planDeclines.decline, older)).toBe(
+    "declined",
+  );
+  const [original] = await rows();
+  vi.setSystemTime(new Date("2026-12-20T12:00:01Z"));
+  await alice.mutation(internal.coachTurns.reserve, {
+    ...turn,
+    conversationId: newer.conversationId,
+    sequence: 1,
+    consentVersion: 1,
+  });
+  expect(await alice.mutation(internal.planDeclines.decline, newer)).toBe(
+    "declined",
+  );
+  const [refreshed] = await rows();
+  expect(refreshed._id).toBe(original._id);
+  expect(refreshed.sourceTurnId).not.toBe(original.sourceTurnId);
+  const saved = await preview();
+
+  expect(await alice.mutation(internal.planDeclines.decline, older)).toBe(
+    "unchanged",
+  );
+  expect(await rows()).toEqual([refreshed]);
+  expect(await preview()).toEqual(saved);
+});

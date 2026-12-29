@@ -1,5 +1,5 @@
 import { v, type Infer } from "convex/values";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { ActivityId } from "./activities";
 import {
@@ -9,6 +9,7 @@ import {
   type LocalDate,
 } from "./domain/calendar";
 import { assessOutcome, type PlannedId } from "./domain/outcomes";
+import { declinesForPlan, type SubstitutionPair } from "./planDeclines";
 import { requireActiveRecord, type RecordId } from "./records";
 import { activityFields, plannedFields } from "./schema";
 
@@ -81,6 +82,13 @@ export type WeekSummary = Infer<typeof thisWeekValidator>;
 export const coachWeekValidator = v.object({
   ...totalFields,
   hasPlan: v.boolean(),
+  declinedSubstitutions: v.array(
+    v.object({
+      plannedId: v.id("plannedActivities"),
+      activityId: v.id("activities"),
+      declineId: v.id("declinedSubstitutions"),
+    }),
+  ),
   planned: planValidator,
   rescheduled: v.number(),
   activities: v.array(
@@ -387,9 +395,24 @@ export async function readCoachWeek(
         )
         .unique(),
     ]);
+  const declinedSubstitutions: Array<
+    SubstitutionPair & { declineId: Id<"declinedSubstitutions"> }
+  > = [];
+  for (const { id: plannedId } of planned) {
+    for await (const { _id: declineId, activityId } of declinesForPlan(
+      ctx,
+      recordId,
+      plannedId,
+    )) {
+      const completed = await ctx.db.get("activities", activityId);
+      if (completed?.recordId === recordId)
+        declinedSubstitutions.push({ plannedId, activityId, declineId });
+    }
+  }
   return {
     ...totals,
     hasPlan: plan !== null,
+    declinedSubstitutions,
     planned,
     activities: activities.map(coachActivity),
     rescheduled: rescheduled.length,

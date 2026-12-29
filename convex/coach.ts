@@ -160,6 +160,14 @@ function coachTools(ctx: ActionCtx, turn: Turn, asOf: string) {
           activityId: activityId as Id<"activities"> | undefined,
         }),
     ),
+    declineSubstitution: operation(
+      z.object({
+        plannedId: text.transform((id) => id as PlannedId),
+        activityId: text.transform((id) => id as Id<"activities">),
+      }),
+      (input) =>
+        ctx.runMutation(internal.planDeclines.decline, { ...input, ...turn }),
+    ),
     offer: operation(z.object({ reason: text, change }), async (input) => {
       const result = await ctx.runMutation(internal.proposals.offer, {
         ...turn,
