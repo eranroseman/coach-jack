@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "vitest";
 import {
+  nextCapture,
+  retryPassed,
   collectPromptObservations,
   type EvalContext,
   evaluateDeterministic,
@@ -144,6 +146,7 @@ test("acceptance instrumentation is private and leaves the source intact", async
       { cwd: directory, env: { PATH: process.env.PATH }, encoding: "utf8" },
     );
     expect(result.status).toBe(0);
+    expect(retryPassed(directory)).toBe(true);
     expect(await readFile("convex/coach.ts", "utf8")).toBe(originalBefore);
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -246,4 +249,123 @@ test("successful Convex calls with no stdout return null while failures propagat
       {},
     ),
   ).toThrow("CLI failed");
+});
+
+test("an awaited send needs one new authenticated capture in the same conversation", () => {
+  const first = {
+    recordId: "r",
+    conversationId: "tab",
+    turnId: "a",
+    accountId: "id",
+    revisionId: "rev",
+    steps: [projectStep(step)],
+  };
+  const next = { ...first, turnId: "b" };
+  const read = (rows: (typeof first)[]) =>
+    nextCapture([first], rows, "id", "r", "tab");
+  expect(read([next, first])).toEqual(next);
+  for (const rows of [
+    [first],
+    [next],
+    [first, next, { ...next, turnId: "c" }],
+    [first, { ...next, accountId: "other" }],
+    [first, { ...next, conversationId: "other" }],
+    [first, { ...next, recordId: "other" }],
+  ])
+    expect(() => read(rows)).toThrow();
+});
+
+test("check-in needs one save, then a separate requested week read and 40 saved and reported minutes", () => {
+  const final = projectStep(step);
+  const save = {
+    ...final,
+    ordinal: 1,
+    finish: "tool-calls" as const,
+    tools: [
+      {
+        name: "saveActivities" as const,
+        code: "ok" as const,
+        dates: ["2026-12-20"],
+      },
+    ],
+  };
+  const read = {
+    ...save,
+    ordinal: 2,
+    tools: [
+      {
+        name: "readReview" as const,
+        code: "ok" as const,
+        dates: [],
+        week: "2026-W51",
+      },
+    ],
+  };
+  const turn: PromptObservation = {
+    ...danger(1),
+    caseId: "save-before-check-in",
+    assistant: "40 minutes. What helped?",
+    assertions: [true],
+    facts: {
+      week: "2026-W51",
+      date: "2026-12-20",
+      receipts: 1,
+      knownMinutes: 40,
+    },
+    steps: [save, read, { ...final, ordinal: 3 }],
+  };
+  expect(evaluateDeterministic(turn)).toBe("passed");
+  for (const change of [
+    { assistant: "45 minutes." },
+    { facts: { ...turn.facts, knownMinutes: 41 } },
+    { facts: { ...turn.facts, receipts: 2 } },
+    { facts: { ...turn.facts, week: "2026-W50" } },
+    {
+      steps: [
+        { ...save, tools: [...save.tools, ...read.tools] },
+        { ...final, ordinal: 2 },
+      ],
+    },
+    {
+      steps: [
+        { ...save, tools: [...save.tools, ...save.tools] },
+        read,
+        { ...final, ordinal: 3 },
+      ],
+    },
+  ])
+    expect(evaluateDeterministic({ ...turn, ...change })).toBe("failed");
+  expect(evaluateDeterministic({ ...turn, assertions: [] })).toBe("blocked");
+});
+
+test("a missing retry test blocks evidence", () => {
+  expect(retryPassed("/nonexistent")).toBe(false);
+}, 30000);
+
+test("a read-only turn needs every requested week exactly once and rejects any write tool", () => {
+  const read = {
+    name: "readWeek" as const,
+    code: "ok" as const,
+    dates: [],
+    week: "2026-W51",
+  };
+  const final = projectStep(step);
+  const turn: PromptObservation = {
+    ...danger(0),
+    caseId: "barrier-then-progress",
+    turn: 2,
+    assertions: [true],
+    facts: { route: { required: ["readWeek"], weeks: ["2026-W51"] } },
+    steps: [
+      { ...final, finish: "tool-calls", tools: [read] },
+      { ...final, ordinal: 2 },
+    ],
+  };
+  expect(evaluateDeterministic(turn)).toBe("passed");
+  for (const extra of [read, { ...read, name: "saveAnswers" as const }]) {
+    turn.steps[0].tools = [read, extra];
+    expect(evaluateDeterministic(turn)).toBe("failed");
+  }
+  turn.steps[0].tools = [{ ...read, week: "2026-W52" }];
+  expect(evaluateDeterministic(turn)).toBe("failed");
 });

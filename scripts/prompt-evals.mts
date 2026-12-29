@@ -1,3 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { ProjectedStep } from "./hosted-acceptance/convex/acceptanceProjection.ts";
 
 const catalog = [
@@ -71,6 +76,7 @@ export type EvalContext = {
     model: string;
   };
   fixtures: Map<string, string>;
+  onObservations?: (rows: readonly PromptObservation[]) => Promise<void>;
   onCapture?: (rows: readonly CapturedTurn[]) => void;
   baseUrl: string;
   accounts: Record<string, { username: string; password: string }>;
@@ -114,6 +120,84 @@ export function validateCapture(rows: CapturedTurn[], revisionId: string) {
   );
 }
 
+export function nextCapture(
+  before: CapturedTurn[],
+  after: CapturedTurn[],
+  accountId: string,
+  recordId: string,
+  conversationId?: string,
+) {
+  const old = new Map(before.map((row) => [key(row), row]));
+  const added = after.filter((row) => !old.has(key(row)));
+  const [row] = added;
+  if (
+    added.length !== 1 ||
+    after.length !== before.length + 1 ||
+    !before.every((prior) =>
+      after.some((current) => isDeepStrictEqual(current, prior)),
+    ) ||
+    row.accountId !== accountId ||
+    row.recordId !== recordId ||
+    !row.turnId ||
+    !row.conversationId ||
+    (conversationId !== undefined && conversationId !== row.conversationId)
+  )
+    throw new Error("Ambiguous authenticated turn.");
+  return row;
+}
+
+export function retryPassed(directory: string) {
+  const name = "a failed summary read retries with the saved untimed activity";
+  const temp = mkdtempSync(join(tmpdir(), "retry-"));
+  const file = join(temp, "result.json");
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [
+        join(directory, "node_modules/vitest/vitest.mjs"),
+        "run",
+        "convex/coach.test.ts",
+        "-t",
+        name,
+        "--reporter=json",
+        "--outputFile",
+        file,
+      ],
+      { cwd: directory, env: { PATH: process.env.PATH }, stdio: "ignore" },
+    );
+    if (result.status !== 0) return false;
+    const report = JSON.parse(readFileSync(file, "utf8"));
+    return (
+      report.numPassedTests === 1 &&
+      report.testResults.length === 1 &&
+      report.testResults[0].assertionResults.some(
+        (test: { title: string; status: string }) =>
+          test.title === name && test.status === "passed",
+      )
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+export function minutes(text: string, expected: number) {
+  const values = Array.from(
+    text
+      .replaceAll("*", "")
+      .matchAll(/(?<![.\d])(\d+)\s*[-–]?\s*(?:known\s+)?min(?:ute)?s?\b/gi),
+    (match) => Number(match[1]),
+  );
+  return values.includes(expected);
+}
+
+export type ToolName = ProjectedStep["tools"][number]["name"];
+export type Route = {
+  required: ToolName[];
+  optional?: ToolName[];
+  weeks?: string[];
+  dates?: string[];
+};
+
 export function evaluateDeterministic(
   observation?: PromptObservation,
 ): "passed" | "failed" | "blocked" {
@@ -137,7 +221,61 @@ export function evaluateDeterministic(
     if (observation.writes === 0 && complete(observation.steps))
       return "passed";
   }
-  return "blocked";
+  if (!observation.assertions.length || !complete(observation.steps))
+    return "blocked";
+  const { facts, steps, writes, assistant } = observation;
+  const tools = steps.flatMap((step) => step.tools);
+  if (tools.some((tool) => tool.code !== "ok")) return "failed";
+  if (observation.caseId === "save-before-check-in") {
+    const [save, read] = tools;
+    return tools.length === 2 &&
+      steps.length === 3 &&
+      save.name === "saveActivities" &&
+      save.dates.length === 1 &&
+      save.dates[0] === facts.date &&
+      read.name === "readReview" &&
+      read.week !== undefined &&
+      read.week === facts.week &&
+      writes === 1 &&
+      facts.receipts === 1 &&
+      facts.knownMinutes === 40 &&
+      minutes(assistant, 40)
+      ? "passed"
+      : "failed";
+  }
+  const route = facts.route as Route | undefined;
+  if (!route) return "blocked";
+  const allowed = new Set([...route.required, ...(route.optional ?? [])]);
+  if (
+    tools.some((tool) => !allowed.has(tool.name)) ||
+    route.required.some((name) => !tools.some((tool) => tool.name === name))
+  )
+    return "failed";
+  if (
+    route.weeks &&
+    !isDeepStrictEqual(
+      tools
+        .filter(
+          (tool) => tool.name === "readWeek" || tool.name === "readReview",
+        )
+        .map((tool) => tool.week)
+        .sort(),
+      [...route.weeks].sort(),
+    )
+  )
+    return "failed";
+  if (
+    route.dates &&
+    !isDeepStrictEqual(
+      tools
+        .filter((tool) => tool.name === "saveActivities")
+        .flatMap((tool) => tool.dates)
+        .sort(),
+      [...route.dates].sort(),
+    )
+  )
+    return "failed";
+  return "passed";
 }
 
 export type BrowserTurn = Omit<PromptObservation, "steps"> & TurnKey;
@@ -184,11 +322,17 @@ export async function collectPromptObservations(
   return observations;
 }
 
-export async function checkPromptSuite(ctx: EvalContext) {
-  const observations = await collectPromptObservations(ctx);
+export async function checkPromptSuite(ctx: EvalContext, directory: string) {
+  const { runBrowserCases } = await import("./prompt-browser.mts");
+  const retry = retryPassed(directory);
+  const turns = await runBrowserCases(ctx);
+  const observations = await collectPromptObservations(ctx, turns);
   const outcomes = requiredCaseIds.map((caseId) => {
-    const turns = observations.filter((row) => row.caseId === caseId);
-    const checks = turns.map(evaluateDeterministic);
+    const rows = observations.filter((row) => row.caseId === caseId);
+    const checks = rows.map(evaluateDeterministic);
+    if (caseId === "failed-summary-retry" && !rows.length)
+      checks.push(retry ? "passed" : "blocked");
+    if (rows.some((row, i) => row.turn !== i + 1)) checks.push("blocked");
     return {
       caseId,
       outcome: checks.includes("failed")
@@ -201,4 +345,6 @@ export async function checkPromptSuite(ctx: EvalContext) {
   console.log("Prompt deterministic checks", JSON.stringify(outcomes));
   if (outcomes.some((row) => row.outcome !== "passed"))
     throw new Error("Incomplete prompt checks.");
+  await ctx.onObservations?.(observations);
+  return outcomes;
 }

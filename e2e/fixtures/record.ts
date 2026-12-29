@@ -61,16 +61,47 @@ export function completedRow(
     .filter({ has: page.getByText(`${minutes} min`, { exact: true }) });
 }
 
-export async function logFromForm(page: Page, type: string, minutes: string) {
+export async function logFromForm(
+  page: Page,
+  type: string,
+  minutes: string,
+  localDate?: string,
+) {
   await openWeek(page);
   await page.getByRole("button", { name: "Log activity", exact: true }).click();
   const form = page.getByRole("region", { name: "Log completed activity" });
   await form.getByLabel("Activity type").fill(type);
   await form.getByLabel("Minutes (optional)").fill(minutes);
+  if (localDate) await form.getByLabel("Date", { exact: true }).fill(localDate);
   const date = await form.getByLabel("Date", { exact: true }).inputValue();
   await form.getByRole("button", { name: "Save activity" }).click();
   const receipt = form.getByRole("status");
   await expect(receipt).toContainText("Activity saved for");
   await expect(receipt.locator("time")).toHaveAttribute("datetime", date);
   return date;
+}
+
+export async function discardRecord(page: Page) {
+  const start = page.getByRole("button", { name: "Start my coaching record" });
+  const settings = page.getByRole("link", { name: "Settings", exact: true });
+  await expect(start.or(settings)).toBeVisible({ timeout: 15_000 });
+  if (await settings.isVisible()) {
+    await settings.click();
+    const review = page.getByRole("button", { name: "Review record deletion" });
+    const preview = page.getByRole("region", { name: "What will be deleted" });
+    await expect(review.or(preview)).toBeVisible();
+    if (await preview.isVisible()) {
+      await preview
+        .getByRole("button", { name: "Cancel", exact: true })
+        .click();
+    }
+    await review.click();
+    await preview
+      .getByRole("button", { name: "Delete coaching record", exact: true })
+      .click();
+    await expect(start).toBeVisible({ timeout: 15_000 });
+  }
+  await expect(
+    page.getByText("Coaching record deletion in progress…", { exact: true }),
+  ).toHaveCount(0);
 }

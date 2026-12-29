@@ -182,6 +182,7 @@ async function prepare(directory, appCommit, capture) {
     "package.json",
     "index.html",
     "vite.config.ts",
+    ...(capture ? ["vitest.config.ts"] : []),
     "tsconfig.json",
   ];
   if (appCommit) {
@@ -833,6 +834,11 @@ async function main() {
         deployMs = Math.round(deployMs + fixtureStart - uploadStart);
         const capture = values["prompt-evals"];
         const fixtures = new Map();
+        const personas = { ...hostedPersonas };
+        if (capture) {
+          const { browserCaseIds } = await import("./prompt-browser.mts");
+          for (const caseId of browserCaseIds) personas[caseId] = "alice";
+        }
         const accounts = await provisionAccounts(
           cloudUrl,
           (userId, username, role) => {
@@ -843,6 +849,7 @@ async function main() {
               JSON.stringify({ userId, username }),
             ]);
           },
+          personas,
         );
         const addresses = Object.entries(accounts)
           .filter(([role]) => role !== "uninvited")
@@ -870,7 +877,14 @@ async function main() {
           const browserEnv = {
             ...deploymentEnv,
             PILOT_BASE_URL: baseUrl,
-            PILOT_TEST_ACCOUNTS: JSON.stringify(accounts),
+            PILOT_TEST_ACCOUNTS: JSON.stringify(
+              Object.fromEntries(
+                Object.keys(hostedPersonas).map((role) => [
+                  role,
+                  accounts[role],
+                ]),
+              ),
+            ),
           };
           const requiredTitles = await readRequiredTitles(root);
           const browserStart = performance.now();
@@ -899,13 +913,16 @@ async function main() {
           }
           if (capture) {
             const { checkPromptSuite } = await import("./prompt-evals.mts");
-            await checkPromptSuite({
-              candidate,
-              fixtures,
-              baseUrl,
-              accounts,
-              invoke,
-            }).catch(() => {
+            await checkPromptSuite(
+              {
+                candidate,
+                fixtures,
+                baseUrl,
+                accounts,
+                invoke,
+              },
+              directory,
+            ).catch(() => {
               throw new Error("Prompt acceptance blocked or failed.");
             });
           }

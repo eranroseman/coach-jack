@@ -9,7 +9,13 @@ import {
   type Page,
 } from "@playwright/test";
 import { z } from "zod";
-import { completedRow, logFromForm, openWeek, signIn } from "./fixtures/record";
+import {
+  discardRecord,
+  completedRow,
+  logFromForm,
+  openWeek,
+  signIn,
+} from "./fixtures/record";
 
 const setup = "See docs/coach-jack-pilot.md for hosted acceptance setup.";
 const timeZone = "America/Chicago";
@@ -120,31 +126,6 @@ async function openPilot(browser: Browser, persona: AdmittedPersona) {
   if (await renew.isVisible()) await renew.click();
   await expect(renew).toBeHidden();
   return page;
-}
-
-async function discardRecord(page: Page) {
-  const start = page.getByRole("button", { name: "Start my coaching record" });
-  const settings = page.getByRole("link", { name: "Settings", exact: true });
-  await expect(start.or(settings)).toBeVisible({ timeout: 15_000 });
-  if (await settings.isVisible()) {
-    await settings.click();
-    const review = page.getByRole("button", { name: "Review record deletion" });
-    const preview = page.getByRole("region", { name: "What will be deleted" });
-    await expect(review.or(preview)).toBeVisible();
-    if (await preview.isVisible()) {
-      await preview
-        .getByRole("button", { name: "Cancel", exact: true })
-        .click();
-    }
-    await review.click();
-    await preview
-      .getByRole("button", { name: "Delete coaching record", exact: true })
-      .click();
-    await expect(start).toBeVisible({ timeout: 15_000 });
-  }
-  await expect(
-    page.getByText("Coaching record deletion in progress…", { exact: true }),
-  ).toHaveCount(0);
 }
 
 async function send(page: Page, message: string) {
