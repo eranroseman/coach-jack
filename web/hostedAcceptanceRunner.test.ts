@@ -118,3 +118,93 @@ test("the acceptance runner rejects an unscoped deployment key without disposabl
     await rm(fixture, { recursive: true, force: true });
   }
 });
+
+const runnerPath = "../scripts/run-hosted-acceptance.mjs";
+test("stages and activates the committed candidate before the browser suite", async () => {
+  const { evaluateCandidate } = await import(runnerPath);
+  const events: string[] = [];
+  const appCommit = "a".repeat(40);
+  const sourceCommit = "b".repeat(40);
+  const fingerprint = "c".repeat(64);
+  const activationId = "activation";
+  const revision = { revisionId: "revision", fingerprint, sourceCommit };
+  const selection = { model: "fixture/model", providers: ["fixture"] };
+  const active = {
+    activationId,
+    revision,
+    selection,
+    private: "fixture-private",
+  };
+  const closing = { active, selection };
+  const options = {
+    appCommit,
+    source: sourceCommit,
+    deployment: "fake-test-123",
+    deploy: () => events.push("deploy"),
+    operator: {
+      stage(source: string) {
+        expect(source).toBe(sourceCommit);
+        events.push("stage");
+        return revision;
+      },
+      invoke(name: string, input: object) {
+        if (name === "coachPrompts:status") return closing;
+        expect(name).toBe("acceptancePrompt:activateCandidate");
+        expect(input).toMatchObject({
+          revisionId: revision.revisionId,
+          expectedActivationId: null,
+        });
+        events.push("activateCandidate");
+        return active;
+      },
+    },
+    browser: () => events.push("browser"),
+  };
+  const metadata = await evaluateCandidate(options);
+  expect(events).toEqual(["deploy", "stage", "activateCandidate", "browser"]);
+  expect(metadata).toMatchObject({
+    appCommit,
+    sourceCommit,
+    fingerprint,
+    activationId,
+    gateway: "kilo",
+    ...selection,
+  });
+  expect(JSON.stringify(metadata)).not.toContain("fixture-private");
+  closing.selection = { ...selection, providers: ["changed"] };
+  await expect(evaluateCandidate(options)).rejects.toThrow(/incomplete/);
+  closing.selection = selection;
+  closing.active = { ...active, activationId: "changed" };
+  await expect(evaluateCandidate(options)).rejects.toThrow(/incomplete/);
+});
+
+test("a successful browser process must report all six passing cases", async () => {
+  const { browserSmoke, requiredTitles } = await import(runnerPath);
+  expect(requiredTitles).toHaveLength(6);
+  const directory = await mkdtemp(join(tmpdir(), "acceptance-report-"));
+  try {
+    const executable = join(directory, "fake-playwright");
+    await writeFile(
+      executable,
+      '#!/bin/sh\nprintf "%s" "$REPORT" > "$PLAYWRIGHT_JSON_OUTPUT_FILE"\n',
+      { mode: 0o700 },
+    );
+    const specs = requiredTitles.map((title: string) => ({
+      title,
+      tests: [{ results: [{ status: "passed" }] }],
+    }));
+    const run = () =>
+      browserSmoke(
+        directory,
+        { REPORT: JSON.stringify({ suites: [{ specs }] }) },
+        executable,
+      );
+    await run();
+    specs[0].tests[0].results[0].status = "skipped";
+    await expect(run()).rejects.toThrow(/did not pass/);
+    specs.shift();
+    await expect(run()).rejects.toThrow(/did not pass/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

@@ -1,5 +1,8 @@
 import { expect, test } from "vitest";
-import { formatPlaywrightReport } from "./hosted-acceptance-report.mjs";
+import {
+  formatPlaywrightReport,
+  requiredBrowserCasesPassed,
+} from "./hosted-acceptance-report.mjs";
 
 test("the hosted report preserves only the redacted save evidence from a failed case", () => {
   const evidence = "reply=complete receipts=0 rows=1/unknown";
@@ -40,4 +43,33 @@ test("the hosted report preserves only the redacted save evidence from a failed 
     "failed shared week (pilot.spec.ts:151)",
     `  Shared-week save evidence ${evidence}`,
   ]);
+});
+
+test("a skipped or absent required case blocks the browser gate", () => {
+  const suites = (status: string) => [
+    {
+      specs: [],
+      suites: [
+        {
+          specs: [
+            {
+              title: "shared week",
+              file: "pilot.spec.ts",
+              tests: [
+                { results: [{ status: "passed" }, { status, duration: 123 }] },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ];
+  expect(requiredBrowserCasesPassed(suites("skipped"), ["shared week"])).toBe(
+    false,
+  );
+  expect(requiredBrowserCasesPassed([], ["shared week"])).toBe(false);
+  expect(requiredBrowserCasesPassed(suites("passed"), ["shared week"])).toBe(
+    true,
+  );
+  expect(formatPlaywrightReport(suites("passed")).join(" ")).toContain("123ms");
 });

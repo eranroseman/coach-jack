@@ -33,7 +33,7 @@ jobs:
           PILOT_KILO_API_KEY: ${{ secrets.PILOT_KILO_API_KEY }}
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: npm run acceptance:hosted
+      - run: npm run acceptance:hosted -- --prompt-source "$GITHUB_SHA"
         env:
           PILOT_CONVEX_PROJECT: ${{ vars.PILOT_CONVEX_PROJECT }}
           PILOT_CONVEX_ACCESS_TOKEN: ${{ secrets.PILOT_CONVEX_ACCESS_TOKEN }}

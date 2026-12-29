@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   cp,
+  mkdir,
   mkdtemp,
   readFile,
   rm,
@@ -11,10 +12,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseEnv } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual, parseArgs, parseEnv } from "node:util";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const mode = process.argv[2];
+
 const { PILOT_CONVEX_ACCESS_TOKEN, PILOT_KILO_API_KEY, ...deploymentEnv } =
   process.env;
 delete deploymentEnv.CONVEX_DEPLOYMENT;
@@ -43,25 +45,46 @@ async function update(file, before, after) {
   await writeFile(file, original.replace(before, after));
 }
 
-async function prepare(directory) {
-  for (const entry of [
+async function prepare(directory, appCommit) {
+  const entries = [
     "convex",
     "web",
     "package.json",
     "index.html",
     "vite.config.ts",
     "tsconfig.json",
-  ]) {
-    await cp(join(root, entry), join(directory, entry), { recursive: true });
+  ];
+  if (appCommit) {
+    const archive = join(directory, "snapshot.tar");
+    run(root, "git", [
+      "archive",
+      "--output",
+      archive,
+      appCommit,
+      ...entries,
+      "scripts/hosted-acceptance",
+      "playwright.config.ts",
+      "e2e",
+    ]);
+    run(directory, "tar", ["-xf", archive]);
+    await rm(archive);
+  } else {
+    for (const entry of entries) {
+      await cp(join(root, entry), join(directory, entry), { recursive: true });
+    }
   }
   await symlink(
     join(root, "node_modules"),
     join(directory, "node_modules"),
     "dir",
   );
-  await cp(join(root, "scripts/hosted-acceptance"), directory, {
-    recursive: true,
-  });
+  await cp(
+    join(appCommit ? directory : root, "scripts/hosted-acceptance"),
+    directory,
+    {
+      recursive: true,
+    },
+  );
   const config = join(directory, "convex/convex.config.ts");
   await update(
     config,
@@ -118,13 +141,26 @@ async function verifyStaged(directory) {
   run(directory, "npm", ["run", "build"], localEnv);
 }
 
-async function browserSmoke(directory, env) {
+export const requiredTitles = [
+  "the published sign-in loads and applies the app stylesheet",
+  "Google sign-in starts OAuth and the callback rejects incomplete requests",
+  "the same account shares a week across independent browser sessions",
+  "a different account sees only its own week",
+  "a signed-in fictional account without an invitation cannot start a record",
+  "the 45-minute week preserves attempts, approved links and unreported durations",
+];
+
+export async function browserSmoke(
+  directory,
+  env,
+  executable = join(root, "node_modules/.bin/playwright"),
+) {
   const report = join(directory, "report.json");
   const result = spawnSync(
-    join(root, "node_modules/.bin/playwright"),
+    executable,
     ["test", "--reporter=json", `--output=${join(directory, "test-results")}`],
     {
-      cwd: root,
+      cwd: directory,
       env: { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: report },
       stdio: "ignore",
     },
@@ -133,13 +169,23 @@ async function browserSmoke(directory, env) {
   const outcomes = await readFile(report, "utf8").catch(() => {
     throw new Error("Playwright did not produce a hosted acceptance report.");
   });
-  const { formatPlaywrightReport } = await import(
+  const { formatPlaywrightReport, requiredBrowserCasesPassed } = await import(
     "./hosted-acceptance-report.mts"
   );
-  for (const line of formatPlaywrightReport(JSON.parse(outcomes).suites))
-    console.log(line);
-  if (result.status !== 0)
+  let suites;
+  try {
+    suites = JSON.parse(outcomes).suites;
+  } catch {
+    throw new Error("Invalid Playwright report.");
+  }
+  const cases = formatPlaywrightReport(suites, requiredTitles);
+  for (const line of cases) console.log(line);
+  if (
+    result.status !== 0 ||
+    !requiredBrowserCasesPassed(suites, requiredTitles)
+  )
     throw new Error("Hosted browser acceptance did not pass.");
+  return cases;
 }
 
 function scope() {
@@ -215,6 +261,7 @@ async function provision(directory, project, runId) {
     );
   return {
     key,
+    deployment,
     baseUrl: `https://${deployment}.convex.site`,
     cloudUrl: `https://${deployment}.convex.cloud`,
   };
@@ -255,16 +302,156 @@ async function provisionAccounts(cloudUrl, runId, bindProfile) {
   return accounts;
 }
 
+async function checkVisibility(cloudUrl, account) {
+  const { ConvexHttpClient } = await import("convex/browser");
+  const { makeFunctionReference: ref } = await import("convex/server");
+  const client = new ConvexHttpClient(cloudUrl, { logger: false });
+  const session = await client.mutation(
+    ref("acceptanceAuth:signInWithUsernamePassword"),
+    account,
+  );
+  if (session.status !== "complete") throw new Error();
+  const { accessToken, refreshToken } = session.tokens;
+  try {
+    client.setAuth(accessToken);
+    const viewer = await client.query(ref("pilot:viewer"), {});
+    if (viewer.status !== "admitted") throw new Error();
+    for (const name of [
+      "coachPrompts:prepareStage",
+      "coachPrompts:stage",
+      "coachPrompts:status",
+      "coachPrompts:activate",
+      "acceptancePrompt:activateCandidate",
+    ]) {
+      const method = name === "coachPrompts:status" ? "query" : "mutation";
+      try {
+        await client[method](ref(name), {});
+      } catch (error) {
+        if (
+          error.message.includes(`Could not find public function for '${name}'`)
+        )
+          continue;
+      }
+      throw new Error();
+    }
+  } finally {
+    await client.mutation(ref("auth:signOut"), { refreshToken });
+  }
+}
+
+async function reviewWindow(minutes, baseUrl, accounts) {
+  const directory = join(root, ".local");
+  await mkdir(directory, { recursive: true });
+  const file = join(directory, `review-${randomUUID()}.json`);
+  const controller = new AbortController();
+  const interrupt = () => controller.abort();
+  process.once("SIGINT", interrupt);
+  process.once("SIGTERM", interrupt);
+  try {
+    await writeFile(file, JSON.stringify({ baseUrl, accounts }), {
+      mode: 0o600,
+      flag: "wx",
+    });
+    console.log(
+      `Review window open for ${minutes} minutes. Sign-in details in ${file}`,
+    );
+    await delay(minutes * 60000, undefined, { signal: controller.signal });
+  } finally {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
+    await rm(file, { force: true });
+  }
+}
+
+export async function evaluateCandidate({
+  appCommit,
+  source,
+  deployment,
+  deploy,
+  operator,
+  browser,
+}) {
+  const startedAt = new Date().toISOString();
+  await deploy();
+  const staged = await operator.stage(source ?? appCommit);
+  const { activationId, revision, selection } = await operator.invoke(
+    "acceptancePrompt:activateCandidate",
+    {
+      revisionId: staged.revisionId,
+      expectedActivationId: null,
+      requestId: randomUUID(),
+      operatorId: "hosted-acceptance",
+    },
+  );
+  if (
+    !isDeepStrictEqual(staged, revision) ||
+    !/^[a-zA-Z0-9_-]+$/.test(activationId ?? "") ||
+    !/^[a-zA-Z0-9._/-]+$/.test(selection.model ?? "") ||
+    !selection.providers.every((provider) => /^[a-zA-Z0-9._-]+$/.test(provider))
+  )
+    throw new Error("Unexpected candidate activation.");
+  const metadata = {
+    deployment,
+    appCommit,
+    ...staged,
+    activationId,
+    gateway: "kilo",
+    model: selection.model,
+    providers: selection.providers,
+    startedAt,
+  };
+  console.log("Hosted candidate", JSON.stringify(metadata));
+  const cases = await browser();
+  const closing = await operator.invoke("coachPrompts:status", {});
+  if (
+    closing.active?.activationId !== activationId ||
+    !isDeepStrictEqual(closing.selection, selection)
+  )
+    throw new Error(
+      "Hosted evidence incomplete. Activation or model selection changed.",
+    );
+  return {
+    ...metadata,
+    visibility: "passed",
+    cases,
+    finishedAt: new Date().toISOString(),
+  };
+}
+
 async function main() {
+  const { values } = parseArgs({
+    options: {
+      "check-config": { type: "boolean" },
+      "build-only": { type: "boolean" },
+      "verify-staged": { type: "boolean" },
+      "prompt-source": { type: "string" },
+      "review-minutes": { type: "string" },
+    },
+  });
+  if (values["check-config"]) {
+    scope();
+    return;
+  }
+  const minutes = values["review-minutes"];
+  if (minutes !== undefined && !/^(?:[1-9]|[1-5][0-9]|60)$/.test(minutes))
+    throw new Error("Supply --review-minutes from 1 to 60.");
   const project =
-    mode === "--build-only" || mode === "--verify-staged" ? undefined : scope();
-  if (mode === "--check-config") return;
+    values["build-only"] || values["verify-staged"] ? undefined : scope();
+  let appCommit;
+  if (project) {
+    appCommit = spawnSync("git", ["rev-parse", "--verify", "HEAD^{commit}"], {
+      cwd: root,
+      encoding: "utf8",
+    }).stdout?.trim();
+    if (!/^[a-f0-9]{40}$/.test(appCommit ?? ""))
+      throw new Error("Could not resolve HEAD.");
+  }
   const directory = await mkdtemp(
     join(tmpdir(), "coach-jack-hosted-acceptance-"),
   );
   try {
-    await prepare(directory);
-    if (mode === "--verify-staged") {
+    await prepare(directory, appCommit);
+    if (values["verify-staged"]) {
       await verifyStaged(directory);
       return;
     }
@@ -277,7 +464,7 @@ async function main() {
     }
 
     const runId = randomUUID();
-    const { baseUrl, cloudUrl, key } = await provision(
+    const { baseUrl, cloudUrl, key, deployment } = await provision(
       directory,
       project,
       runId,
@@ -311,66 +498,90 @@ async function main() {
     );
     convex(["env", "set", "--force", "--from-file", settingsFile], true);
     await rm(settingsFile);
-    convex([
-      "dev",
-      "--once",
-      "--typecheck",
-      "enable",
-      "--tail-logs",
-      "disable",
-    ]);
-    run(
-      directory,
-      "npx",
-      ["--no-install", "@convex-dev/static-hosting", "upload", "--build"],
-      scopedEnv,
+    const { createPromptOperator } = await import(
+      "./coach-prompt-operator.mjs"
     );
-
-    const accounts = await provisionAccounts(
-      cloudUrl,
-      runId,
-      (userId, username) => {
-        convex(
-          [
-            "run",
-            "acceptanceAuth:setFixtureEmail",
-            JSON.stringify({ userId, username }),
-          ],
-          true,
+    const operator = createPromptOperator({
+      root,
+      target: deployment,
+      deployKey: key,
+    });
+    const metadata = await evaluateCandidate({
+      appCommit,
+      deployment,
+      operator,
+      source: values["prompt-source"],
+      deploy: () =>
+        convex([
+          "dev",
+          "--once",
+          "--typecheck",
+          "enable",
+          "--tail-logs",
+          "disable",
+        ]),
+      browser: async () => {
+        run(
+          directory,
+          "npx",
+          ["--no-install", "@convex-dev/static-hosting", "upload", "--build"],
+          scopedEnv,
         );
-      },
-    );
-    const addresses = [accounts.alice, accounts.bob].map(
-      ({ username }) => `${username}@example.test`,
-    );
-    const setInvite = (email, enabled) =>
-      convex(
-        ["run", "pilot:setInvite", JSON.stringify({ email, enabled })],
-        true,
-      );
-    try {
-      for (const email of addresses) setInvite(email, true);
-      const browserEnv = {
-        ...deploymentEnv,
-        PILOT_BASE_URL: baseUrl,
-        PILOT_TEST_ACCOUNTS: JSON.stringify(accounts),
-      };
-      await browserSmoke(directory, browserEnv);
-    } finally {
-      let cleanupError;
-      for (const email of addresses) {
+
+        const accounts = await provisionAccounts(
+          cloudUrl,
+          runId,
+          (userId, username) => {
+            convex(
+              [
+                "run",
+                "acceptanceAuth:setFixtureEmail",
+                JSON.stringify({ userId, username }),
+              ],
+              true,
+            );
+          },
+        );
+        const addresses = [accounts.alice, accounts.bob].map(
+          ({ username }) => `${username}@example.test`,
+        );
+        const setInvite = (email, enabled) =>
+          convex(
+            ["run", "pilot:setInvite", JSON.stringify({ email, enabled })],
+            true,
+          );
         try {
-          setInvite(email, false);
-        } catch (error) {
-          cleanupError = error;
+          for (const email of addresses) setInvite(email, true);
+          await checkVisibility(cloudUrl, accounts.alice).catch(() => {
+            throw new Error("Admitted session prompt visibility check failed.");
+          });
+          console.log("Admitted session prompt visibility check passed.");
+          const browserEnv = {
+            ...deploymentEnv,
+            PILOT_BASE_URL: baseUrl,
+            PILOT_TEST_ACCOUNTS: JSON.stringify(accounts),
+          };
+          const cases = await browserSmoke(directory, browserEnv);
+          if (minutes) await reviewWindow(Number(minutes), baseUrl, accounts);
+          return cases;
+        } finally {
+          let cleanupError;
+          for (const email of addresses) {
+            try {
+              setInvite(email, false);
+            } catch (error) {
+              cleanupError = error;
+            }
+          }
+          // biome-ignore lint/correctness/noUnsafeFinally: Failed invite cleanup must fail the run even when the browser check also failed.
+          if (cleanupError) throw cleanupError;
         }
-      }
-      // biome-ignore lint/correctness/noUnsafeFinally: Failed invite cleanup must fail the run even when the browser check also failed.
-      if (cleanupError) throw cleanupError;
-    }
+      },
+    });
+    console.log("Hosted evidence", JSON.stringify(metadata));
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 }
 
-await main();
+if (import.meta.main) await main();
