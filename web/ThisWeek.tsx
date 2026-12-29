@@ -1,8 +1,14 @@
 import { Temporal } from "@js-temporal/polyfill";
 import { useMutation, useQuery } from "convex/react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { api } from "../convex/_generated/api";
-import { weekBounds, weekOf } from "../convex/domain/calendar";
+import { localDateAt, weekBounds, weekOf } from "../convex/domain/calendar";
 import type { RecordId } from "../convex/records";
 import type { CompletedActivity, WeekSummary } from "../convex/weekly";
 import { ActivityForm } from "./ActivityForm";
@@ -266,6 +272,11 @@ type DraftSelection =
 
 type Draft = DraftSelection & { summary: WeekSummary };
 
+type DirectDraft = {
+  week: string;
+  historical: boolean;
+};
+
 export function ThisWeek({
   recordId,
   timeZone,
@@ -277,15 +288,24 @@ export function ThisWeek({
   timeZone: string;
   active?: boolean;
   onCoachDraft?: (message: string) => void;
-  logRequest?: object;
+  logRequest?: { returnToCoach: () => void };
 }) {
   const today = useLocalToday(timeZone);
   const [selected, setSelected] = useState<string>();
   const [draft, setDraft] = useState<Draft>();
+  const [directDraft, setDirectDraft] = useState<DirectDraft>();
+  const [logOpen, setLogOpen] = useState(false);
   const currentWeek = weekOf(today);
-  const week = selected ?? draft?.week ?? currentWeek;
+  const week = selected ?? directDraft?.week ?? draft?.week ?? currentWeek;
   const { start, end } = weekBounds(week);
   const lastLogDate = Temporal.PlainDate.compare(today, end) < 0 ? today : end;
+  const canLog = start <= today;
+  const historical = directDraft?.historical ?? week !== currentWeek;
+  const [lastLogRequest, setLastLogRequest] = useState(logRequest);
+  if (lastLogRequest !== logRequest) {
+    setLastLogRequest(logRequest);
+    if (logRequest && !draft && !directDraft) setSelected(undefined);
+  }
   const summary = useQuery(
     api.weekly.get,
     active ? { week, asOf: today } : "skip",
@@ -300,18 +320,33 @@ export function ThisWeek({
     "updated" | "removed" | "failed" | "matched"
   >();
   const logInput = useRef<HTMLInputElement>(null);
+  const logButton = useRef<HTMLButtonElement>(null);
   const rangeHeading = useRef<HTMLHeadingElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const noticeElement = useRef<HTMLParagraphElement>(null);
 
-  useEffect(() => {
-    if (logRequest) logInput.current?.focus();
-  }, [logRequest]);
+  useLayoutEffect(() => {
+    if (active && canLog && (logOpen || logRequest)) logInput.current?.focus();
+  }, [active, canLog, logOpen, logRequest]);
 
   useEffect(() => {
     if (notice && !noticeElement.current?.closest("[hidden]"))
       noticeElement.current?.focus();
   }, [notice]);
+
+  function beginLog() {
+    if (logOpen || logRequest) logInput.current?.focus();
+    else setLogOpen(true);
+  }
+
+  function closeLog() {
+    setLogOpen(false);
+    logButton.current?.focus();
+  }
+
+  function keepLogContext() {
+    setDirectDraft((current) => current ?? { week, historical });
+  }
 
   function closeDraft() {
     setDraft(undefined);
@@ -323,11 +358,12 @@ export function ThisWeek({
   function browseWeek(target: string) {
     if (mutationPending || target === week) return;
     if (
-      draft &&
+      (draft || directDraft) &&
       !window.confirm("Close this activity draft and browse another week?")
     )
       return;
     setDraft(undefined);
+    setDirectDraft(undefined);
     setSelected(target === currentWeek ? undefined : target);
     setNotice(undefined);
     rangeHeading.current?.focus();
@@ -378,22 +414,23 @@ export function ThisWeek({
   const logging = draft?.kind === "planned" ? draft.item : undefined;
 
   return (
-    <div className="week-layout">
-      <section
-        className="panel week-records"
-        aria-labelledby="this-week-heading"
-      >
+    <section className="week-layout" aria-labelledby="this-week-heading">
+      <div className="panel week-controls">
         <div className="week-header">
           <h2 ref={rangeHeading} id="this-week-heading" tabIndex={-1}>
             {week === currentWeek ? "This week" : formatWeek(week)}
           </h2>
-          <button
-            type="button"
-            className="button-primary"
-            onClick={() => logInput.current?.focus()}
-          >
-            Log activity
-          </button>
+          {canLog && (
+            <button
+              ref={logButton}
+              type="button"
+              className="button-primary"
+              aria-controls="week-activity-log"
+              onClick={beginLog}
+            >
+              Log activity
+            </button>
+          )}
         </div>
         <nav aria-label="Browse weeks">
           <button
@@ -420,6 +457,47 @@ export function ThisWeek({
             Next
           </button>
         </nav>
+      </div>
+      {canLog && (
+        <div
+          id="week-activity-log"
+          className="week-log"
+          data-open={logOpen || !!logRequest}
+          data-from-coach={!!logRequest}
+        >
+          <ActivityForm
+            key={week}
+            recordId={recordId}
+            timeZone={timeZone}
+            save={async (input) => {
+              keepLogContext();
+              setMutationPending(true);
+              try {
+                const receipt = await save(input);
+                // Keep the receipt beside the form if its week rolled over.
+                if (week !== weekOf(localDateAt(Date.now(), timeZone))) {
+                  setSelected(week);
+                }
+                setDirectDraft(undefined);
+                return receipt;
+              } finally {
+                setMutationPending(false);
+              }
+            }}
+            dateRange={
+              historical
+                ? { earliestDate: start, latestDate: lastLogDate }
+                : undefined
+            }
+            typeInput={logInput}
+            disabled={mutationPending}
+            cancel={logRequest?.returnToCoach ?? closeLog}
+            cancelLabel={logRequest ? "Back to Coach" : "Close form"}
+            onInput={keepLogContext}
+          />
+        </div>
+      )}
+      <div className="panel week-records">
         {notice && (
           <p
             ref={noticeElement}
@@ -516,6 +594,7 @@ export function ThisWeek({
                         }
                       }}
                       focusOnOpen
+                      disabled={mutationPending}
                       unavailable={!canLog}
                       planned={{
                         id: logging.id,
@@ -606,13 +685,7 @@ export function ThisWeek({
           week={week}
           active={active}
         />
-      </section>
-      <ActivityForm
-        recordId={recordId}
-        timeZone={timeZone}
-        save={save}
-        typeInput={logInput}
-      />
-    </div>
+      </div>
+    </section>
   );
 }

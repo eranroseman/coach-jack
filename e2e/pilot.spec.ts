@@ -191,12 +191,15 @@ function completedRow(
 
 async function logFromForm(page: Page, type: string, minutes: string) {
   await openWeek(page);
+  await page.getByRole("button", { name: "Log activity", exact: true }).click();
   const form = page.getByRole("region", { name: "Log completed activity" });
   await form.getByLabel("Activity type").fill(type);
   await form.getByLabel("Minutes (optional)").fill(minutes);
   const date = await form.getByLabel("Date", { exact: true }).inputValue();
   await form.getByRole("button", { name: "Save activity" }).click();
-  await expect(form.getByRole("status")).toHaveText("Activity saved");
+  const receipt = form.getByRole("status");
+  await expect(receipt).toContainText("Activity saved for");
+  await expect(receipt.locator("time")).toHaveAttribute("datetime", date);
   return date;
 }
 
@@ -256,6 +259,22 @@ test.describe("Shared week", () => {
     test.setTimeout(300_000);
     const first = await openPilot(browser, "shared");
     const second = await openPilot(browser, "shared");
+    await test.step("the quick log returns focus to Coach", async () => {
+      await openWeek(second);
+      await second.getByRole("link", { name: "Coach", exact: true }).click();
+      await expect(second).toHaveURL(/#coach$/);
+      const opener = second
+        .getByRole("region", { name: "Talk to Coach Jack", exact: true })
+        .getByRole("button", { name: "Log activity", exact: true });
+      await opener.press("Enter");
+      const form = second.getByRole("region", {
+        name: "Log completed activity",
+      });
+      await expect(form.getByLabel("Activity type")).toBeFocused();
+      await form.getByRole("button", { name: "Back to Coach" }).press("Enter");
+      await expect(second).toHaveURL(/#coach$/);
+      await expect(opener).toBeFocused();
+    });
     const formActivity = "Cycling";
     const date = await logFromForm(second, formActivity, "20");
     const sessions = [first, second];
@@ -453,7 +472,7 @@ test("saved reflections can be edited and removed across sessions", async ({
   const updated = "Company made the walk easier.";
   await send(
     first,
-    `Save this exact reflection for my logged Walk (${entry}) on ${date}: “${original}”`,
+    `On ${date}, save my exact self-reflection: “${original}” Attach it to ${entry} from my Week, the logged Walk on that date.`,
   );
   const reflection = (page: Page, text: string) =>
     page
@@ -462,7 +481,9 @@ test("saved reflections can be edited and removed across sessions", async ({
       .filter({ hasText: text });
   for (const page of [first, second]) {
     await openWeek(page);
-    await expect(reflection(page, original)).toContainText(entry);
+    const row = reflection(page, original);
+    await expect(row.getByText(original, { exact: true })).toBeVisible();
+    await expect(row.getByText(entry, { exact: true })).toBeVisible();
   }
 
   const originalSecond = reflection(second, original);

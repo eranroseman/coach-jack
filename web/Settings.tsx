@@ -232,13 +232,13 @@ function RecordDeletion({
   );
 }
 
-type PreferencesDraft = {
-  timeZone?: string;
-  enabledWeekly?: boolean;
-  weekday?: number;
-  time?: string;
-  enabledDaily?: boolean;
-  fallbackTime?: string;
+type PreferencesFields = {
+  timeZone: string;
+  enabledWeekly: boolean;
+  weekday: number;
+  time: string;
+  enabledDaily: boolean;
+  fallbackTime: string;
 };
 
 function RecordPreferences({
@@ -254,7 +254,7 @@ function RecordPreferences({
   const [status, setStatus] = useState<
     "saving" | "saved" | "failed" | "invalidTimeZone"
   >();
-  const [draft, setDraft] = useState<PreferencesDraft>({});
+  const [draft, setDraft] = useState<Partial<PreferencesFields>>({});
   const saveButton = useRef<HTMLButtonElement>(null);
   const zoneInput = useRef<HTMLInputElement>(null);
   const saving = useRef(false);
@@ -279,18 +279,45 @@ function RecordPreferences({
   if (!saved || saved.recordId !== record.recordId)
     return <p role="status">Loading settings…</p>;
 
-  const timeZone = draft.timeZone ?? saved.timeZone;
-  const enabledWeekly = draft.enabledWeekly ?? saved.weekly.enabled;
-  const weekday = draft.weekday ?? saved.weekly.weekday;
-  const time = draft.time ?? saved.weekly.time;
-  const enabledDaily = draft.enabledDaily ?? saved.daily.enabled;
-  const fallbackTime = draft.fallbackTime ?? saved.daily.fallbackTime ?? "";
+  const savedFields: PreferencesFields = {
+    timeZone: saved.timeZone,
+    enabledWeekly: saved.weekly.enabled,
+    weekday: saved.weekly.weekday,
+    time: saved.weekly.time,
+    enabledDaily: saved.daily.enabled,
+    fallbackTime: saved.daily.fallbackTime ?? "",
+  };
+  const { timeZone, enabledWeekly, weekday, time, enabledDaily, fallbackTime } =
+    { ...savedFields, ...draft };
+  const weekly = {
+    ...(enabledWeekly !== savedFields.enabledWeekly && {
+      enabled: enabledWeekly,
+    }),
+    ...(enabledWeekly && weekday !== savedFields.weekday && { weekday }),
+    ...(enabledWeekly && time !== savedFields.time && { time }),
+  };
+  const daily = {
+    ...(enabledDaily !== savedFields.enabledDaily && { enabled: enabledDaily }),
+    ...(enabledDaily &&
+      fallbackTime !== savedFields.fallbackTime && {
+        fallbackTime: fallbackTime || null,
+      }),
+  };
+  const weeklyChanged = Object.keys(weekly).length > 0;
+  const dailyChanged = Object.keys(daily).length > 0;
+  const timeZoneChanged = timeZone !== savedFields.timeZone;
+  const hasChanges = timeZoneChanged || weeklyChanged || dailyChanged;
 
-  function changeDraft<Field extends keyof PreferencesDraft>(
+  function changeDraft<Field extends keyof PreferencesFields>(
     field: Field,
-    value: PreferencesDraft[Field],
+    value: PreferencesFields[Field],
   ) {
-    setDraft((previous) => ({ ...previous, [field]: value }));
+    setDraft((previous) => {
+      const next = { ...previous };
+      if (value === savedFields[field]) delete next[field];
+      else next[field] = value;
+      return next;
+    });
     setStatus(undefined);
   }
 
@@ -298,7 +325,7 @@ function RecordPreferences({
     <form
       onSubmit={async (event) => {
         event.preventDefault();
-        if (saving.current) return;
+        if (saving.current || !hasChanges) return;
         if (event.currentTarget.contains(document.activeElement)) {
           saveButton.current?.focus();
         }
@@ -307,24 +334,9 @@ function RecordPreferences({
         try {
           const updated = await update({
             recordId: record.recordId,
-            ...(timeZone !== saved.timeZone && { timeZone }),
-            weekly: {
-              ...(enabledWeekly !== saved.weekly.enabled && {
-                enabled: enabledWeekly,
-              }),
-              ...(enabledWeekly &&
-                weekday !== saved.weekly.weekday && { weekday }),
-              ...(enabledWeekly && time !== saved.weekly.time && { time }),
-            },
-            daily: {
-              ...(enabledDaily !== saved.daily.enabled && {
-                enabled: enabledDaily,
-              }),
-              ...(enabledDaily &&
-                fallbackTime !== (saved.daily.fallbackTime ?? "") && {
-                  fallbackTime: fallbackTime || null,
-                }),
-            },
+            ...(timeZoneChanged && { timeZone }),
+            weekly,
+            daily,
           });
           setLastSaved(updated);
           setDraft({});
@@ -387,12 +399,20 @@ function RecordPreferences({
               type="checkbox"
               name="weekly"
               checked={enabledWeekly}
+              aria-describedby={
+                weeklyChanged ? "weekly-reminder-draft" : undefined
+              }
               onChange={(event) =>
                 changeDraft("enabledWeekly", event.currentTarget.checked)
               }
             />{" "}
             Weekly check-in
           </label>
+          {weeklyChanged && (
+            <p id="weekly-reminder-draft" className="muted reminder-draft">
+              Saved setting is {savedFields.enabledWeekly ? "on." : "off."}
+            </p>
+          )}
           {enabledWeekly && (
             <div className="reminder-schedule">
               <label>
@@ -440,12 +460,20 @@ function RecordPreferences({
               type="checkbox"
               name="daily"
               checked={enabledDaily}
+              aria-describedby={
+                dailyChanged ? "daily-reminder-draft" : undefined
+              }
               onChange={(event) =>
                 changeDraft("enabledDaily", event.currentTarget.checked)
               }
             />{" "}
             Planned activities
           </label>
+          {dailyChanged && (
+            <p id="daily-reminder-draft" className="muted reminder-draft">
+              Saved setting is {savedFields.enabledDaily ? "on." : "off."}
+            </p>
+          )}
           {enabledDaily && (
             <div className="reminder-schedule">
               <label>
@@ -468,22 +496,26 @@ function RecordPreferences({
           )}
         </div>
       </fieldset>
-      <button
-        ref={saveButton}
-        type="submit"
-        aria-disabled={status === "saving" || undefined}
+      <div
+        className="settings-save"
+        data-pinned={hasChanges || status !== undefined ? "" : undefined}
       >
-        Save settings
-      </button>
-      <p className="action-status" role="status">
-        {status === "saving" && "Saving settings…"}
-        {status === "saved" && "Settings saved."}
-      </p>
-      {status === "failed" && (
-        <p role="alert">
-          Couldn’t save settings. Check your time zone and try again.
+        <button
+          ref={saveButton}
+          type="submit"
+          aria-disabled={!hasChanges || status === "saving" || undefined}
+        >
+          Save settings
+        </button>
+        <p className="action-status" role="status">
+          {status === "saving" && "Saving settings…"}
+          {status === "saved" && "Settings saved."}
+          {hasChanges && status !== "saving" && "Unsaved changes."}
         </p>
-      )}
+        {status === "failed" && (
+          <p role="alert">Couldn’t save settings. Try again.</p>
+        )}
+      </div>
     </form>
   );
 }

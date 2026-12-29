@@ -30,9 +30,26 @@
   border-block-start: 1px solid var(--line);
 }
 
+.reminder-draft {
+  margin-inline-start: 1.7rem;
+  font-size: 0.9rem;
+}
+
 .reminder-schedule {
   padding-block-end: 0.65rem;
   padding-inline-start: 1.7rem;
+}
+
+.settings-save {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  inline-size: 100%;
+}
+
+.settings-save [role="alert"] {
+  flex-basis: 100%;
 }
 
 .record-deletion {
@@ -55,6 +72,21 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.45rem;
+}
+
+@media (max-width: 43rem) and (min-height: 28rem) {
+  html:has(.settings-panel:not([hidden]) .settings-save[data-pinned]) {
+    scroll-padding-block-end: 6rem;
+  }
+
+  .settings-save[data-pinned] {
+    position: sticky;
+    z-index: 1;
+    inset-block-end: 0;
+    padding-block: 0.5rem max(0.5rem, env(safe-area-inset-bottom));
+    border-block-start: 1px solid var(--line);
+    background: var(--surface);
+  }
 }
 
 @media (max-width: 24rem) {

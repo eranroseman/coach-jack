@@ -166,6 +166,15 @@ test("retry before reservation uses the same request and replacement clears the 
 test("a chat starter fills an editable draft without sending or overwriting an existing message", async () => {
   await render();
   const input = container.querySelector("textarea")!;
+  expect(container.querySelector(".coach-intro")?.textContent).toMatch(
+    /how you’d like to be more active/,
+  );
+  expect(container.querySelector(".coach-data-note")?.textContent).toMatch(
+    /closing this tab clears this chat/,
+  );
+  expect(
+    input.closest("form")?.querySelector(".coach-starters"),
+  ).not.toBeNull();
   input.value = "I already have a question";
   await click("Plan my week");
   expect(input.value).toBe("I already have a question");
@@ -186,7 +195,7 @@ test("a chat starter fills an editable draft without sending or overwriting an e
   expect(send).not.toHaveBeenCalled();
 });
 
-test("blank messages are rejected and sending valid input keeps focus in the conversation", async () => {
+test("sending focuses the response and keeps the reply and receipts before the jump actions", async () => {
   const pending = deferredReply();
   await render();
   await submit("   ");
@@ -196,18 +205,28 @@ test("blank messages are rejected and sending valid input keeps focus in the con
   expect(document.activeElement).toBe(input);
   expect(send).not.toHaveBeenCalled();
   await submit();
-  expect(document.activeElement).toBe(
-    container.querySelector('[data-author="user"]'),
-  );
-  expect(container.querySelector(".chat-status")?.textContent).toMatch(
+  const response = container.querySelector(".chat-response")!;
+  expect(document.activeElement).toBe(response);
+  expect(response.querySelector(".chat-status")?.textContent).toMatch(
     /Waiting for Coach Jack/,
   );
   await act(async () => pending.resolve(reply));
+  expect(document.activeElement).toBe(response);
+  expect(response.previousElementSibling?.getAttribute("data-author")).toBe(
+    "user",
+  );
+  expect(response.firstElementChild?.getAttribute("data-author")).toBe(
+    "assistant",
+  );
+  expect(response.lastElementChild?.textContent).toBe("Activity saved.");
+  expect(response.nextElementSibling?.className).toBe("chat-jumps");
+  expect(container.querySelector(".coach-intro")).toBeNull();
+  expect(container.querySelector(".coach-starters")).toBeNull();
   await click("Review proposal");
   expect(document.activeElement).toBe(
     container.querySelector(".chat-proposal"),
   );
-  await click("Go to message");
+  await click("Write a reply");
   expect(document.activeElement).toBe(input);
   expect(input.getAttribute("aria-describedby")).toBe("proposal-warning");
 });

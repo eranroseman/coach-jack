@@ -1,3 +1,51 @@
+.week-layout {
+  display: grid;
+  grid-template:
+    "controls log" auto
+    "records log" 1fr / minmax(0, 1.45fr) minmax(16rem, 1fr);
+  align-items: start;
+  column-gap: 1rem;
+}
+
+.week-layout:not(:has(.week-log)) {
+  grid-template:
+    "controls"
+    "records" / minmax(0, 1fr);
+}
+
+.week-controls {
+  grid-area: controls;
+  padding-block-end: 0.9rem;
+  border-block-end: 0;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.week-records {
+  grid-area: records;
+  padding-block-start: 0;
+  border-block-start: 0;
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+
+.week-log {
+  grid-area: log;
+  min-inline-size: 0;
+}
+
+.week-log .activity-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+@media (width > 43rem) {
+  .week-log:not([data-from-coach="true"]) .activity-cancel {
+    display: none;
+  }
+}
+
 .week-header,
 .week-plan-heading,
 .week-item-heading {
@@ -13,7 +61,7 @@
   align-items: center;
 }
 
-.week-records nav {
+.week-controls nav {
   justify-content: start;
 }
 
@@ -98,18 +146,46 @@
 }
 
 @media (max-width: 43rem) {
-  .week-records nav {
+  .week-layout {
+    grid-template:
+      "controls"
+      "log"
+      "records" / minmax(0, 1fr);
+  }
+
+  .week-log[data-open="false"] {
+    display: none;
+  }
+
+  .week-log[data-open="true"] {
+    padding-block: 0.65rem;
+  }
+
+  .week-layout:has(.week-log[data-open="true"]) .week-controls {
+    border-block-end: 1px solid var(--line);
+    border-end-start-radius: 0.9rem;
+    border-end-end-radius: 0.9rem;
+  }
+
+  .week-layout:has(.week-log[data-open="true"]) .week-records {
+    padding-block-start: 0.9rem;
+    border-block-start: 1px solid var(--line);
+    border-start-start-radius: 0.9rem;
+    border-start-end-radius: 0.9rem;
+  }
+
+  .week-controls nav {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .week-records nav button {
+  .week-controls nav button {
     padding-inline: 0.45rem;
   }
 }
 
 @media (max-width: 24rem) {
-  .week-records nav {
+  .week-controls nav {
     display: flex;
     flex-wrap: wrap;
   }

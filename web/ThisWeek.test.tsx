@@ -155,6 +155,134 @@ test("the admitted view refreshes at local midnight and after returning to the t
   }
 });
 
+test("a direct log started in a historical week keeps its activity in that week", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-22T12:00Z"));
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const save = vi.fn().mockResolvedValue({ status: "saved" });
+  const confirm = vi.fn().mockReturnValue(false);
+  vi.stubGlobal("confirm", confirm);
+  useQuery.mockReturnValue(empty);
+  useMutation.mockReturnValue(save);
+  const click = (name: string) =>
+    act(async () =>
+      [...container.querySelectorAll("button")]
+        .find(
+          (button) =>
+            (button.getAttribute("aria-label") ?? button.textContent) === name,
+        )!
+        .click(),
+    );
+  const input = (name: string) =>
+    container.querySelector<HTMLInputElement>(
+      `#week-activity-log input[name="${name}"]`,
+    )!;
+
+  try {
+    await act(async () =>
+      root.render(<ThisWeek recordId={recordId} timeZone="UTC" />),
+    );
+    expect(input("date").min).toBe("");
+    await click("Previous week");
+    await click("Log activity");
+    const date = input("date");
+    expect(date.value).toBe("2026-12-20");
+    expect(date.min).toBe("2026-12-14");
+    expect(date.max).toBe("2026-12-20");
+    await act(async () => {
+      const type = input("type");
+      type.value = "Walk";
+      type.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("Current week");
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(input("type").value).toBe("Walk");
+    await act(async () => {
+      date.value = "2026-12-22";
+      date.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("Save activity");
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => {
+      date.value = "2026-12-20";
+      date.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("Save activity");
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        activity: expect.objectContaining({ date: "2026-12-20", type: "Walk" }),
+      }),
+    );
+    expect(
+      container
+        .querySelector('#week-activity-log [role="status"] time')
+        ?.getAttribute("datetime"),
+    ).toBe("2026-12-20");
+    await click("Current week");
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(input("date").value).toBe("2026-12-22");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});
+
+test("a direct log keeps its shown date and retry through the start of a new week", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-20T23:59:59Z"));
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const save = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("Lost response"))
+    .mockResolvedValueOnce({ status: "saved" });
+  useQuery.mockReturnValue(empty);
+  useMutation.mockReturnValue(save);
+  try {
+    await act(async () =>
+      root.render(<ThisWeek recordId={recordId} timeZone="UTC" />),
+    );
+    const date = container.querySelector<HTMLInputElement>('[name="date"]')!;
+    const type = container.querySelector<HTMLInputElement>('[name="type"]')!;
+    const submit = container.querySelector<HTMLButtonElement>(
+      'button[type="submit"]',
+    )!;
+    await act(async () => {
+      type.value = "Walk";
+      type.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(date.value).toBe("2026-12-20");
+    await act(async () => vi.advanceTimersByTime(1000));
+    expect(date.value).toBe("2026-12-20");
+    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.get, {
+      week: "2026-W51",
+      asOf: "2026-12-21",
+    });
+    await act(async () => submit.click());
+    await act(async () => submit.click());
+    expect(save.mock.calls[1][0]).toEqual(save.mock.calls[0][0]);
+    expect(save.mock.calls[1][0].activity.date).toBe("2026-12-20");
+    expect(
+      container
+        .querySelector('#week-activity-log [role="status"] time')
+        ?.getAttribute("datetime"),
+    ).toBe("2026-12-20");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.useRealTimers();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});
+
 test("a completed activity opens prefilled editing and can be removed only after confirmation", async () => {
   const previousActEnvironment = Reflect.get(
     globalThis,
@@ -191,7 +319,9 @@ test("a completed activity opens prefilled editing and can be removed only after
       (element) => element.textContent === name,
     )!;
   const input = (name: string) =>
-    container.querySelector<HTMLInputElement>(`input[name="${name}"]`)!;
+    container.querySelector<HTMLInputElement>(
+      `.edit-activity input[name="${name}"]`,
+    )!;
   const expected = { recordId, activityId, expectedVersion: 3 };
 
   try {
@@ -200,7 +330,11 @@ test("a completed activity opens prefilled editing and can be removed only after
     );
     expect(container.textContent).toContain("after lunch");
     await act(async () => button("Log activity").click());
-    expect(document.activeElement).toBe(input("type"));
+    expect(document.activeElement).toBe(
+      container.querySelector('#week-activity-log input[name="type"]'),
+    );
+    await act(async () => button("Close form").click());
+    expect(document.activeElement).toBe(button("Log activity"));
     await act(async () => button("Edit").click());
     expect(document.activeElement).toBe(input("type"));
     expect(input("type").closest("li")).toBe(button("Edit").closest("li"));
@@ -270,9 +404,13 @@ test("a pending edit or removal protects the open activity draft", async () => {
       (button) => button.textContent === name,
     ) as HTMLButtonElement[];
   const input = (name: string) =>
-    container.querySelector<HTMLInputElement>(`input[name="${name}"]`)!;
+    container.querySelector<HTMLInputElement>(
+      `.edit-activity input[name="${name}"]`,
+    )!;
   const submit = () =>
-    container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    container.querySelector<HTMLButtonElement>(
+      '.edit-activity button[type="submit"]',
+    )!;
 
   try {
     await act(async () =>
@@ -361,7 +499,9 @@ test("a stale draft keeps its version until the person reopens the latest entry"
         .click(),
     );
   const input = (name: string) =>
-    container.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+    container.querySelector<HTMLInputElement>(
+      `.edit-activity [name="${name}"]`,
+    )!;
   try {
     await render(original);
     await click("Edit");
@@ -441,15 +581,16 @@ test("Monday lets the person edit and remove Sunday's entry and return to this w
     });
     expect(container.textContent).toContain("Entry #7");
     await click("Edit");
-    container.querySelector<HTMLInputElement>('[name="minutes"]')!.value = "12";
+    const minutes = container.querySelector<HTMLInputElement>(
+      '.edit-activity [name="minutes"]',
+    )!;
+    minutes.value = "12";
     await click("Current week");
     expect(useQuery).toHaveBeenLastCalledWith(api.weekly.get, {
       week: empty.week,
       asOf: "2026-12-21",
     });
-    expect(
-      container.querySelector<HTMLInputElement>('[name="minutes"]')!.value,
-    ).toBe("12");
+    expect(minutes.value).toBe("12");
     await click("Save changes");
     expect(correct.mock.calls[0][0]).toMatchObject({
       activityId: entry.id,

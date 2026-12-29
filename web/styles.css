@@ -257,13 +257,6 @@ button:is(:disabled, [aria-disabled="true"]) {
   }
 }
 
-.week-layout:not([hidden]) {
-  display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(16rem, 1fr);
-  align-items: start;
-  gap: 1rem;
-}
-
 .panel nav,
 .activity-actions {
   min-inline-size: 0;
@@ -370,12 +363,6 @@ textarea {
 
 button:hover:enabled:not([aria-disabled="true"]) {
   background: var(--brand-wash);
-}
-
-@media (max-width: 43rem) {
-  .week-layout:not([hidden]) {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 @media (max-width: 24rem) {

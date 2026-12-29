@@ -10,9 +10,18 @@
   padding-inline: 0.65rem;
 }
 
+.coach-intro,
 .coach-data-note,
 .coach-composer > p {
   max-inline-size: 68ch;
+}
+
+.coach-intro {
+  font-weight: 550;
+}
+
+.coach-data-note {
+  font-size: 0.9rem;
 }
 
 .coach-starters,
@@ -46,11 +55,21 @@
   justify-items: stretch;
 }
 
+.chat-response {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
+  max-inline-size: 68ch;
+  border-radius: 0.15rem;
+  scroll-margin-block: 1rem;
+}
+
 .conversation {
   gap: 1.35rem;
 }
 
-.conversation:empty {
+.conversation:empty,
+.chat-response:empty {
   display: none;
 }
 
@@ -103,19 +122,4 @@
   border: 1px solid var(--control-line);
   border-radius: 0.75rem;
   background: var(--brand-wash);
-}
-
-.chat-status-hidden {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  padding: 0;
-  clip-path: inset(50%);
-  overflow: hidden;
-  white-space: nowrap;
-}
-
-#coach :where([tabindex="-1"]):focus {
-  outline: 3px solid var(--focus);
-  outline-offset: 3px;
 }
