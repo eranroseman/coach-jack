@@ -26,7 +26,12 @@ import {
   weekBounds,
   splitProgressDates,
 } from "./domain/calendar";
-import { sameActivityType, type PlannedId } from "./domain/outcomes";
+import {
+  plannedDraftValidator,
+  sameActivityType,
+  type PlannedId,
+  type PlannedDraft,
+} from "./domain/outcomes";
 import { pendingProposal, proposalValidator, retire } from "./proposals";
 import {
   acceptedVersion,
@@ -74,6 +79,14 @@ const pendingRead = v.union(
   }),
 );
 export type PendingRead = Infer<typeof pendingRead>;
+function validateReads(reads: PendingRead[]) {
+  for (const read of reads) {
+    if (read.name === "readProgress")
+      splitProgressDates(read.args.start, read.args.end);
+    else weekBounds(read.args.week);
+  }
+}
+
 const scope = {
   reads: v.array(pendingRead),
   messages: v.array(
@@ -171,6 +184,26 @@ export type ReviewedItem = ActivityDraft & {
   match?: { plannedId: PlannedId; version: number };
 };
 export type ReviewBatch = Turn & { activities: ReviewedItem[] };
+
+const reviewedFields = {
+  ...activityFields,
+  match: v.optional(
+    v.object({
+      plannedId: v.id("plannedActivities"),
+      version: v.number(),
+    }),
+  ),
+};
+export const draftValidator = v.object({
+  activities: v.array(
+    v.object({ ...reviewedFields, planned: v.optional(plannedDraftValidator) }),
+  ),
+  reads: v.array(pendingRead),
+});
+export type ActivityLogDraft = {
+  activities: (ReviewedItem & { planned?: PlannedDraft })[];
+  reads: PendingRead[];
+};
 
 const receipts = v.array(receiptValidator);
 const snapshot = { receipts, proposal: v.optional(proposalValidator) };
@@ -369,13 +402,7 @@ export const finish = internalMutation({
       state === "complete" && !current.proposalId && !current.activityIds
         ? draftOffered
         : undefined;
-    if (offered && continuation) {
-      for (const read of continuation.reads) {
-        if (read.name === "readProgress")
-          splitProgressDates(read.args.start, read.args.end);
-        else weekBounds(read.args.week);
-      }
-    }
+    if (offered && continuation) validateReads(continuation.reads);
     await ctx.db.patch("coachTurns", current._id, {
       state,
       draftOffered: offered,
@@ -419,7 +446,7 @@ export const progress = internalQuery({
   },
 });
 
-export const saveActivities = internalMutation({
+export const prepareDraft = internalQuery({
   args: {
     ...turnFields,
     activities: v.array(
@@ -428,36 +455,35 @@ export const saveActivities = internalMutation({
         plannedId: v.optional(v.id("plannedActivities")),
       }),
     ),
+    reads: v.array(pendingRead),
   },
-  returns: receipts,
-  handler: async (ctx, { activities, ...turn }) => {
+  returns: draftValidator,
+  handler: async (
+    ctx,
+    { activities, reads, ...turn },
+  ): Promise<ActivityLogDraft> => {
     const { current } = await running(ctx, turn);
     if (!activities.length) throw new ConvexError("EMPTY_REPORT");
-    if (current.activityIds && current.activityIds.length !== activities.length)
-      throw new ConvexError("SUBMISSION_MISMATCH");
-    const saved = [];
-    for (const [index, { plannedId, ...activity }] of activities.entries()) {
-      saved.push(
-        await saveCompleted(
-          ctx,
-          turn.recordId,
-          `coach:${current._id}:${index}`,
-          activity,
-          plannedId,
-          { recompute: false },
-        ),
-      );
-    }
-    if (
-      !current.activityIds &&
-      activities.some((activity) => activity.plannedId)
-    ) {
-      await recomputeDue(ctx, turn.recordId, Date.now());
-    }
-    await ctx.db.patch("coachTurns", current._id, {
-      activityIds: saved.map((item) => item.activityId),
-    });
-    return saved;
+    if (!current.reservationDate) throw new ConvexError("TURN_CLOSED");
+    const today = current.reservationDate;
+    validateReads(reads);
+    const items = await Promise.all(
+      activities.map(async ({ plannedId, ...fields }, index) => {
+        const item = normalizeActivity(fields);
+        if (item.date > today) throw new ConvexError("FUTURE_ACTIVITY_DATE");
+        if (!plannedId) return item;
+        const planned = await ctx.db.get("plannedActivities", plannedId);
+        if (planned?.recordId !== turn.recordId)
+          throw new ConvexError({ code: "MATCH_CHANGED", index });
+        return {
+          ...item,
+          planned: planned.effective,
+          match: { plannedId, version: planned.version },
+        };
+      }),
+    );
+    await checkMatches(ctx, turn.recordId, items);
+    return { activities: items, reads };
   },
 });
 
@@ -489,17 +515,7 @@ async function checkMatches(
 export const confirmActivities = mutation({
   args: {
     ...turnFields,
-    activities: v.array(
-      v.object({
-        ...activityFields,
-        match: v.optional(
-          v.object({
-            plannedId: v.id("plannedActivities"),
-            version: v.number(),
-          }),
-        ),
-      }),
-    ),
+    activities: v.array(v.object(reviewedFields)),
   },
   returns: receipts,
   handler: async (ctx, { activities, ...turn }: ReviewBatch) => {

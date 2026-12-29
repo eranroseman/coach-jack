@@ -19,6 +19,8 @@ import {
 import { coachToolEvidence } from "./coachToolEvidence";
 import {
   continuationFields,
+  draftValidator,
+  type ActivityLogDraft,
   type Continuation,
   type PendingRead,
 } from "./coachTurns";
@@ -89,7 +91,19 @@ function answerFields<T extends readonly string[]>(topics: T) {
   );
 }
 
-function coachTools(ctx: ActionCtx, turn: Turn, asOf: string) {
+type DraftState = {
+  draft?: ActivityLogDraft;
+  attempted?: boolean;
+  invalid?: boolean;
+  offered?: boolean;
+};
+
+function coachTools(
+  ctx: ActionCtx,
+  turn: Turn,
+  asOf: string,
+  state: DraftState,
+) {
   // Tool errors can contain validator inputs, record data or upstream response bodies.
   function operation<Input, Output>(
     inputSchema: z.ZodType<Input>,
@@ -101,6 +115,10 @@ function coachTools(ctx: ActionCtx, turn: Turn, asOf: string) {
       description,
       execute: async (input: Input) => {
         try {
+          if (state.attempted) {
+            state.invalid = true;
+            throw new Error("Draft closed");
+          }
           return await run(input);
         } catch {
           return { error: "OPERATION_UNAVAILABLE" };
@@ -132,8 +150,24 @@ function coachTools(ctx: ActionCtx, turn: Turn, asOf: string) {
         ctx.runQuery(internal.coachTurns.progress, { ...input, asOf, ...turn }),
       "Read aggregate progress for an inclusive date range.",
     ),
-    saveActivities: operation(
+    draftActivities: operation(
       z.object({
+        reads: z
+          .array(
+            z.discriminatedUnion("name", [
+              z.object({ name: z.literal("readWeek"), args: week }),
+              z.object({ name: z.literal("readReview"), args: week }),
+              z.object({
+                name: z.literal("readProgress"),
+                args: z.object({
+                  start: text,
+                  end: text,
+                  includePlanAdherence: z.boolean().optional(),
+                }),
+              }),
+            ]),
+          )
+          .optional(),
         activities: z
           .array(
             z.object({
@@ -148,11 +182,16 @@ function coachTools(ctx: ActionCtx, turn: Turn, asOf: string) {
           )
           .min(1),
       }),
-      (input) =>
-        ctx.runMutation(internal.coachTurns.saveActivities, {
+      async (input) => {
+        state.attempted = true;
+        if (state.offered) throw new Error("Draft conflicts with proposal");
+        state.draft = await ctx.runQuery(internal.coachTurns.prepareDraft, {
           ...input,
+          reads: input.reads ?? [],
           ...turn,
-        }),
+        });
+        return { reviewPending: true };
+      },
     ),
     readAnswers: operation(
       z.object({ topics: z.array(z.enum(profileTopics)) }),
@@ -193,6 +232,7 @@ function coachTools(ctx: ActionCtx, turn: Turn, asOf: string) {
         ctx.runMutation(internal.planDeclines.decline, { ...input, ...turn }),
     ),
     offer: operation(z.object({ reason: text, change }), async (input) => {
+      state.offered = true;
       const result = await ctx.runMutation(internal.proposals.offer, {
         ...turn,
         reason: input.reason,
@@ -204,6 +244,7 @@ function coachTools(ctx: ActionCtx, turn: Turn, asOf: string) {
 }
 
 type Reply = {
+  draft?: ActivityLogDraft;
   pending?: true;
   recovered?: true;
   interrupted?: true;
@@ -306,6 +347,7 @@ export const sendTurn = action({
     ),
   },
   returns: v.object({
+    draft: v.optional(draftValidator),
     pending: v.optional(v.literal(true)),
     recovered: v.optional(v.literal(true)),
     interrupted: v.optional(v.literal(true)),
@@ -341,6 +383,8 @@ export const sendTurn = action({
       };
     }
     let reply = "";
+    const state: DraftState = {};
+    let draft: ActivityLogDraft | undefined;
     let failureText =
       "I couldn’t finish this reply. Check This week before reporting an activity again.";
     try {
@@ -355,18 +399,48 @@ export const sendTurn = action({
         failureText = "Chat is temporarily unavailable. Try again later.";
         throw new Error("Unavailable");
       }
-      const tools = coachTools(ctx, turn, today);
+      const tools = coachTools(ctx, turn, today, state);
       const result = await generateText({
         ...gatewayOptions(reservation.selection, () =>
           ctx.runQuery(internal.coachTurns.checkAccess, turn),
         ),
+        prepareStep: () =>
+          state.attempted ? { activeTools: [], toolChoice: "none" } : {},
         messages,
         system,
         tools,
         ...coachToolEvidence.captureOptions?.(ctx, turn),
         stopWhen: isStepCount(6),
       });
-      reply = result.text.trim();
+      const calls = result.steps.flatMap((step) => step.toolCalls);
+      const final = result.steps.at(-1);
+      const completed =
+        final?.finishReason === "stop" &&
+        !final.toolCalls.length &&
+        result.text.trim();
+      const validCalls =
+        !state.invalid &&
+        calls.every(
+          (call) => !call.invalid && Object.hasOwn(tools, call.toolName),
+        );
+      const draftStep = result.steps.at(-2)?.toolCalls;
+      const validDraft =
+        state.draft &&
+        !state.offered &&
+        draftStep?.length === 1 &&
+        draftStep[0].toolName === "draftActivities";
+      const activityCall = calls.some(({ toolName }) =>
+        ["draftActivities", "saveActivities", "confirmActivities"].includes(
+          toolName,
+        ),
+      );
+      if (!activityCall && !state.attempted) {
+        reply = result.text.trim();
+      } else if (completed && validCalls && validDraft) {
+        draft = state.draft;
+        reply =
+          "Review the activities below and choose Save activity when you’re ready.";
+      }
       coachToolEvidence.onTurn?.(sequence, result.steps, Object.keys(tools));
     } catch {
       // Never propagate SDK exceptions, which may include the entire prompt.
@@ -374,6 +448,14 @@ export const sendTurn = action({
     const saved = await ctx.runMutation(internal.coachTurns.finish, {
       ...turn,
       failed: !reply,
+      ...(draft
+        ? {
+            draftOffered: true as const,
+            ...(draft.reads.length
+              ? { continuation: { reads: draft.reads, messages } }
+              : {}),
+          }
+        : {}),
     });
     if (saved.interrupted) {
       return {
@@ -383,6 +465,7 @@ export const sendTurn = action({
     }
     return {
       text: reply || failureText,
+      ...(draft && !saved.proposal ? { draft } : {}),
       ...saved,
       ...(!reply ? { failed: true as const } : {}),
     };

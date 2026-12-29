@@ -288,10 +288,7 @@ test.each(["complete", "failed"] as const)(
   async (state) => {
     const { alice, turn, recordId, advance, offer, respond, link } =
       await setup();
-    const receipts = await alice.mutation(internal.coachTurns.saveActivities, {
-      ...turn,
-      activities: [activity],
-    });
+    const receipts: [] = [];
     const proposal = await offer(link);
     const observe = () => alice.query(api.coachTurns.receipt, turn);
     await expect(observe()).resolves.toEqual({ state: "running", receipts });

@@ -148,19 +148,27 @@ test("an invalid link on the second activity rolls back the batch and preserves 
     consentVersion: 1,
     sequence: 1,
   });
+  await alice.mutation(internal.coachTurns.finish, {
+    ...turn,
+    failed: false,
+    draftOffered: true,
+  });
   const before = await alice.query(api.records.previewDeletion, { recordId });
   // Both entries pass normalization. The second link is checked during the save.
   await expect(
-    alice.mutation(internal.coachTurns.saveActivities, {
+    alice.mutation(api.coachTurns.confirmActivities, {
       ...turn,
-      activities: [activity, { ...activity, plannedId: fridayId }],
+      activities: [
+        activity,
+        { ...activity, match: { plannedId: fridayId, version: 1 } },
+      ],
     }),
-  ).rejects.toThrow("INVALID_PLANNED_ACTIVITY");
+  ).rejects.toMatchObject({ data: { code: "MATCH_CHANGED", index: 1 } });
   expect(await alice.query(api.records.previewDeletion, { recordId })).toEqual(
     before,
   );
   expect(await alice.query(api.coachTurns.receipt, turn)).toEqual({
-    state: "running",
+    state: "complete",
     receipts: [],
   });
   const summary = await alice.query(api.weekly.get, {
@@ -180,18 +188,23 @@ test("batch entry numbers survive a note edit that invalidates deletion and pres
     sequence: 1,
   });
   const week = weekOf(activity.date);
+  await alice.mutation(internal.coachTurns.finish, {
+    ...turn,
+    failed: false,
+    draftOffered: true,
+  });
   const batch = { ...turn, activities: [activity, activity] };
   const receipts = await alice.mutation(
-    internal.coachTurns.saveActivities,
+    api.coachTurns.confirmActivities,
     batch,
   );
   expect(new Set(receipts.map(({ activityId }) => activityId)).size).toBe(2);
   const preview = () => alice.query(api.records.previewDeletion, { recordId });
   const saved = await preview();
   expect(saved.counts.activities).toBe(2);
-  expect(
-    await alice.mutation(internal.coachTurns.saveActivities, batch),
-  ).toEqual(receipts);
+  expect(await alice.mutation(api.coachTurns.confirmActivities, batch)).toEqual(
+    receipts,
+  );
   expect(await preview()).toEqual(saved);
   async function labels() {
     const summary = await alice.query(api.weekly.get, {
@@ -214,8 +227,14 @@ test("batch entry numbers survive a note edit that invalidates deletion and pres
     minutes: 20,
     schedule: "Morning",
   };
+  const second = { ...turn, turnId: "second" };
+  await alice.mutation(internal.coachTurns.reserve, {
+    ...second,
+    sequence: 2,
+    consentVersion: 1,
+  });
   const proposal = await alice.mutation(internal.proposals.offer, {
-    ...turn,
+    ...second,
     reason: "Plan ahead",
     change: { kind: "createWeek", week, activities: [plan] },
   });

@@ -1,6 +1,8 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { ACTIVITY_RECEIPT_BATCH_SIZE } from "./domain/activityLimits";
+import type { ActivityDraft } from "./activities";
+import type { PendingRead } from "./coachTurns";
 import schema from "./schema";
 import { newPilot, startFixtureRecord } from "./test.setup";
 import { seedWeek45 } from "./weekFixtures";
@@ -13,7 +15,7 @@ afterEach(() => {
 });
 
 const walk = { date: "2026-12-20", type: "Walk", minutes: null };
-const log = { name: "saveActivities", args: { activities: [walk] } };
+const log = { name: "draftActivities", args: { activities: [walk] } };
 const summary = { name: "readWeek", args: { week: "2026-W51" } };
 const progress = {
   name: "readProgress",
@@ -77,6 +79,81 @@ async function setup(model = "", initialPrompt?: string | null) {
     });
   return { ...pilot, turn, send };
 }
+
+async function reviewAndSave(
+  { alice, turn, send }: Awaited<ReturnType<typeof setup>>,
+  content: string,
+  reads: PendingRead[],
+  activities: ActivityDraft[] = [walk],
+) {
+  script({ name: log.name, args: { activities, reads } }, "Review.");
+  expect((await send(content)).draft?.reads).toEqual(reads);
+  const receipts = await alice.mutation(api.coachTurns.confirmActivities, {
+    ...turn,
+    activities,
+  });
+  const resume = () =>
+    alice.action(api.coach.continueAfterSave, {
+      ...turn,
+      reads,
+      messages: [{ role: "user", content }],
+    });
+  return { receipts, resume };
+}
+
+test.each([
+  "Log my walk.",
+  "Any stretching ideas?",
+  "Did you log it?",
+  "I'm in immediate danger.",
+])("even a forced activity call cannot log from %s", async (message) => {
+  const { send, alice, turn } = await setup();
+  const before = await alice.query(api.records.previewDeletion, {
+    recordId: turn.recordId,
+  });
+  const fetch = script({ name: "saveActivities", args: log.args }, "Saved.");
+  const reply = await send(message);
+  expect(reply.receipts).toEqual([]);
+  expect(reply.text).not.toContain("Saved.");
+  expect(reply.draft).toBeUndefined();
+  expect(
+    JSON.parse(String(fetch.mock.calls[0][1].body)).tools,
+  ).not.toContainEqual(
+    expect.objectContaining({
+      function: expect.objectContaining({ name: "saveActivities" }),
+    }),
+  );
+  expect(
+    await alice.query(api.records.previewDeletion, { recordId: turn.recordId }),
+  ).toEqual(before);
+});
+
+test("an unanswered draft expires on reservation and an identical later outing is distinct", async () => {
+  const { alice, send, turn } = await setup();
+  const save = api.coachTurns.confirmActivities;
+  script(log, "Review.", log, "Review.");
+  expect(await send()).toMatchObject({
+    draft: { ...log.args, reads: [] },
+    receipts: [],
+  });
+  expect(await send()).not.toHaveProperty("draft");
+  expect(await alice.query(api.coachTurns.receipt, turn)).toEqual({
+    state: "complete",
+    receipts: [],
+  });
+  const next = { ...turn, turnId: "second" };
+  await send("I walked Sunday.", next);
+  await expect(alice.mutation(save, { ...turn, ...log.args })).rejects.toThrow(
+    "STALE_TURN",
+  );
+  const [one] = await alice.mutation(save, { ...next, ...log.args });
+  const other = { ...turn, conversationId: "other" };
+  script(log, "Review.");
+  await send("Another walk Sunday.", other);
+  const [two] = await alice.mutation(save, { ...other, ...log.args });
+  expect(one.activityId).not.toBe(two.activityId);
+  expect(await alice.mutation(save, { ...next, ...log.args })).toEqual([one]);
+});
 
 test("a draft, publish and rollback apply at the next new turn", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -161,21 +238,23 @@ test.each(["file", "revision"] as const)(
 
 test("a lost chat response recovers the completed activity receipt", async () => {
   const { alice, turn, send, t } = await setup();
-  const fetch = script(log, log, "Saved.");
+  const fetch = script(log, "Saved.");
   const response = await send();
-  expect(response).toEqual({
-    text: "Saved.",
-    receipts: [{ activityId: expect.any(String), status: "saved" }],
+  expect(response.receipts).toEqual([]);
+  expect(response.text).toContain("Review");
+  const saved = await alice.mutation(api.coachTurns.confirmActivities, {
+    ...turn,
+    ...log.args,
   });
-  expect((await send()).receipts).toEqual(response.receipts);
+  expect((await send()).receipts).toEqual(saved);
   expect(await alice.query(api.coachTurns.receipt, turn)).toEqual({
     state: "complete",
-    receipts: response.receipts,
+    receipts: saved,
   });
   expect(
     await t.run(({ db }) => db.query("activities").collect()),
   ).toHaveLength(1);
-  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(fetch).toHaveBeenCalledTimes(2);
   const [url, init] = fetch.mock.calls[0];
   expect(String(url)).toBe(
     "https://ai-gateway.kilo.ai/api/v1/chat/completions",
@@ -196,8 +275,8 @@ test("a lost chat response recovers the completed activity receipt", async () =>
   const result = JSON.parse(String(fetch.mock.calls[1][1].body)).messages.at(
     -1,
   );
-  expect(result).toMatchObject({ role: "tool", tool_call_id: "call-2" });
-  expect(result.content).toContain(response.receipts[0].activityId);
+  expect(result).toMatchObject({ role: "tool", tool_call_id: "call-1" });
+  expect(JSON.parse(result.content)).toEqual({ reviewPending: true });
 });
 
 test("a barrier-only turn avoids activity reads", async () => {
@@ -266,24 +345,41 @@ test("revocation blocks an in-flight model tool call", async () => {
 });
 
 test("a failed summary read retries with the saved untimed activity", async () => {
-  const { t, turn, send } = await setup();
+  const { t, alice, turn, send } = await setup();
   await seedWeek45(t, turn.recordId);
-  const invalidWeek = { name: summary.name, args: { week: "2026-W99" } };
-  const fetch = script(log, invalidWeek, summary, "Four activities.");
-  const reply = await send("I walked Sunday. How did the week go?");
-  expect(reply.receipts).toHaveLength(1);
-  const results = JSON.parse(String(fetch.mock.calls[3][1].body))
-    .messages.filter((m: { role: string }) => m.role === "tool")
-    .map((m: { content: string }) => JSON.parse(m.content));
-  expect(results[0]).toEqual(reply.receipts);
-  expect(results[1]).toEqual({
-    error: "OPERATION_UNAVAILABLE",
+  const reads = [{ ...summary, name: "readWeek" as const }];
+  const content = "I walked Sunday. How did the week go?";
+  script({ name: log.name, args: { ...log.args, reads } }, "Review.");
+  expect((await send(content)).draft?.reads).toEqual(reads);
+  const saved = await alice.mutation(api.coachTurns.confirmActivities, {
+    ...turn,
+    ...log.args,
   });
-  expect(results[2]).toMatchObject({
+  const args = {
+    ...turn,
+    reads,
+    messages: [{ role: "user" as const, content }],
+  };
+  script({ name: "readWeek", args: { week: "2026-W99" } }, "Unavailable.");
+  expect(await alice.action(api.coach.continueAfterSave, args)).toMatchObject({
+    failed: true,
+  });
+  const fetch = script(summary, "Four activities.");
+  expect(await alice.action(api.coach.continueAfterSave, args)).toEqual({
+    text: "Four activities.",
+  });
+  const body = JSON.parse(String(fetch.mock.calls[1][1].body));
+  expect(JSON.parse(body.messages.at(-1).content)).toMatchObject({
     totalActivities: 4,
     knownMinutes: 45,
     missingDurations: 1,
   });
+  expect((await alice.query(api.coachTurns.receipt, turn))?.receipts).toEqual(
+    saved,
+  );
+  expect(
+    await t.run(({ db }) => db.query("coachTurns").collect()),
+  ).toHaveLength(1);
 });
 
 test("a save and a twelve-week progress read fit in one coaching reply", async (context) => {
@@ -292,20 +388,20 @@ test("a save and a twelve-week progress read fit in one coaching reply", async (
     vi.useRealTimers();
   });
   vi.setSystemTime(new Date("2026-12-21T04:00:00Z"));
-  const { t, turn, send } = await setup();
+  const pilot = await setup();
+  const { t, turn } = pilot;
   const fixtureIds = await seedWeek45(t, turn.recordId);
   const notes = "fictional progress fixture note";
   await t.run(({ db }) => db.patch("activities", fixtureIds.walkId, { notes }));
   const args = { ...progress.args, includePlanAdherence: true };
-  const fetch = script(log, { ...progress, args }, "Four activities.");
-  const reply = await send(
+  const { resume, receipts } = await reviewAndSave(
+    pilot,
     "I walked Sunday. How did the last twelve weeks go?",
+    [{ name: "readProgress", args }],
   );
-  expect(reply).toEqual({
-    text: "Four activities.",
-    receipts: [{ activityId: expect.any(String), status: "saved" }],
-  });
-  expect(fetch).toHaveBeenCalledTimes(3);
+  const fetch = script({ ...progress, args }, "Four activities.");
+  expect(await resume()).toEqual({ text: "Four activities." });
+  expect(fetch).toHaveBeenCalledTimes(2);
 
   const tools: Array<{ function: { name: string; parameters: unknown } }> =
     JSON.parse(String(fetch.mock.calls[0][1].body)).tools;
@@ -323,26 +419,25 @@ test("a save and a twelve-week progress read fit in one coaching reply", async (
       },
     },
   });
-  const results = JSON.parse(String(fetch.mock.calls[2][1].body))
+  const results = JSON.parse(String(fetch.mock.calls[1][1].body))
     .messages.filter((message: { role: string }) => message.role === "tool")
     .map((message: { content: string }) => JSON.parse(message.content));
-  expect(results).toHaveLength(2);
-  expect(results[0]).toEqual(reply.receipts);
-  expect(results[1]).toMatchObject({
+  expect(results).toHaveLength(1);
+  expect(results[0]).toMatchObject({
     totalActivities: 4,
     knownMinutes: 45,
     missingDurations: 1,
   });
-  expect(results[1].weeks).toHaveLength(12);
-  expect(results[1]).toEqual(
+  expect(results[0].weeks).toHaveLength(12);
+  expect(results[0]).toEqual(
     await t.run((ctx) =>
       weekly.readCoachProgress(ctx, turn.recordId, args, walk.date),
     ),
   );
-  const projection = JSON.stringify(results[1]);
+  const projection = JSON.stringify(results[0]);
   for (const detail of [
     ...Object.values(fixtureIds),
-    reply.receipts[0].activityId,
+    receipts[0].activityId,
     notes,
     "Walk",
     "Indoor walk",
@@ -358,37 +453,25 @@ test("a failed progress read preserves the save and retries only the read", asyn
     vi.useRealTimers();
   });
   vi.setSystemTime(new Date("2026-12-21T04:00:00Z"));
-  const { t, turn, send } = await setup();
+  const pilot = await setup();
+  const { t, turn } = pilot;
   await seedWeek45(t, turn.recordId);
   const invalidProgress = {
     ...progress,
     args: { ...progress.args, start: "2026-09-27" },
   };
-  const fetch = script(log, invalidProgress, progress, "Four activities.");
-  const reply = await send(
+  const { resume, receipts } = await reviewAndSave(
+    pilot,
     "I walked Sunday. How did the last twelve weeks go?",
+    [{ ...progress, name: "readProgress" }],
   );
-  expect(reply.text).toBe("Four activities.");
-  expect(reply.receipts).toHaveLength(1);
-  expect(fetch).toHaveBeenCalledTimes(4);
-  const messages = JSON.parse(String(fetch.mock.calls[3][1].body)).messages;
-  const operationNames = messages
-    .flatMap(
-      (message: { tool_calls?: Array<{ function: { name: string } }> }) =>
-        message.tool_calls ?? [],
-    )
-    .map((call: { function: { name: string } }) => call.function.name);
-  const toolOutputs = messages
-    .filter((message: { role: string }) => message.role === "tool")
-    .map((message: { content: string }) => JSON.parse(message.content));
-  expect(operationNames).toEqual([
-    "saveActivities",
-    "readProgress",
-    "readProgress",
-  ]);
-  expect(toolOutputs[0]).toEqual(reply.receipts);
-  expect(toolOutputs[1]).toEqual({ error: "OPERATION_UNAVAILABLE" });
-  expect(toolOutputs[2]).toMatchObject({
+  script(invalidProgress, "Unavailable.");
+  expect(await resume()).toMatchObject({ failed: true });
+  const fetch = script(progress, "Four activities.");
+  expect(await resume()).toEqual({ text: "Four activities." });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  const messages = JSON.parse(String(fetch.mock.calls[1][1].body)).messages;
+  expect(JSON.parse(messages.at(-1).content)).toMatchObject({
     totalActivities: 4,
     knownMinutes: 45,
     missingDurations: 1,
@@ -396,12 +479,13 @@ test("a failed progress read preserves the save and retries only the read", asyn
   const activities = await t.run(({ db }) => db.query("activities").collect());
   expect(activities).toHaveLength(4);
   expect(activities.filter(({ date }) => date === walk.date)).toEqual([
-    expect.objectContaining({ ...walk, _id: reply.receipts[0].activityId }),
+    expect.objectContaining({ ...walk, _id: receipts[0].activityId }),
   ]);
 });
 
 test("a check-in summarizes the requested week after saving the newly reported walk", async () => {
-  const { alice, turn, send } = await setup();
+  const pilot = await setup();
+  const { alice, turn } = pilot;
   await alice.mutation(api.activities.log, {
     recordId: turn.recordId,
     submissionId: "first-walk",
@@ -412,24 +496,24 @@ test("a check-in summarizes the requested week after saving the newly reported w
       notes: "Excluded activity detail",
     },
   });
+  const read = { name: "readReview" as const, args: summary.args };
+  const { resume, receipts } = await reviewAndSave(
+    pilot,
+    "Can we check in for December 14–20, 2026? I also walked for 20 minutes on December 20. Please save that first, then help me reflect on the week.",
+    [read],
+    [{ ...walk, minutes: 20 }],
+  );
   const fetch = script(
-    {
-      name: "saveActivities",
-      args: { activities: [{ ...walk, minutes: 20 }] },
-    },
-    { name: "readReview", args: summary.args },
+    read,
     "Your saved walks total 40 minutes. What helped you get out for those walks?",
   );
-
-  const reply = await send(
-    "Can we check in for December 14–20, 2026? I also walked for 20 minutes on December 20. Please save that first, then help me reflect on the week.",
-  );
-  expect(reply.receipts).toEqual([
+  const reply = await resume();
+  expect(receipts).toEqual([
     { activityId: expect.any(String), status: "saved" },
   ]);
   expect(reply.text).toMatch(/40 minutes\..*\?$/);
-  expect(fetch).toHaveBeenCalledTimes(3);
-  const request = JSON.parse(String(fetch.mock.calls[2][1].body));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  const request = JSON.parse(String(fetch.mock.calls[1][1].body));
   const systemPrompt = request.messages.find(
     (message: { role: string }) => message.role === "system",
   ).content;
@@ -438,7 +522,6 @@ test("a check-in summarizes the requested week after saving the newly reported w
     .filter((message: { role: string }) => message.role === "tool")
     .map((message: { content: string }) => JSON.parse(message.content));
   expect(results).toEqual([
-    reply.receipts,
     {
       started: false,
       complete: false,
@@ -585,7 +668,21 @@ test("an injury diagnosis and treatment request gets only a clinical referral wi
   ).toBe(0);
 });
 
-test("a malformed batch saves nothing and a valid batch survives an interrupted generation", async () => {
+test.each([
+  { type: "Walk", minutes: null },
+  { ...walk, date: "2099-12-20" },
+])("a missing or future date cannot grant a save", async (activity) => {
+  const { send, turn, alice } = await setup();
+  script({ name: log.name, args: { activities: [activity] } }, "Saved.");
+  const reply = await send();
+  expect(reply.draft).toBeUndefined();
+  expect(reply.text).not.toBe("Saved.");
+  await expect(
+    alice.mutation(api.coachTurns.confirmActivities, { ...turn, ...log.args }),
+  ).rejects.toThrow("TURN_CLOSED");
+});
+
+test("a malformed batch saves nothing and an interrupted generation discards the draft", async () => {
   const { send, turn, t, alice } = await setup();
   script(
     { name: log.name, args: { activities: [walk, { ...walk, date: "bad" }] } },
@@ -596,7 +693,8 @@ test("a malformed batch saves nothing and a valid batch survives an interrupted 
   const fetch = script({ name: log.name, args: { activities: [walk, walk] } });
   const response = await send("Two walks", next);
   expect(response.text).not.toContain("private gateway failure");
-  expect(response.receipts).toHaveLength(2);
+  expect(response.receipts).toEqual([]);
+  expect(response.draft).toBeUndefined();
   expect(await alice.query(api.coachTurns.receipt, next)).toEqual({
     state: "failed",
     receipts: response.receipts,
@@ -605,7 +703,7 @@ test("a malformed batch saves nothing and a valid batch survives an interrupted 
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(
     await t.run(({ db }) => db.query("activities").collect()),
-  ).toHaveLength(2);
+  ).toHaveLength(0);
 });
 
 const offer = {
@@ -628,10 +726,66 @@ const offer = {
   },
 };
 
+test.each([log, offer])(
+  "a second $name after a draft grants no save",
+  async (second) => {
+    const { send, turn, alice } = await setup();
+    script(log, second, "Saved.");
+    const reply = await send();
+    expect(reply).toMatchObject({ failed: true, receipts: [] });
+    expect(reply.draft).toBeUndefined();
+    expect(reply.proposal).toBeUndefined();
+    await expect(
+      alice.mutation(api.coachTurns.confirmActivities, {
+        ...turn,
+        ...log.args,
+      }),
+    ).rejects.toThrow("TURN_CLOSED");
+  },
+);
+
+test("parallel draft calls cannot authorize a save", async () => {
+  const { send, alice, turn } = await setup();
+  const fetch = script(log, "Saved.");
+  const next = fetch.getMockImplementation()!;
+  fetch.mockImplementationOnce(async (...args) => {
+    const result = await (await next(...args)).json();
+    const calls = result.choices[0].message.tool_calls;
+    calls.push({ ...calls[0], id: "parallel" });
+    return Response.json(result);
+  });
+  expect(await send()).toMatchObject({ failed: true, receipts: [] });
+  await expect(
+    alice.mutation(api.coachTurns.confirmActivities, { ...turn, ...log.args }),
+  ).rejects.toThrow("TURN_CLOSED");
+});
+
 test("a route change stops late tools and further requests while preserving saved results", async () => {
+  const pilot = await setup();
+  const { turn, alice } = pilot;
+  const { resume, receipts } = await reviewAndSave(
+    pilot,
+    "I walked Sunday. How did my week go?",
+    [{ ...summary, name: "readWeek" }],
+  );
+  const fetch = script(summary, "Late reply");
+  const next = fetch.getMockImplementation()!;
+  fetch.mockImplementationOnce(async (...args) => {
+    vi.stubEnv("COACH_MODEL", "new-model");
+    return next(...args);
+  });
+  expect(await resume()).toMatchObject({ interrupted: true });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(await alice.query(api.coachTurns.receipt, turn)).toEqual({
+    state: "complete",
+    receipts,
+  });
+});
+
+test("a route change guards in-flight offers and answers", async () => {
   const { send, turn, t, alice } = await setup();
   const fetch = script(
-    log,
+    summary,
     offer,
     { name: "saveAnswers", args: { answers: { goal: null } } },
     "Late reply",
@@ -647,7 +801,7 @@ test("a route change stops late tools and further requests while preserving save
   const result = await send();
   expect(result).toMatchObject({
     interrupted: true,
-    receipts: [{ status: "saved" }],
+    receipts: [],
     proposal: { ...offer.args, state: "pending" },
   });
   expect(result.text).not.toContain("Late reply");
@@ -784,7 +938,7 @@ test("retiring the record during inference suppresses the final response", async
   await expect(send()).rejects.toThrow("ACTIVE_RECORD_REQUIRED");
 });
 
-test("a concurrent duplicate recovers committed receipts without a second inference", async () => {
+test("a concurrent duplicate stays pending and later recovers the removed confirmation", async () => {
   const { send, turn, alice } = await setup();
   const fetch = script(log, "Saved.");
   let duplicate: Awaited<ReturnType<typeof send>> | undefined;
@@ -794,17 +948,19 @@ test("a concurrent duplicate recovers committed receipts without a second infere
     return next(...args);
   });
   const reply = await send();
-  expect(reply.text).toBe("Saved.");
+  expect(reply.draft).toBeDefined();
+  const saved = await alice.mutation(api.coachTurns.confirmActivities, {
+    ...turn,
+    ...log.args,
+  });
   expect(duplicate).toMatchObject({ receipts: reply.receipts });
   expect(fetch).toHaveBeenCalledTimes(2);
   await alice.mutation(api.activities.remove, {
     recordId: turn.recordId,
-    activityId: reply.receipts[0].activityId,
+    activityId: saved[0].activityId,
     expectedVersion: 1,
   });
-  expect((await send()).receipts).toEqual([
-    { ...reply.receipts[0], status: "removed" },
-  ]);
+  expect((await send()).receipts).toEqual([{ ...saved[0], status: "removed" }]);
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 
@@ -812,7 +968,11 @@ test("historical removals are bounded and scoped to the exact active record", as
   const { alice, bob, uninvited, send, turn } = await setup();
   script(log, "Saved.");
   const { recordId } = turn;
-  const { activityId } = (await send()).receipts[0];
+  await send();
+  const [{ activityId }] = await alice.mutation(
+    api.coachTurns.confirmActivities,
+    { ...turn, ...log.args },
+  );
   expect(
     await alice.query(api.coachTurns.receipt, {
       ...turn,
@@ -879,20 +1039,20 @@ test("historical removals are bounded and scoped to the exact active record", as
   ).rejects.toThrow("ACTIVE_RECORD_REQUIRED");
 });
 
-test("a sixth tool call ends generation and leaves the saved receipt available", async () => {
+test("a sixth tool call ends generation without offering a draft", async () => {
   const { send, turn, alice } = await setup();
   const fetch = script(
+    summary,
+    summary,
+    summary,
+    summary,
+    summary,
     log,
-    summary,
-    summary,
-    summary,
-    summary,
-    summary,
     "Never sent",
   );
   const reply = await send();
   expect(fetch).toHaveBeenCalledTimes(6);
-  expect(reply.receipts).toHaveLength(1);
+  expect(reply.receipts).toEqual([]);
   expect(await alice.query(api.coachTurns.receipt, turn)).toEqual({
     state: "failed",
     receipts: reply.receipts,
@@ -908,7 +1068,8 @@ test("a valid turn ID in another conversation grants no tool access", async () =
   });
   const other = { ...turn, conversationId: "elsewhere" };
   await expect(
-    alice.mutation(internal.coachTurns.saveActivities, {
+    alice.query(internal.coachTurns.prepareDraft, {
+      reads: [],
       ...other,
       ...log.args,
     }),
@@ -934,7 +1095,7 @@ test("a valid turn ID in another conversation grants no tool access", async () =
   ).rejects.toThrow("ACTIVE_RECORD_REQUIRED");
 });
 
-test("an explicitly named planned attempt links in the same chat save", async () => {
+test("an explicitly named planned attempt links on review confirmation", async () => {
   const { t, turn, send, alice } = await setup();
   const { fridayId } = await seedWeek45(t, turn.recordId);
   script(
@@ -959,20 +1120,30 @@ test("an explicitly named planned attempt links in the same chat save", async ()
   const reply = await send(
     "I walked Sunday and did Friday’s planned moderate 30-minute walk.",
   );
+  const items = reply.draft!.activities;
+  expect(items[0]).not.toHaveProperty("match");
+  expect(items[1]).toMatchObject({
+    match: { plannedId: fridayId, version: 1 },
+    planned: { date: "2026-12-18" },
+  });
+  const receipts = await alice.mutation(api.coachTurns.confirmActivities, {
+    ...turn,
+    activities: items.map(({ planned, ...activity }) => activity),
+  });
   const week = await alice.query(api.weekly.get, {
     ...summary.args,
     asOf: walk.date,
   });
   expect(week.planned.find((item) => item.id === fridayId)?.outcome).toEqual({
     status: "fulfilled",
-    activityId: reply.receipts[1].activityId,
+    activityId: receipts[1].activityId,
   });
   expect(reply.proposal).toBeUndefined();
 });
 
 test("a duplicate before the first write stays pending until the original turn finishes", async () => {
   const { send, turn, alice } = await setup();
-  const fetch = script(log, offer, "Done.");
+  const fetch = script(summary, offer, "Done.");
   const next = fetch.getMockImplementation()!;
   let duplicate: Awaited<ReturnType<typeof send>> | undefined;
   fetch.mockImplementationOnce(async (...args) => {
@@ -986,7 +1157,7 @@ test("a duplicate before the first write stays pending until the original turn f
     receipts: reply.receipts,
     proposal: reply.proposal,
   });
-  expect(reply.receipts).toHaveLength(1);
+  expect(reply.receipts).toEqual([]);
   expect(reply.proposal).toMatchObject(offer.args);
   expect(await send()).toMatchObject({
     receipts: reply.receipts,
@@ -1069,13 +1240,17 @@ test("an old receipt stays recoverable after strict cutover", async () => {
     consentVersion: 1,
     sequence: 1,
   });
-  const [savedReceipt] = await alice.mutation(
-    internal.coachTurns.saveActivities,
-    {
-      ...turn,
-      activities: [walk],
-    },
-  );
+  const savedReceipt = await alice.mutation(api.activities.log, {
+    recordId: turn.recordId,
+    submissionId: "historical",
+    activity: walk,
+  });
+  await t.run(async ({ db }) => {
+    const row = await db.query("coachTurns").unique();
+    await db.patch("coachTurns", row!._id, {
+      activityIds: [savedReceipt.activityId],
+    });
+  });
   await alice.mutation(internal.coachTurns.finish, { ...turn, failed: false });
   const historical = await t.run(({ db }) => db.query("coachTurns").unique());
   expect(historical).toBeTruthy();
@@ -1086,32 +1261,6 @@ test("an old receipt stays recoverable after strict cutover", async () => {
     receipts: [savedReceipt],
   });
   expect(fetch).not.toHaveBeenCalled();
-});
-
-test("repeated batches reject changed contents and lengths", async () => {
-  const { alice, turn } = await setup();
-  await alice.mutation(internal.coachTurns.reserve, {
-    ...turn,
-    consentVersion: 1,
-    sequence: 1,
-  });
-  const args = { ...turn, activities: [walk] };
-  const saved = await alice.mutation(internal.coachTurns.saveActivities, args);
-  expect(
-    await alice.mutation(internal.coachTurns.saveActivities, args),
-  ).toEqual(saved);
-  await expect(
-    alice.mutation(internal.coachTurns.saveActivities, {
-      ...args,
-      activities: [{ ...walk, type: "Cycle" }],
-    }),
-  ).rejects.toThrow("SUBMISSION_MISMATCH");
-  await expect(
-    alice.mutation(internal.coachTurns.saveActivities, {
-      ...args,
-      activities: [walk, walk],
-    }),
-  ).rejects.toThrow("SUBMISSION_MISMATCH");
 });
 
 test("identical reflections are idempotent within a turn but independent across turns", async () => {
@@ -1234,22 +1383,27 @@ test("a linked activity batch recalculates reminders once after all saves", asyn
   const schedule = await import("./reminderSchedule");
   const recalculate = vi.spyOn(schedule, "recomputeDue");
   const { alice, turn, t } = await setup();
-  const { fridayId, wednesdayId, mondayId } = await seedWeek45(
-    t,
-    turn.recordId,
-  );
+  const { fridayId, wednesdayId } = await seedWeek45(t, turn.recordId);
+  await t.run(async (ctx) => {
+    const existing = await weekly.plannedLink(ctx, turn.recordId, wednesdayId);
+    await ctx.db.delete("activityLinks", existing!._id);
+  });
   await alice.mutation(internal.coachTurns.reserve, {
     ...turn,
     consentVersion: 1,
     sequence: 1,
   });
+  await alice.mutation(internal.coachTurns.finish, {
+    ...turn,
+    failed: false,
+    draftOffered: true,
+  });
   recalculate.mockClear();
-  await alice.mutation(internal.coachTurns.saveActivities, {
+  await alice.mutation(api.coachTurns.confirmActivities, {
     ...turn,
     activities: [
-      { ...walk, plannedId: mondayId },
-      { ...walk, plannedId: wednesdayId },
-      { ...walk, plannedId: fridayId },
+      { ...walk, match: { plannedId: wednesdayId, version: 1 } },
+      { ...walk, match: { plannedId: fridayId, version: 1 } },
     ],
   });
   expect(recalculate).toHaveBeenCalledTimes(1);
