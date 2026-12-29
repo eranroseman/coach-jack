@@ -1,10 +1,16 @@
 import { useConvex, useMutation, useQuery } from "convex/react";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { api } from "../convex/_generated/api";
 import type { FunctionReturnType } from "convex/server";
 import type { Id } from "../convex/_generated/dataModel";
+import "./Settings.css";
 
 type RecordInfo = { recordId: Id<"records">; timeZone: string };
+type SettingsProps = {
+  record: RecordInfo | null;
+  active?: boolean;
+  onDeletionRequested?: (recordId: RecordInfo["recordId"]) => void;
+};
 
 const countLabels: Record<string, string> = {
   coachingFacts: "Coaching profiles, reviews and reflections",
@@ -15,22 +21,36 @@ const countLabels: Record<string, string> = {
   proposals: "Plan proposals",
 };
 
-export function Settings({ record }: { record: RecordInfo | null }) {
-  const deletionStatus = useQuery(api.records.deletionStatus, {});
-  if (!record && deletionStatus !== "deleting") return null;
+export function Settings({
+  record,
+  active = true,
+  onDeletionRequested,
+}: SettingsProps) {
+  if (!record) return null;
 
   return (
-    <section className="panel" aria-labelledby="settings-heading">
+    <section
+      className="panel settings-panel"
+      aria-labelledby="settings-heading"
+      hidden={!active}
+    >
       <h2 id="settings-heading">Settings</h2>
-      {deletionStatus === "deleting" && (
-        <p role="status">Coaching record deletion in progress…</p>
-      )}
-      {record && <RecordSettings key={record.recordId} record={record} />}
+      <ReminderSettings key={record.recordId} record={record} />
+      <RecordDeletion
+        key={`deletion-${record.recordId}`}
+        record={record}
+        active={active}
+        onDeletionRequested={onDeletionRequested}
+      />
     </section>
   );
 }
 
-function RecordSettings({ record }: { record: RecordInfo }) {
+function RecordDeletion({
+  record,
+  active,
+  onDeletionRequested,
+}: Omit<SettingsProps, "record"> & { record: RecordInfo }) {
   const convex = useConvex();
   const confirmDeletion = useMutation(api.records.confirmDeletion);
   const [preview, setPreview] =
@@ -39,17 +59,31 @@ function RecordSettings({ record }: { record: RecordInfo }) {
     "stale" | "previewFailed" | "confirmFailed"
   >();
   const [pending, setPending] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const reviewButton = useRef<HTMLButtonElement>(null);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  const focusTarget = useRef<"heading" | "button">(undefined);
+
+  useLayoutEffect(() => {
+    const target = focusTarget.current;
+    focusTarget.current = undefined;
+    if (!active) return;
+    if (target === "heading") reviewHeading.current?.focus();
+    if (target === "button") reviewButton.current?.focus();
+  });
 
   async function review() {
+    if (pending) return;
     setPending(true);
     setNotice(undefined);
     try {
-      setPreview(
-        await convex.query(api.records.previewDeletion, {
-          recordId: record.recordId,
-        }),
-      );
+      const next = await convex.query(api.records.previewDeletion, {
+        recordId: record.recordId,
+      });
+      focusTarget.current = "heading";
+      setPreview(next);
     } catch {
+      focusTarget.current = "button";
       setNotice("previewFailed");
     } finally {
       setPending(false);
@@ -66,16 +100,20 @@ function RecordSettings({ record }: { record: RecordInfo }) {
         recordId: preview.recordId,
         revision: preview.revision,
       });
-      setPreview(undefined);
-      if (result === "stale") {
+      if (result === "deleting") {
+        setDeleting(true);
+        onDeletionRequested?.(preview.recordId);
+      } else {
         try {
-          setPreview(
-            await convex.query(api.records.previewDeletion, {
-              recordId: record.recordId,
-            }),
-          );
+          const next = await convex.query(api.records.previewDeletion, {
+            recordId: record.recordId,
+          });
+          focusTarget.current = "heading";
+          setPreview(next);
           setNotice("stale");
         } catch {
+          focusTarget.current = "button";
+          setPreview(undefined);
           setNotice("previewFailed");
         }
       }
@@ -87,18 +125,27 @@ function RecordSettings({ record }: { record: RecordInfo }) {
   }
 
   return (
-    <>
-      <ReminderSettings record={record} />
+    <section
+      className="record-deletion"
+      aria-labelledby="record-deletion-title"
+    >
       {notice === "previewFailed" && (
         <p role="alert">
           The deletion preview couldn’t be loaded. Please try again.
         </p>
       )}
-      {preview ? (
+      <h3 id="record-deletion-title" ref={reviewHeading} tabIndex={-1}>
+        {preview && !deleting
+          ? "Delete your coaching record?"
+          : "Delete record"}
+      </h3>
+      {deleting ? (
+        <p role="status">Coaching record deletion in progress…</p>
+      ) : preview ? (
         <>
-          <h3>Delete your coaching record?</h3>
           <p>
-            Deletion also stops reminders and removes their preferences,
+            Deleting permanently removes your coaching record and the items
+            below. It also stops reminders and clears their preferences,
             postponements and delivery history.
           </p>
           <dl>
@@ -117,54 +164,84 @@ function RecordSettings({ record }: { record: RecordInfo }) {
           {notice === "confirmFailed" && (
             <p role="alert">Deletion couldn’t be started. Please try again.</p>
           )}
-          <button
-            className="button-danger"
-            type="button"
-            onClick={confirm}
-            disabled={pending}
-          >
-            Delete coaching record
-          </button>
-          <button
-            type="button"
-            disabled={pending}
-            onClick={() => {
-              setPreview(undefined);
-              setNotice(undefined);
-            }}
-          >
-            Cancel
-          </button>
+          <p id="deletion-scope" className="muted">
+            Kilo and the inference provider’s retention policies still apply to
+            copies already sent.
+          </p>
+          <div className="record-deletion-actions">
+            <button
+              className="button-danger"
+              type="button"
+              aria-describedby="deletion-scope"
+              onClick={confirm}
+              disabled={pending}
+            >
+              Delete coaching record
+            </button>
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => {
+                focusTarget.current = "button";
+                setPreview(undefined);
+                setNotice(undefined);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
         </>
       ) : (
-        <button type="button" onClick={review} disabled={pending}>
+        <button
+          ref={reviewButton}
+          type="button"
+          onClick={review}
+          aria-disabled={pending}
+        >
           Review record deletion
         </button>
       )}
-    </>
+    </section>
   );
 }
+
+type ReminderDraft = {
+  timeZone?: string;
+  enabledWeekly?: boolean;
+  weekday?: number;
+  time?: string;
+  enabledDaily?: boolean;
+  fallbackTime?: string;
+};
 
 function ReminderSettings({ record }: { record: RecordInfo }) {
   const saved = useQuery(api.reminders.preferences, {});
   const update = useMutation(api.reminders.update);
   const [status, setStatus] = useState<"saving" | "saved" | "failed">();
+  const [draft, setDraft] = useState<ReminderDraft>({});
   if (!saved || saved.recordId !== record.recordId)
-    return <p>Loading reminder preferences…</p>;
+    return <p role="status">Loading reminder preferences…</p>;
+
+  const timeZone = draft.timeZone ?? saved.timeZone;
+  const enabledWeekly = draft.enabledWeekly ?? saved.weekly.enabled;
+  const weekday = draft.weekday ?? saved.weekly.weekday;
+  const time = draft.time ?? saved.weekly.time;
+  const enabledDaily = draft.enabledDaily ?? saved.daily.enabled;
+  const fallbackTime = draft.fallbackTime ?? saved.daily.fallbackTime ?? "";
+
+  function changeDraft<Field extends keyof ReminderDraft>(
+    field: Field,
+    value: ReminderDraft[Field],
+  ) {
+    setDraft((previous) => ({ ...previous, [field]: value }));
+    setStatus(undefined);
+  }
 
   return (
     <form
-      key={JSON.stringify(saved)}
-      onChange={() => setStatus(undefined)}
       onSubmit={async (event) => {
         event.preventDefault();
-        const data = new FormData(event.currentTarget);
-        const timeZone = String(data.get("zone"));
-        const enabledWeekly = data.has("weekly");
-        const weekday = Number(data.get("weekday"));
-        const time = String(data.get("time"));
-        const enabledDaily = data.has("daily");
-        const fallbackTime = String(data.get("fallback")) || undefined;
+        if (status === "saving") return;
         setStatus("saving");
         try {
           await update({
@@ -174,18 +251,21 @@ function ReminderSettings({ record }: { record: RecordInfo }) {
               ...(enabledWeekly !== saved.weekly.enabled && {
                 enabled: enabledWeekly,
               }),
-              ...(weekday !== saved.weekly.weekday && { weekday }),
-              ...(time !== saved.weekly.time && { time }),
+              ...(enabledWeekly &&
+                weekday !== saved.weekly.weekday && { weekday }),
+              ...(enabledWeekly && time !== saved.weekly.time && { time }),
             },
             daily: {
               ...(enabledDaily !== saved.daily.enabled && {
                 enabled: enabledDaily,
               }),
-              ...(fallbackTime !== saved.daily.fallbackTime && {
-                fallbackTime: fallbackTime ?? null,
-              }),
+              ...(enabledDaily &&
+                fallbackTime !== (saved.daily.fallbackTime ?? "") && {
+                  fallbackTime: fallbackTime || null,
+                }),
             },
           });
+          setDraft({});
           setStatus("saved");
         } catch {
           setStatus("failed");
@@ -195,14 +275,17 @@ function ReminderSettings({ record }: { record: RecordInfo }) {
       <fieldset disabled={status === "saving"}>
         <legend>Email reminders</legend>
         <p>
-          Resend sends a link to Coach Jack to your verified email address.
-          Emails omit activity details.
+          Resend emails a link to Coach Jack at your verified address. Activity
+          details stay out of the email.
         </p>
         <label>
           Time zone
           <input
             name="zone"
-            defaultValue={saved.timeZone}
+            value={timeZone}
+            onChange={(event) =>
+              changeDraft("timeZone", event.currentTarget.value)
+            }
             required
             list="zones"
           />
@@ -212,62 +295,95 @@ function ReminderSettings({ record }: { record: RecordInfo }) {
             ))}
           </datalist>
         </label>
-        <label>
-          <input
-            type="checkbox"
-            name="weekly"
-            defaultChecked={saved.weekly.enabled}
-          />{" "}
-          Weekly check-in
-        </label>
-        <label>
-          Day
-          <select name="weekday" defaultValue={saved.weekly.weekday}>
-            {[
-              "Monday",
-              "Tuesday",
-              "Wednesday",
-              "Thursday",
-              "Friday",
-              "Saturday",
-              "Sunday",
-            ].map((day, i) => (
-              <option key={day} value={i + 1}>
-                {day}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Check-in time{" "}
-          <input
-            type="time"
-            name="time"
-            defaultValue={saved.weekly.time}
-            required
-          />
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            name="daily"
-            defaultChecked={saved.daily.enabled}
-          />{" "}
-          Planned activities
-        </label>
-        <label>
-          Time for activities without a planned time (optional)
-          <input
-            type="time"
-            name="fallback"
-            defaultValue={saved.daily.fallbackTime}
-          />
-        </label>
-        <p>
-          Leave this blank to receive reminders only for activities with a
-          planned date and time.
-        </p>
-        <button type="submit">Save reminder preferences</button>
+        <div className="reminder-option">
+          <label>
+            <input
+              type="checkbox"
+              name="weekly"
+              checked={enabledWeekly}
+              onChange={(event) =>
+                changeDraft("enabledWeekly", event.currentTarget.checked)
+              }
+            />{" "}
+            Weekly check-in
+          </label>
+          {enabledWeekly && (
+            <div className="reminder-schedule">
+              <label>
+                Day
+                <select
+                  name="weekday"
+                  value={weekday}
+                  onChange={(event) =>
+                    changeDraft("weekday", Number(event.currentTarget.value))
+                  }
+                >
+                  {[
+                    "Monday",
+                    "Tuesday",
+                    "Wednesday",
+                    "Thursday",
+                    "Friday",
+                    "Saturday",
+                    "Sunday",
+                  ].map((day, i) => (
+                    <option key={day} value={i + 1}>
+                      {day}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Check-in time{" "}
+                <input
+                  type="time"
+                  name="time"
+                  value={time}
+                  onChange={(event) =>
+                    changeDraft("time", event.currentTarget.value)
+                  }
+                  required
+                />
+              </label>
+            </div>
+          )}
+        </div>
+        <div className="reminder-option">
+          <label>
+            <input
+              type="checkbox"
+              name="daily"
+              checked={enabledDaily}
+              onChange={(event) =>
+                changeDraft("enabledDaily", event.currentTarget.checked)
+              }
+            />{" "}
+            Planned activities
+          </label>
+          {enabledDaily && (
+            <div className="reminder-schedule">
+              <label>
+                Reminder time when no time is planned (optional)
+                <input
+                  type="time"
+                  name="fallback"
+                  value={fallbackTime}
+                  aria-describedby="reminder-fallback-help"
+                  onChange={(event) =>
+                    changeDraft("fallbackTime", event.currentTarget.value)
+                  }
+                />
+              </label>
+              <p id="reminder-fallback-help" className="muted">
+                Leave blank to get reminders only for activities with a planned
+                date and time.
+              </p>
+            </div>
+          )}
+        </div>
+        <button type="submit" disabled={status === "saving"}>
+          {status === "saving" ? "Saving…" : "Save reminder preferences"}
+        </button>
       </fieldset>
       {status === "saved" && <p role="status">Reminder preferences saved.</p>}
       {status === "failed" && (

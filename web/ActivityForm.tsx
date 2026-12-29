@@ -1,4 +1,11 @@
-import { useId, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type RefObject,
+} from "react";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import type { api } from "../convex/_generated/api";
 import { ConvexError } from "convex/values";
@@ -11,40 +18,75 @@ type LogActivity = (
   args: LogArgs,
 ) => Promise<FunctionReturnType<typeof api.activities.log>>;
 
-type ActivityFormProps =
-  | { recordId: LogArgs["recordId"]; timeZone: string; save: LogActivity }
+type ActivityFormProps = {
+  timeZone: string;
+  typeInput?: RefObject<HTMLInputElement | null>;
+  focusOnOpen?: boolean;
+  unavailable?: boolean;
+} & (
+  | {
+      recordId: LogArgs["recordId"];
+      save: LogActivity;
+      planned?: {
+        id: NonNullable<LogArgs["plannedId"]>;
+        type: string;
+        date: string;
+        earliestDate: string;
+        latestDate: string;
+      };
+      cancel?: () => void;
+      onLogged?: () => void;
+    }
   | {
       initial: ActivityDraft;
-      timeZone: string;
       correct: (activity: ActivityDraft) => Promise<void>;
       cancel: () => void;
       disabled?: boolean;
-    };
+    }
+);
 
 export function ActivityForm(props: ActivityFormProps) {
   const headingId = useId();
+  const typeErrorId = useId();
+  const ownInput = useRef<HTMLInputElement>(null);
+  const typeInput = props.typeInput ?? ownInput;
   const initial = "initial" in props ? props.initial : undefined;
+  const planned = "planned" in props ? props.planned : undefined;
   const disabled = "initial" in props && props.disabled;
+  const unavailable = props.unavailable;
   const today = useLocalToday(props.timeZone);
-  const [chosenDate, setChosenDate] = useState(initial?.date);
+  const [chosenDate, setChosenDate] = useState(initial?.date ?? planned?.date);
   const [pending, setPending] = useState(false);
+  const [invalidType, setInvalidType] = useState(false);
   const [notice, setNotice] = useState<
-    "saved" | "removed" | "failed" | "stale"
+    "saved" | "removed" | "failed" | "stale" | "planUnavailable"
   >();
   const retry = useRef<{ submissionId: string; payload: string } | undefined>(
     undefined,
   );
 
+  useEffect(() => {
+    if (props.focusOnOpen) typeInput.current?.focus();
+  }, [props.focusOnOpen, typeInput]);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending || disabled) return;
+    if (pending || disabled || unavailable) return;
 
     const form = event.currentTarget;
     const fields = new FormData(form);
     const value = (name: string) => String(fields.get(name) ?? "").trim();
+    const type = value("type");
+    if (!type) {
+      setNotice(undefined);
+      setInvalidType(true);
+      typeInput.current?.focus();
+      return;
+    }
+    setInvalidType(false);
     const minutes = value("minutes");
     const activity: ActivityDraft = {
-      type: value("type"),
+      type,
       date: value("date"),
       minutes: minutes === "" ? null : Number(minutes),
       start: value("start") || undefined,
@@ -70,17 +112,27 @@ export function ActivityForm(props: ActivityFormProps) {
         recordId: props.recordId,
         submissionId: retry.current.submissionId,
         activity,
+        ...(planned && { plannedId: planned.id, requirePlannedMatch: true }),
       });
       retry.current = undefined;
       form.reset();
       setChosenDate(undefined);
       setNotice(receipt.status);
+      if (receipt.status === "saved") props.onLogged?.();
     } catch (error) {
-      setNotice(
-        error instanceof ConvexError && error.data === "STALE_ACTIVITY"
-          ? "stale"
-          : "failed",
-      );
+      const code = error instanceof ConvexError ? error.data : undefined;
+      if (code === "INVALID_ACTIVITY_TYPE") {
+        setInvalidType(true);
+        typeInput.current?.focus();
+      } else {
+        setNotice(
+          code === "STALE_ACTIVITY"
+            ? "stale"
+            : code === "PLAN_MATCH_UNAVAILABLE"
+              ? "planUnavailable"
+              : "failed",
+        );
+      }
     } finally {
       setPending(false);
     }
@@ -88,30 +140,57 @@ export function ActivityForm(props: ActivityFormProps) {
 
   return (
     <section
-      className={initial ? "edit-activity" : "panel"}
+      className={initial || planned ? "edit-activity" : "panel"}
       aria-labelledby={headingId}
     >
-      <h2 id={headingId}>
-        {initial ? "Edit completed activity" : "Log completed activity"}
-      </h2>
+      {initial || planned ? (
+        <h4 id={headingId}>
+          {initial ? "Edit completed activity" : "Log a new attempt"}
+        </h4>
+      ) : (
+        <h2 id={headingId}>Log completed activity</h2>
+      )}
+      {planned && (
+        <p className="muted">
+          Save a new entry for this planned activity. If you already logged it,
+          use Match an entry with Coach.
+        </p>
+      )}
+      {unavailable && (
+        <p role="alert">
+          {planned
+            ? "This planned activity has changed. Close this draft to review your plan."
+            : "This activity has moved or been removed. Close this draft to review the current week."}
+        </p>
+      )}
       <form onSubmit={submit}>
         <fieldset disabled={pending || disabled}>
           <label>
             Activity type{" "}
             <input
+              ref={typeInput}
               name="type"
               maxLength={ACTIVITY_TEXT_MAX_LENGTH}
-              defaultValue={initial?.type}
+              defaultValue={initial?.type ?? planned?.type}
+              aria-invalid={invalidType || undefined}
+              aria-describedby={invalidType ? typeErrorId : undefined}
+              onInput={() => setInvalidType(false)}
               required
             />
           </label>
+          {invalidType && (
+            <p id={typeErrorId} className="activity-field-error" role="alert">
+              Enter an activity type, such as Walk.
+            </p>
+          )}
           <label>
             Date{" "}
             <input
               name="date"
               type="date"
               value={chosenDate ?? today}
-              max={today}
+              min={planned?.earliestDate}
+              max={planned?.latestDate ?? today}
               required
               onInput={(event) => setChosenDate(event.currentTarget.value)}
             />
@@ -154,14 +233,16 @@ export function ActivityForm(props: ActivityFormProps) {
               </label>
             </>
           )}
-          <button type="submit">
-            {pending ? "Saving…" : initial ? "Save changes" : "Save activity"}
-          </button>
-          {"cancel" in props && (
-            <button type="button" onClick={props.cancel}>
-              Cancel
+          <div className="activity-actions">
+            <button type="submit" disabled={unavailable}>
+              {pending ? "Saving…" : initial ? "Save changes" : "Save activity"}
             </button>
-          )}
+            {props.cancel && (
+              <button type="button" onClick={props.cancel}>
+                Cancel
+              </button>
+            )}
+          </div>
         </fieldset>
       </form>
       {notice === "saved" && <p role="status">Activity saved</p>}
@@ -172,6 +253,12 @@ export function ActivityForm(props: ActivityFormProps) {
         <p role="alert">
           This activity changed or was removed. Reopen the latest version from
           the list to review it before saving.
+        </p>
+      )}
+      {notice === "planUnavailable" && (
+        <p role="alert">
+          This entry could not be matched to the plan. Check that the activity
+          type and date match an open item. Your draft is still here.
         </p>
       )}
       {notice === "failed" && (

@@ -1,146 +1,339 @@
 import { Temporal } from "@js-temporal/polyfill";
 import { useMutation, useQuery } from "convex/react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../convex/_generated/api";
 import { weekBounds, weekOf } from "../convex/domain/calendar";
-import type { Outcome } from "../convex/domain/outcomes";
 import type { RecordId } from "../convex/records";
 import type { CompletedActivity, WeekSummary } from "../convex/weekly";
 import { ActivityForm } from "./ActivityForm";
+import { formatDate, formatTime, formatWeek } from "./formatSchedule";
 import { useLocalToday } from "./useLocalToday";
+import "./ThisWeek.css";
 
-const statusText: Record<Outcome["status"], string> = {
-  fulfilled: "Fulfilled",
-  partial: "Partial",
-  skipped: "Skipped",
-  unknown: "Unknown",
-};
+type PlannedActivity = WeekSummary["planned"][number];
 
-function outcomeLabel({ status, reason }: Outcome) {
-  if (reason === "untimed_attempt") return "Unknown (duration unreported)";
-  if (reason === "incompatible_link")
-    return "Unknown (linked activity no longer matches)";
-  if (reason === "no_link") return "Unknown (no linked activity)";
-  return statusText[status];
+function upcoming(item: PlannedActivity, start: string, today: string) {
+  return item.outcome.reason === "no_link" && (item.date ?? start) > today;
+}
+
+function outcomeLabel(item: PlannedActivity, start: string, today: string) {
+  if (upcoming(item, start, today)) return "Upcoming";
+  const { status, reason } = item.outcome;
+  if (reason === "untimed_attempt") return "Logged without a duration";
+  if (reason === "incompatible_link") return "Linked entry no longer matches";
+  if (reason === "no_link") return "No activity matched yet";
+  if (status === "fulfilled") return "Matched the plan";
+  if (status === "partial") return "Partly completed";
+  if (status === "skipped") return "Skipped";
+  return "Outcome unconfirmed";
+}
+
+function countLabel(count: number, singular: string, plural: string) {
+  return `${count} ${count === 1 ? singular : plural}`;
 }
 
 export function WeekDetails({
   summary,
+  today = summary.end,
   actions,
+  plannedActions,
+  editing,
+  logging,
+  onMove,
+  onPlan,
 }: {
   summary: WeekSummary;
-  actions?: (activity: CompletedActivity) => ReactNode;
+  today?: string;
+  actions?: (activity: CompletedActivity, available: boolean) => ReactNode;
+  plannedActions?: (activity: PlannedActivity, available: boolean) => ReactNode;
+  editing?: CompletedActivity;
+  logging?: PlannedActivity;
+  onMove?: (week: string) => void;
+  onPlan?: () => void;
 }) {
   const {
     start,
-    end,
     open,
     activities,
     planned,
     rescheduled,
+    rescheduledDetails,
     counts,
     activeDays,
     knownMinutes,
     missingDurations,
   } = summary;
+  const pendingPlan = planned.filter((item) =>
+    upcoming(item, start, today),
+  ).length;
+  const planRows = planned.map((activity) => ({ activity, available: true }));
+  if (logging && !planned.some(({ id }) => id === logging.id))
+    planRows.push({ activity: logging, available: false });
+  const activityRows = activities.map((activity) => ({
+    activity,
+    available: true,
+  }));
+  if (editing && !activities.some(({ id }) => id === editing.id))
+    activityRows.push({ activity: editing, available: false });
+  const awaiting = counts.unknown - pendingPlan;
+
   return (
     <>
-      <p aria-live="polite">
-        {start} to {end}
-        {open && " · So far"}
-      </p>
-      <h3>Plan</h3>
-      {planned.length > 0 && (
-        <>
-          <p>
-            {counts.fulfilled} fulfilled · {counts.partial} partial ·{" "}
-            {counts.skipped} skipped · {counts.unknown} unknown
-          </p>
+      {open && (
+        <p className="muted week-range" aria-live="polite">
+          {formatWeek(summary.week)} · So far
+        </p>
+      )}
+      <section className="week-section" aria-labelledby="week-plan">
+        <h3 id="week-plan">Plan</h3>
+        {planned.length > 0 && (
+          <ul className="week-plan-totals" aria-label="Plan outcomes">
+            {counts.fulfilled > 0 && <li>{counts.fulfilled} matched</li>}
+            {counts.partial > 0 && <li>{counts.partial} partial</li>}
+            {counts.skipped > 0 && <li>{counts.skipped} skipped</li>}
+            {awaiting > 0 && <li>{awaiting} unconfirmed</li>}
+            {pendingPlan > 0 && <li>{pendingPlan} upcoming</li>}
+          </ul>
+        )}
+        {planRows.length > 0 && (
           <ul className="record-list">
-            {planned.map((item) => (
+            {planRows.map(({ activity: item, available }) => (
               <li key={item.id}>
-                {item.date ?? "Day open"} · {item.type} · {item.minutes} min ·{" "}
-                {item.intensity} · {outcomeLabel(item.outcome)}
-                {item.schedule && <div>{item.schedule}</div>}
-                {item.localTime && <div>{item.localTime}</div>}
+                <div className="week-item-heading">
+                  <h4>{item.type}</h4>
+                  {available && (
+                    <p className="week-outcome">
+                      {outcomeLabel(item, start, today)}
+                    </p>
+                  )}
+                </div>
+                <p className="muted">
+                  {item.date ? (
+                    <time dateTime={item.date}>{formatDate(item.date)}</time>
+                  ) : (
+                    "Day flexible"
+                  )}
+                  {item.localTime && (
+                    <>
+                      {" "}
+                      ·{" "}
+                      <time dateTime={item.localTime}>
+                        {formatTime(item.localTime)}
+                      </time>
+                    </>
+                  )}
+                  {item.schedule && ` · ${item.schedule}`}
+                  {` · ${item.intensity} · ${item.minutes} min`}
+                </p>
                 {item.fallback && (
-                  <div>
-                    Fallback for {item.fallback.condition} ·{" "}
-                    {item.fallback.type} · {item.fallback.minutes} min
-                  </div>
+                  <p className="muted">
+                    If {item.fallback.condition}, try {item.fallback.type} for{" "}
+                    {item.fallback.minutes} min.
+                  </p>
+                )}
+                {plannedActions?.(item, available)}
+              </li>
+            ))}
+          </ul>
+        )}
+        {planRows.length === 0 && rescheduled.length === 0 && (
+          <>
+            <p className="muted">No activities planned</p>
+            {onPlan && (
+              <button type="button" onClick={onPlan}>
+                Start a plan with Coach
+              </button>
+            )}
+          </>
+        )}
+        {rescheduledDetails?.length ? (
+          <ul className="record-list">
+            {rescheduledDetails.map((item) => (
+              <li key={item.id}>
+                <h4>{item.type}</h4>
+                <p className="muted">
+                  Moved to{" "}
+                  {item.date ? (
+                    <time dateTime={item.date}>{formatDate(item.date)}</time>
+                  ) : (
+                    formatWeek(item.week)
+                  )}
+                </p>
+                {onMove && (
+                  <button type="button" onClick={() => onMove(item.week)}>
+                    Go to {formatWeek(item.week)}
+                  </button>
                 )}
               </li>
             ))}
           </ul>
-        </>
-      )}
-      {planned.length === 0 && rescheduled.length === 0 && (
-        <p>No activities planned</p>
-      )}
-      {rescheduled.length > 0 && (
-        <p>{rescheduled.length} rescheduled to another week</p>
-      )}
-      <h3>Completed activities</h3>
-      {activities.length === 0 ? (
-        <p>No activity recorded</p>
-      ) : (
-        <>
-          <p>
-            {activities.length} activities · {activeDays} active days ·{" "}
-            {knownMinutes} known minutes · {missingDurations} missing durations
-          </p>
+        ) : (
+          rescheduled.length > 0 && (
+            <p>{rescheduled.length} rescheduled to another week</p>
+          )
+        )}
+      </section>
+      <section className="week-section" aria-labelledby="week-completed">
+        <h3 id="week-completed">Completed activities</h3>
+        {activities.length === 0 ? (
+          <p className="muted">No activity recorded</p>
+        ) : (
+          <div className="week-completed-totals">
+            <p>
+              <strong>
+                {countLabel(knownMinutes, "minute", "minutes")} recorded
+              </strong>
+            </p>
+            <p className="muted">
+              {countLabel(activities.length, "activity", "activities")} across{" "}
+              {countLabel(activeDays, "day", "days")}
+              {missingDurations > 0 && (
+                <>
+                  {" "}
+                  · {countLabel(missingDurations, "duration", "durations")}{" "}
+                  unreported
+                </>
+              )}
+            </p>
+          </div>
+        )}
+        {activityRows.length > 0 && (
           <ul className="record-list">
-            {activities.map((activity) => (
+            {activityRows.map(({ activity, available }) => (
               <li key={activity.id}>
-                {activity.entryLabel} · {activity.date} · {activity.type} ·{" "}
-                {activity.minutes === null
-                  ? "Duration unreported"
-                  : `${activity.minutes} min`}
-                {activity.start && <span> · {activity.start}</span>}
-                {activity.intensity && <span> · {activity.intensity}</span>}
-                {activity.notes && <div>{activity.notes}</div>}
-                {actions?.(activity)}
+                <div className="week-item-heading">
+                  <h4>{activity.type}</h4>
+                  <p className="week-outcome">
+                    {activity.minutes === null
+                      ? "Duration unreported"
+                      : `${activity.minutes} min`}
+                  </p>
+                </div>
+                <p className="muted">
+                  <time dateTime={activity.date}>
+                    {formatDate(activity.date)}
+                  </time>
+                  {activity.start && (
+                    <>
+                      {" "}
+                      ·{" "}
+                      {/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(activity.start) ? (
+                        <time dateTime={activity.start}>
+                          {formatTime(activity.start)}
+                        </time>
+                      ) : (
+                        activity.start
+                      )}
+                    </>
+                  )}
+                  {activity.intensity && ` · ${activity.intensity}`}
+                  {activity.entryLabel && (
+                    <>
+                      {" "}
+                      · <span>{activity.entryLabel}</span>
+                    </>
+                  )}
+                </p>
+                {activity.notes && <p>{activity.notes}</p>}
+                {actions?.(activity, available)}
               </li>
             ))}
           </ul>
-        </>
-      )}
+        )}
+      </section>
     </>
   );
 }
 
+type DraftSelection =
+  | { kind: "edit"; week: string; item: CompletedActivity }
+  | { kind: "planned"; week: string; item: PlannedActivity };
+
+type Draft = DraftSelection & { summary: WeekSummary };
+
 export function ThisWeek({
   recordId,
   timeZone,
+  onCoachDraft,
+  logRequest,
 }: {
   recordId: RecordId;
   timeZone: string;
+  onCoachDraft?: (message: string) => void;
+  logRequest?: object;
 }) {
   const today = useLocalToday(timeZone);
   const [selected, setSelected] = useState<string>();
+  const [draft, setDraft] = useState<Draft>();
   const currentWeek = weekOf(today);
-  const week = selected ?? currentWeek;
+  const week = selected ?? draft?.week ?? currentWeek;
   const { start, end } = weekBounds(week);
+  const lastLogDate = Temporal.PlainDate.compare(today, end) < 0 ? today : end;
   const summary = useQuery(api.weekly.get, { week, asOf: today });
+  const visibleSummary =
+    summary ?? (draft?.week === week ? draft.summary : undefined);
   const correct = useMutation(api.activities.correct);
   const remove = useMutation(api.activities.remove);
-  const [editing, setEditing] = useState<CompletedActivity>();
+  const save = useMutation(api.activities.log);
   const [mutationPending, setMutationPending] = useState(false);
-  const [notice, setNotice] = useState<"updated" | "removed" | "failed">();
+  const [notice, setNotice] = useState<
+    "updated" | "removed" | "failed" | "matched"
+  >();
+  const logInput = useRef<HTMLInputElement>(null);
+  const rangeHeading = useRef<HTMLHeadingElement>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  const noticeElement = useRef<HTMLParagraphElement>(null);
 
-  function navigate(offset: -1 | 0 | 1) {
-    const target = weekOf(
-      Temporal.PlainDate.from(start).add({ weeks: offset }).toString(),
-    );
-    setSelected(offset === 0 || target === currentWeek ? undefined : target);
+  useEffect(() => {
+    if (logRequest) logInput.current?.focus();
+  }, [logRequest]);
+
+  useEffect(() => {
+    if (notice && !noticeElement.current?.closest("[hidden]"))
+      noticeElement.current?.focus();
+  }, [notice]);
+
+  function closeDraft() {
+    setDraft(undefined);
+    const button = opener.current;
+    if (button?.isConnected) button.focus();
+    else rangeHeading.current?.focus();
+  }
+
+  function browseWeek(target: string) {
+    if (mutationPending || target === week) return;
+    if (
+      draft &&
+      !window.confirm("Close this activity draft and browse another week?")
+    )
+      return;
+    setDraft(undefined);
+    setSelected(target === currentWeek ? undefined : target);
     setNotice(undefined);
+    rangeHeading.current?.focus();
+  }
+
+  function moveWeek(offset: -1 | 1) {
+    browseWeek(
+      weekOf(Temporal.PlainDate.from(start).add({ weeks: offset }).toString()),
+    );
+  }
+
+  function openDraft(next: DraftSelection, button: HTMLButtonElement) {
+    if (!visibleSummary) return;
+    if (draft && draft.item.id !== next.item.id) {
+      if (!window.confirm("Close the current activity draft?")) return;
+    }
+    setNotice(undefined);
+    setDraft({ ...next, summary: visibleSummary });
+    opener.current = button;
   }
 
   async function confirmRemoval(activity: CompletedActivity) {
     if (
       mutationPending ||
       !window.confirm(
-        `Remove ${activity.entryLabel} · ${activity.type} on ${activity.date}?`,
+        `Remove ${activity.entryLabel} · ${activity.type} on ${formatDate(activity.date)}?`,
       )
     )
       return;
@@ -152,9 +345,7 @@ export function ThisWeek({
         activityId: activity.id,
         expectedVersion: activity.version,
       });
-      setEditing((current) =>
-        current?.id === activity.id ? undefined : current,
-      );
+      setDraft((value) => (value?.item.id === activity.id ? undefined : value));
       setNotice("removed");
     } catch {
       setNotice("failed");
@@ -163,97 +354,222 @@ export function ThisWeek({
     }
   }
 
+  const editing = draft?.kind === "edit" ? draft.item : undefined;
+  const logging = draft?.kind === "planned" ? draft.item : undefined;
+
   return (
-    <section className="panel" aria-labelledby="this-week-heading">
-      <h2 id="this-week-heading">
-        {week === currentWeek ? "This week" : "Week of " + start}
-      </h2>
-      <nav aria-label="Browse weeks">
-        <button
-          type="button"
-          disabled={mutationPending || start === "0000-01-03"}
-          onClick={() => navigate(-1)}
-        >
-          Previous week
-        </button>
-        <button
-          type="button"
-          disabled={mutationPending || !selected}
-          onClick={() => navigate(0)}
-        >
-          Current week
-        </button>
-        <button
-          type="button"
-          disabled={mutationPending || end === "9999-12-31"}
-          onClick={() => navigate(1)}
-        >
-          Next week
-        </button>
-      </nav>
-      {summary === undefined ? (
-        <p role="status">Loading week…</p>
-      ) : (
-        <WeekDetails
-          summary={summary}
-          actions={(activity) => (
-            <div className="activity-actions">
-              <button
-                type="button"
-                disabled={mutationPending}
-                onClick={() => {
-                  setNotice(undefined);
-                  setEditing(activity);
-                }}
-              >
-                {editing?.id === activity.id &&
-                editing.version !== activity.version
-                  ? "Reopen latest version"
-                  : "Edit"}
-              </button>
-              <button
-                type="button"
-                disabled={mutationPending}
-                onClick={() => void confirmRemoval(activity)}
-              >
-                Remove
-              </button>
-            </div>
-          )}
-        />
-      )}
-      {editing && (
-        <ActivityForm
-          key={`${editing.id}:${editing.version}`}
-          initial={editing}
-          timeZone={timeZone}
-          disabled={mutationPending}
-          cancel={() => setEditing(undefined)}
-          correct={async (activity) => {
-            setMutationPending(true);
-            setNotice(undefined);
-            try {
-              await correct({
-                recordId,
-                activityId: editing.id,
-                expectedVersion: editing.version,
-                activity,
-              });
-              setEditing(undefined);
-              setNotice("updated");
-            } finally {
-              setMutationPending(false);
+    <div className="week-layout">
+      <section
+        className="panel week-records"
+        aria-labelledby="this-week-heading"
+      >
+        <div className="week-header">
+          <h2 ref={rangeHeading} id="this-week-heading" tabIndex={-1}>
+            {week === currentWeek ? "This week" : formatWeek(week)}
+          </h2>
+          <button
+            type="button"
+            className="button-primary week-quick-log"
+            onClick={() => logInput.current?.focus()}
+          >
+            Log activity
+          </button>
+        </div>
+        <nav aria-label="Browse weeks">
+          <button
+            type="button"
+            aria-label="Previous week"
+            disabled={mutationPending || start === "0000-01-03"}
+            onClick={() => moveWeek(-1)}
+          >
+            Previous
+          </button>
+          <button
+            type="button"
+            disabled={mutationPending || week === currentWeek}
+            onClick={() => browseWeek(currentWeek)}
+          >
+            Current week
+          </button>
+          <button
+            type="button"
+            aria-label="Next week"
+            disabled={mutationPending || end === "9999-12-31"}
+            onClick={() => moveWeek(1)}
+          >
+            Next
+          </button>
+        </nav>
+        {notice && (
+          <p
+            ref={noticeElement}
+            role={notice === "failed" ? "alert" : "status"}
+            tabIndex={-1}
+          >
+            {notice === "updated" && "Activity updated"}
+            {notice === "removed" && "Activity removed"}
+            {notice === "matched" && "Activity saved and matched to the plan"}
+            {notice === "failed" &&
+              "The activity removal couldn’t be confirmed. Please try again."}
+          </p>
+        )}
+        {visibleSummary === undefined ? (
+          <p role="status">Loading week…</p>
+        ) : (
+          <WeekDetails
+            summary={visibleSummary}
+            today={today}
+            editing={editing}
+            logging={logging}
+            onMove={browseWeek}
+            onPlan={
+              onCoachDraft &&
+              (() =>
+                onCoachDraft(
+                  week === currentWeek
+                    ? "Help me plan my activities this week."
+                    : `Help me plan my activities for the week starting ${start}.`,
+                ))
             }
-          }}
-        />
-      )}
-      {notice === "updated" && <p role="status">Activity updated</p>}
-      {notice === "removed" && <p role="status">Activity removed</p>}
-      {notice === "failed" && (
-        <p role="alert">
-          The activity removal couldn’t be confirmed. Please try again.
-        </p>
-      )}
-    </section>
+            plannedActions={(item, available) => {
+              const canLog =
+                available &&
+                item.outcome.reason === "no_link" &&
+                !upcoming(item, start, today);
+              if (item.id !== logging?.id && !canLog) return null;
+              return (
+                <>
+                  {canLog && (
+                    <div className="activity-actions">
+                      <button
+                        type="button"
+                        disabled={mutationPending}
+                        aria-expanded={item.id === logging?.id}
+                        onClick={(event) => {
+                          if (item.id === logging?.id) closeDraft();
+                          else
+                            openDraft(
+                              { kind: "planned", week, item },
+                              event.currentTarget,
+                            );
+                        }}
+                      >
+                        {item.id === logging?.id
+                          ? "Close log"
+                          : "Log this activity"}
+                      </button>
+                      {onCoachDraft && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onCoachDraft(
+                              `Help me match an entry already in my record to my planned ${item.type} ${item.date ? `on ${item.date}` : `in the week starting ${start}`}.`,
+                            )
+                          }
+                        >
+                          Match an entry with Coach
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {logging?.id === item.id && (
+                    <ActivityForm
+                      key={logging.id}
+                      recordId={recordId}
+                      timeZone={timeZone}
+                      save={async (input) => {
+                        setMutationPending(true);
+                        try {
+                          return await save(input);
+                        } finally {
+                          setMutationPending(false);
+                        }
+                      }}
+                      focusOnOpen
+                      unavailable={!canLog}
+                      planned={{
+                        id: logging.id,
+                        type: logging.type,
+                        date: logging.date ?? lastLogDate,
+                        earliestDate: start,
+                        latestDate: lastLogDate,
+                      }}
+                      cancel={closeDraft}
+                      onLogged={() => {
+                        setDraft(undefined);
+                        setNotice("matched");
+                      }}
+                    />
+                  )}
+                </>
+              );
+            }}
+            actions={(activity, available) => (
+              <>
+                {available && (
+                  <div className="activity-actions">
+                    <button
+                      type="button"
+                      disabled={mutationPending}
+                      onClick={(event) =>
+                        openDraft(
+                          { kind: "edit", week, item: activity },
+                          event.currentTarget,
+                        )
+                      }
+                    >
+                      {editing?.id === activity.id &&
+                      editing.version !== activity.version
+                        ? "Reopen latest version"
+                        : "Edit"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={mutationPending}
+                      onClick={() => void confirmRemoval(activity)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                )}
+                {editing?.id === activity.id && (
+                  <ActivityForm
+                    key={`${editing.id}:${editing.version}`}
+                    initial={editing}
+                    timeZone={timeZone}
+                    focusOnOpen
+                    disabled={mutationPending}
+                    unavailable={!available}
+                    cancel={closeDraft}
+                    correct={async (updated) => {
+                      setMutationPending(true);
+                      setNotice(undefined);
+                      try {
+                        await correct({
+                          recordId,
+                          activityId: editing.id,
+                          expectedVersion: editing.version,
+                          activity: updated,
+                        });
+                        setDraft(undefined);
+                        setNotice("updated");
+                      } finally {
+                        setMutationPending(false);
+                      }
+                    }}
+                  />
+                )}
+              </>
+            )}
+          />
+        )}
+      </section>
+      <ActivityForm
+        recordId={recordId}
+        timeZone={timeZone}
+        save={save}
+        typeInput={logInput}
+      />
+    </div>
   );
 }

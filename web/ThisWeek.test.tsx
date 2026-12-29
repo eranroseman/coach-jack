@@ -100,6 +100,7 @@ test("a completed activity opens prefilled editing and can be removed only after
     type: "Walk",
     date: "2026-12-20",
     minutes: 15,
+    start: "after lunch",
     intensity: "easy",
     notes: "Park",
   };
@@ -128,6 +129,14 @@ test("a completed activity opens prefilled editing and can be removed only after
     await act(async () =>
       root.render(<ThisWeek recordId={recordId} timeZone="America/Chicago" />),
     );
+    expect(container.textContent).toContain("after lunch");
+    await act(async () => button("Log activity").click());
+    expect(document.activeElement).toBe(input("type"));
+    await act(async () => button("Edit").click());
+    expect(document.activeElement).toBe(input("type"));
+    expect(input("type").closest("li")).toBe(button("Edit").closest("li"));
+    await act(async () => button("Cancel").click());
+    expect(document.activeElement).toBe(button("Edit"));
     await act(async () => button("Edit").click());
     expect(input("type").value).toBe("Walk");
     expect(input("intensity").value).toBe("easy");
@@ -325,11 +334,17 @@ test("Monday lets the person edit and remove Sunday's entry and return to this w
   useMutation.mockImplementation((operation) =>
     getFunctionName(operation) === "activities:correct" ? correct : remove,
   );
-  vi.stubGlobal("confirm", () => true);
+  vi.stubGlobal(
+    "confirm",
+    vi.fn().mockReturnValueOnce(false).mockReturnValue(true),
+  );
   const click = (name: string) =>
     act(async () =>
       [...container.querySelectorAll("button")]
-        .find((button) => button.textContent === name)!
+        .find(
+          (button) =>
+            (button.getAttribute("aria-label") ?? button.textContent) === name,
+        )!
         .click(),
     );
   try {
@@ -344,6 +359,14 @@ test("Monday lets the person edit and remove Sunday's entry and return to this w
     expect(container.textContent).toContain("Entry #7");
     await click("Edit");
     container.querySelector<HTMLInputElement>('[name="minutes"]')!.value = "12";
+    await click("Current week");
+    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.get, {
+      week: empty.week,
+      asOf: "2026-12-21",
+    });
+    expect(
+      container.querySelector<HTMLInputElement>('[name="minutes"]')!.value,
+    ).toBe("12");
     await click("Save changes");
     expect(correct.mock.calls[0][0]).toMatchObject({
       activityId: entry.id,
@@ -378,7 +401,7 @@ test.each([
     const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
     vi.useFakeTimers();
-    vi.setSystemTime(new Date(today + "T12:00Z"));
+    vi.setSystemTime(new Date(`${today}T12:00Z`));
     const container = document.createElement("div");
     const root = createRoot(container);
     useQuery.mockReturnValue(empty);
@@ -387,7 +410,8 @@ test.each([
         root.render(<ThisWeek recordId={recordId} timeZone="UTC" />),
       );
       const button = [...container.querySelectorAll("button")].find(
-        (button) => button.textContent === name,
+        (button) =>
+          (button.getAttribute("aria-label") ?? button.textContent) === name,
       )!;
       expect(button.disabled).toBe(false);
       await act(async () => button.click());

@@ -1,38 +1,181 @@
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { RecordId } from "../convex/records";
 import { ProposalCard } from "./ProposalCard";
 import { useConversation } from "./useConversation";
+import "./Coach.css";
 
-type Props = { recordId: RecordId; consentVersion: number | null };
+const starters = [
+  { label: "Plan my week", message: "Can we make a plan for this week?" },
+  {
+    label: "Talk through a setback",
+    message: "Can you help me get moving after a setback?",
+  },
+];
+
+type Props = {
+  recordId: RecordId;
+  consentVersion: number | null;
+  onLogActivity?: () => void;
+  draftStarter?: { message: string };
+};
 
 export function Coach(props: Props) {
   return <Conversation key={props.recordId} {...props} />;
 }
 
-function Conversation({ recordId, consentVersion }: Props) {
+function Conversation({
+  recordId,
+  consentVersion,
+  onLogActivity,
+  draftStarter,
+}: Props) {
   const chat = useConversation(recordId, consentVersion);
+  const latestTurn = chat.transcript.at(-1);
+  const latestMessage = useRef<HTMLParagraphElement>(null);
+  const focusTurn = useRef<string | undefined>(undefined);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const proposalPosition = useRef<HTMLDivElement>(null);
+  const usedStarter = useRef<Props["draftStarter"]>(undefined);
+  const [invalidVersion, setInvalidVersion] = useState<number>();
+  const [suggestion, setSuggestion] = useState<{
+    message: string;
+    consentVersion: number;
+  }>();
+  const [decidedProposal, setDecidedProposal] = useState<string>();
+
+  const offerStarter = useCallback(
+    (message: string) => {
+      const input = composer.current;
+      if (!input || chat.busy || consentVersion === null) return;
+      if (input.value.trim() && input.value !== message) {
+        setSuggestion({ message, consentVersion });
+      } else {
+        input.value = message;
+        setSuggestion(undefined);
+        setInvalidVersion(undefined);
+      }
+      if (!input.closest("[hidden]")) input.focus();
+    },
+    [chat.busy, consentVersion],
+  );
+
+  useLayoutEffect(() => {
+    if (!composer.current || chat.busy || !draftStarter) return;
+    if (usedStarter.current === draftStarter) return;
+    usedStarter.current = draftStarter;
+    offerStarter(draftStarter.message);
+  }, [chat.busy, draftStarter, offerStarter]);
+
+  useLayoutEffect(() => {
+    if (!latestTurn || focusTurn.current !== latestTurn.id) return;
+    focusTurn.current = undefined;
+    latestMessage.current?.focus();
+  }, [latestTurn]);
+
   if (chat.revoked)
     return <p role="alert">This coaching record is no longer available.</p>;
+
+  const receiptsByTurn = new Map<string, typeof chat.receipts>();
+  for (const receipt of chat.receipts) {
+    const receipts = receiptsByTurn.get(receipt.turnId) ?? [];
+    receipts.push(receipt);
+    receiptsByTurn.set(receipt.turnId, receipts);
+  }
+  const pendingProposal =
+    chat.proposal?.state === "pending" && chat.proposal.id !== decidedProposal;
+  const invalid = invalidVersion === consentVersion;
+  const starterChoice =
+    suggestion?.consentVersion === consentVersion ? suggestion : undefined;
+  const status = chat.busy
+    ? "Waiting for Coach Jack’s reply…"
+    : chat.resume
+      ? "Waiting paused. Your message can still finish processing and save changes."
+      : latestTurn?.reply
+        ? "Coach Jack replied."
+        : "";
 
   return (
     <section id="coach" className="panel" aria-labelledby="coach-heading">
       <h2 id="coach-heading">Talk to Coach Jack</h2>
-      <p className="muted">
-        Chat stays in this tab. Saved activities and coaching facts carry over
-        to other devices.
+      <p className="muted coach-data-note">
+        Reloading or closing this tab clears this chat. Saved activities and
+        coaching facts carry over to other devices.
       </p>
-      <div className="conversation" role="log">
-        {chat.messages.map((message, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: Messages are append-only for this conversation and have no unique IDs.
-          <p className="message" data-author={message.role} key={index}>
-            <strong>{message.role === "user" ? "You" : "Coach Jack"}</strong>{" "}
-            {message.content}
-          </p>
-        ))}
-        {chat.receipts.map(({ activityId, status }) => (
-          <p className="chat-receipt" key={activityId}>
-            {status === "saved" ? "Activity saved." : "Activity removed."}
-          </p>
-        ))}
+      {!latestTurn && consentVersion !== null && (
+        <div className="coach-starters">
+          {starters.map(({ label, message }) => (
+            <button
+              type="button"
+              key={label}
+              onClick={() => offerStarter(message)}
+            >
+              {label}
+            </button>
+          ))}
+          {onLogActivity && (
+            <button type="button" onClick={onLogActivity}>
+              Log activity
+            </button>
+          )}
+        </div>
+      )}
+      <div className="conversation" role="log" aria-label="Conversation">
+        {chat.transcript.map((entry, index) => {
+          const previous = chat.transcript[index - 1];
+          const latest = entry.id === latestTurn?.id;
+          return (
+            <div className="chat-turn" key={entry.id}>
+              {previous && previous.consentVersion !== entry.consentVersion && (
+                <ConversationBoundary />
+              )}
+              <p
+                className="message"
+                data-author="user"
+                ref={latest ? latestMessage : undefined}
+                tabIndex={latest ? -1 : undefined}
+              >
+                <strong>You</strong>
+                {entry.message}
+              </p>
+              {latest && (entry.reply || chat.proposal) && (
+                <div className="chat-jumps">
+                  {chat.proposal && (
+                    <button
+                      type="button"
+                      onClick={() => proposalPosition.current?.focus()}
+                    >
+                      {pendingProposal ? "Review proposal" : "See proposal"}
+                    </button>
+                  )}
+                  {consentVersion !== null && (
+                    <button
+                      type="button"
+                      onClick={() => composer.current?.focus()}
+                    >
+                      Go to message
+                    </button>
+                  )}
+                </div>
+              )}
+              {entry.reply !== undefined && (
+                <p className="message" data-author="assistant">
+                  <strong>Coach Jack</strong>
+                  {entry.reply}
+                </p>
+              )}
+              {receiptsByTurn.get(entry.id)?.map(({ activityId, status }) => (
+                <p className="chat-receipt" key={activityId}>
+                  {status === "saved" ? "Activity saved." : "Activity removed."}
+                </p>
+              ))}
+            </div>
+          );
+        })}
+        {latestTurn &&
+          consentVersion !== null &&
+          latestTurn.consentVersion !== consentVersion && (
+            <ConversationBoundary />
+          )}
       </div>
       {chat.recovered && (
         <p role="status">
@@ -46,48 +189,127 @@ function Conversation({ recordId, consentVersion }: Props) {
         </p>
       )}
       {chat.proposal && (
-        <ProposalCard recordId={recordId} proposal={chat.proposal} />
+        <div ref={proposalPosition} tabIndex={-1} className="chat-proposal">
+          <ProposalCard
+            recordId={recordId}
+            proposal={chat.proposal}
+            onDecision={setDecidedProposal}
+          />
+        </div>
       )}
       {chat.retry && (
-        <>
+        <div className="chat-recovery">
           <p role="alert">
             No reply received. Retry to check the same request.
           </p>
           <button type="button" onClick={chat.retry}>
             Retry
           </button>
-        </>
+        </div>
       )}
-      {chat.stop && (
-        <button type="button" onClick={chat.stop}>
-          Stop waiting
-        </button>
-      )}
-      {chat.resume && (
-        <button type="button" onClick={chat.resume}>
-          Resume waiting
+      <p
+        role="status"
+        className={
+          chat.busy || chat.resume ? "chat-status" : "chat-status-hidden"
+        }
+      >
+        {status}
+      </p>
+      {(chat.stop || chat.resume) && (
+        <button type="button" onClick={chat.stop ?? chat.resume}>
+          {chat.stop ? "Stop waiting" : "Resume waiting"}
         </button>
       )}
       {consentVersion !== null && (
         <form
+          className="coach-composer"
           key={consentVersion}
           onSubmit={(event) => {
             event.preventDefault();
-            if (chat.busy) return;
-            const form = event.currentTarget;
-            chat.send(String(new FormData(form).get("message") ?? ""));
-            form.reset();
+            const input = composer.current;
+            if (!input) return;
+            const message = input.value.trim();
+            if (!message) {
+              setInvalidVersion(consentVersion);
+              input.focus();
+              return;
+            }
+            const turnId = chat.send(message);
+            if (!turnId) return;
+            focusTurn.current = turnId;
+            event.currentTarget.reset();
+            setInvalidVersion(undefined);
+            setSuggestion(undefined);
           }}
         >
           <label>
             Message
-            <textarea name="message" required disabled={chat.busy} />
+            <textarea
+              ref={composer}
+              name="message"
+              required
+              readOnly={chat.busy}
+              aria-invalid={invalid || undefined}
+              aria-describedby={
+                [invalid && "chat-error", pendingProposal && "proposal-warning"]
+                  .filter(Boolean)
+                  .join(" ") || undefined
+              }
+              onInput={() => setInvalidVersion(undefined)}
+            />
           </label>
+          {invalid && (
+            <p id="chat-error" role="alert">
+              Enter a message before sending.
+            </p>
+          )}
+          {starterChoice && (
+            <div className="chat-starter-choice">
+              <p>You already have a draft. Use the starter in its place?</p>
+              <div className="chat-jumps">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!composer.current) return;
+                    composer.current.value = starterChoice.message;
+                    composer.current.focus();
+                    setSuggestion(undefined);
+                    setInvalidVersion(undefined);
+                  }}
+                >
+                  Use starter
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    composer.current?.focus();
+                    setSuggestion(undefined);
+                  }}
+                >
+                  Keep draft
+                </button>
+              </div>
+            </div>
+          )}
+          {pendingProposal && (
+            <p id="proposal-warning" className="muted">
+              Sending another message closes this pending proposal.
+            </p>
+          )}
           <button type="submit" disabled={chat.busy}>
-            {chat.busy ? "Waiting for reply…" : "Send"}
+            Send
           </button>
         </form>
       )}
     </section>
+  );
+}
+
+function ConversationBoundary() {
+  return (
+    <p className="conversation-boundary">
+      New conversation. Earlier messages stay visible here. Coach Jack starts
+      with a fresh chat history.
+    </p>
   );
 }

@@ -46,9 +46,14 @@ export function normalizeActivity(activity: ActivityDraft): ActivityDraft {
 async function submissionDigest(
   activity: ActivityDraft,
   plannedId?: PlannedId,
+  requirePlannedMatch = false,
 ): Promise<string> {
   const bytes = new TextEncoder().encode(
-    JSON.stringify({ ...activity, plannedId }),
+    JSON.stringify({
+      ...activity,
+      plannedId,
+      ...(requirePlannedMatch && { requirePlannedMatch }),
+    }),
   );
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(digest), (byte) =>
@@ -62,10 +67,12 @@ export async function saveCompleted(
   submissionId: string,
   activity: ActivityDraft,
   plannedId?: PlannedId,
-  recompute = true,
+  { recompute = true, requirePlannedMatch = false } = {},
 ): Promise<ActivityReceipt> {
   const record = await requireActiveRecord(ctx, recordId, "STALE_RECORD");
   if (!submissionId.trim()) throw new ConvexError("INVALID_SUBMISSION_ID");
+  if (requirePlannedMatch && !plannedId)
+    throw new ConvexError("INVALID_PLANNED_ACTIVITY");
   const receipt = await ctx.db
     .query("activityReceipts")
     .withIndex("by_record_submission", (q) =>
@@ -76,7 +83,11 @@ export async function saveCompleted(
     return { activityId: receipt.activityId, status: "removed" };
 
   const normalized = normalizeActivity(activity);
-  const digest = await submissionDigest(normalized, plannedId);
+  const digest = await submissionDigest(
+    normalized,
+    plannedId,
+    requirePlannedMatch,
+  );
   if (receipt) {
     if (receipt.digest !== digest) throw new ConvexError("SUBMISSION_MISMATCH");
     return { activityId: receipt.activityId, status: "saved" };
@@ -104,11 +115,17 @@ export async function saveCompleted(
       { activityId, ...decision },
       { id: activityId, ...normalized },
     );
-    if (
+    const canLink =
       planned.state === "active" &&
       outcome.reason !== "incompatible_link" &&
-      !(await plannedLink(ctx, recordId, plannedId))
+      !(await plannedLink(ctx, recordId, plannedId));
+    if (
+      requirePlannedMatch &&
+      (!canLink || planned.effectiveWeek !== weeks[0])
     ) {
+      throw new ConvexError("PLAN_MATCH_UNAVAILABLE");
+    }
+    if (canLink) {
       await ctx.db.insert("activityLinks", {
         recordId,
         plannedId,
@@ -136,10 +153,16 @@ export const log = mutation({
     submissionId: v.string(),
     activity: activityValidator,
     plannedId: v.optional(v.id("plannedActivities")),
+    requirePlannedMatch: v.optional(v.boolean()),
   },
   returns: receiptValidator,
-  handler: (ctx, { recordId, submissionId, activity, plannedId }) =>
-    saveCompleted(ctx, recordId, submissionId, activity, plannedId),
+  handler: (
+    ctx,
+    { recordId, submissionId, activity, plannedId, requirePlannedMatch },
+  ) =>
+    saveCompleted(ctx, recordId, submissionId, activity, plannedId, {
+      requirePlannedMatch,
+    }),
 });
 
 async function requireActivity(

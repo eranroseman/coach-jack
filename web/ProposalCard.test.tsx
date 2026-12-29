@@ -35,7 +35,7 @@ test.each(["accept", "decline"] as const)(
         ],
       },
     };
-    const container = document.createElement("div");
+    const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);
     try {
       respond.mockResolvedValueOnce({
@@ -48,8 +48,6 @@ test.each(["accept", "decline"] as const)(
       for (const text of [
         proposal.reason,
         "Walk",
-        "2026-W51",
-        "07:30",
         "Before work",
         "rain",
         "Dance",
@@ -57,6 +55,10 @@ test.each(["accept", "decline"] as const)(
       ]) {
         expect(container.textContent).toContain(text);
       }
+      const week = container.querySelector('time[datetime="2026-W51"]')!;
+      const time = container.querySelector('time[datetime="07:30"]')!;
+      expect(week.textContent).not.toBe("2026-W51");
+      expect(time.textContent).not.toBe("07:30");
       const button = Array.from(container.querySelectorAll("button")).find(
         (b) => b.textContent?.toLowerCase() === decision,
       )!;
@@ -67,17 +69,19 @@ test.each(["accept", "decline"] as const)(
         decision,
       });
       expect(container.querySelector("button")).toBeNull();
+      expect(document.activeElement).toBe(container.querySelector("h3"));
       expect(container.textContent).toMatch(
         decision === "accept" ? /review/i : /declined/i,
       );
     } finally {
       await act(async () => root.unmount());
+      container.remove();
       Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
     }
   },
 );
 
-test("shows when a revision removes the time and fallback", async () => {
+test("renders a structured review and explains which revision fields are removed", async () => {
   const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
@@ -87,6 +91,15 @@ test("shows when a revision removes the time and fallback", async () => {
       id: "proposal",
       state: "pending",
       reason: "Flexible timing",
+      context: ["Planned · 2026-12-18 · 07:30 · Walk"],
+      review: [
+        {
+          label: "Planned",
+          day: { date: "2026-12-18" },
+          clockTime: "07:30",
+          details: ["Walk"],
+        },
+      ],
       change: {
         kind: "reviseActivity",
         plannedId: "planned",
@@ -103,6 +116,27 @@ test("shows when a revision removes the time and fallback", async () => {
     );
     expect(container.textContent).toContain("Remove time");
     expect(container.textContent).toContain("Remove fallback");
+    const line = container.querySelector(".proposal-context")!;
+    expect(line.querySelector("strong")?.textContent).toBe("Planned");
+    expect(
+      line.querySelector('time[datetime="2026-12-18"]')?.textContent,
+    ).toBeTruthy();
+    expect(
+      line.querySelector('time[datetime="07:30"]')?.textContent,
+    ).toBeTruthy();
+    expect(line.textContent).not.toContain("2026-12-18");
+
+    await act(async () =>
+      root.render(
+        <ProposalCard
+          recordId={"record" as Id<"records">}
+          proposal={{ ...proposal, review: undefined }}
+        />,
+      ),
+    );
+    expect(container.querySelector(".proposal-context")?.textContent).toBe(
+      "Planned · 2026-12-18 · 07:30 · Walk",
+    );
   } finally {
     await act(async () => root.unmount());
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);

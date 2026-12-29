@@ -47,6 +47,12 @@ test("uses today in the person's time zone", async () => {
     expect(date.value).toBe("2026-12-20");
     expect(date.max).toBe("2026-12-20");
 
+    type.value = "   ";
+    await act(async () => button.click());
+    expect(save).not.toHaveBeenCalled();
+    expect(type.getAttribute("aria-invalid")).toBe("true");
+    expect(container.textContent).toContain("Enter an activity type");
+
     type.value = "Walk";
     await act(async () => button.click());
     expect(container.textContent).not.toContain("Activity saved");

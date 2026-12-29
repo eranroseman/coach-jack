@@ -1,0 +1,114 @@
+.week-header,
+.week-item-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.45rem 1rem;
+}
+
+.week-header {
+  align-items: center;
+}
+
+.week-records .week-quick-log {
+  display: none;
+}
+
+.week-records nav {
+  justify-content: start;
+}
+
+.week-section {
+  display: grid;
+  align-items: start;
+  justify-items: start;
+  gap: 0.45rem;
+}
+
+.week-section + .week-section {
+  padding-block-start: 0.9rem;
+  border-block-start: 1px solid var(--line);
+}
+
+.week-section h3 {
+  margin-block-end: 0.2rem;
+}
+
+.week-range,
+.week-plan-totals {
+  font-variant-numeric: tabular-nums;
+}
+
+.week-plan-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.85rem;
+  list-style: none;
+  padding: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.week-records .record-list {
+  inline-size: 100%;
+}
+
+.week-records .record-list li {
+  display: grid;
+  gap: 0.25rem;
+  justify-items: start;
+  padding: 0.7rem 0;
+}
+
+.week-records .record-list li + li {
+  border-block-start: 1px solid var(--line);
+}
+
+.week-item-heading {
+  inline-size: 100%;
+}
+
+.week-records h4 {
+  margin: 0;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.week-records .week-outcome {
+  color: var(--brand);
+  font-size: 0.9rem;
+  font-weight: 650;
+}
+
+.week-records .edit-activity {
+  inline-size: 100%;
+  margin-block-start: 0.4rem;
+}
+
+fieldset > .activity-actions {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+  gap: 0.4rem;
+}
+
+.activity-field-error {
+  color: var(--danger);
+  font-weight: 500;
+}
+
+@media (max-width: 43rem) {
+  .week-records .week-quick-log {
+    display: inline-block;
+  }
+
+  .week-records nav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .week-records nav button {
+    padding-inline: 0.45rem;
+  }
+}

@@ -22,11 +22,14 @@ const watch = vi.fn((input: Record<string, { args: { turnId: string } }>) =>
 );
 const viewer = { status: "admitted" };
 let consentVersion: number | null;
+let record: { recordId: string; timeZone: string } | null;
+let deletionStatus: "deleting" | null;
 const queries = vi.fn((name: string) => {
   if (name === "pilot:viewer") return viewer;
+  if (name === "records:deletionStatus") return deletionStatus;
   if (name === "records:current")
     return {
-      record: { recordId: "r", timeZone: "America/Chicago" },
+      record,
       consentVersion,
       selection: {
         model: "openai/gpt-6-luna",
@@ -65,12 +68,15 @@ let root: ReturnType<typeof createRoot>;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  window.history.replaceState(null, "", "/");
   send.mockReset();
   previous.clear();
   watch.mockClear();
   queries.mockClear();
   viewer.status = "admitted";
   consentVersion = 1;
+  record = { recordId: "r", timeZone: "America/Chicago" };
+  deletionStatus = null;
   observed = null;
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
@@ -94,6 +100,14 @@ function click(label: string) {
   return act(async () =>
     [...container.querySelectorAll("button")]
       .find((b) => b.textContent === label)!
+      .click(),
+  );
+}
+
+function navigate(label: string) {
+  return act(async () =>
+    [...container.querySelectorAll<HTMLAnchorElement>(".record-nav a")]
+      .find((link) => link.textContent === label)!
       .click(),
   );
 }
@@ -135,23 +149,62 @@ test("retry before reservation uses the same request and replacement clears the 
   expect(watch).toHaveBeenLastCalledWith({});
 });
 
+test("a chat starter fills an editable draft without sending or overwriting an existing message", async () => {
+  await render();
+  const input = container.querySelector("textarea")!;
+  input.value = "I already have a question";
+  await click("Plan my week");
+  expect(input.value).toBe("I already have a question");
+  await click("Use starter");
+  expect(input.value).toBe("Can we make a plan for this week?");
+  expect(document.activeElement).toBe(input);
+  expect(send).not.toHaveBeenCalled();
+});
+
+test("blank messages are rejected and sending valid input keeps focus in the conversation", async () => {
+  const pending = deferredReply();
+  await render();
+  await submit("   ");
+  const input = container.querySelector("textarea")!;
+  expect(input.value).toBe("   ");
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(document.activeElement).toBe(input);
+  expect(send).not.toHaveBeenCalled();
+  await submit();
+  expect(document.activeElement).toBe(
+    container.querySelector('[data-author="user"]'),
+  );
+  expect(container.querySelector(".chat-status")?.textContent).toMatch(
+    /Waiting for Coach Jack/,
+  );
+  await act(async () => pending.resolve(reply));
+  await click("Review proposal");
+  expect(document.activeElement).toBe(
+    container.querySelector(".chat-proposal"),
+  );
+  await click("Go to message");
+  expect(document.activeElement).toBe(input);
+  expect(input.getAttribute("aria-describedby")).toBe("proposal-warning");
+});
+
 test("weekly data opens on demand, navigation keeps the chat and signing out discards it", async () => {
   const renderApp = () => act(async () => root.render(<App />));
   await renderApp();
   expect(queries).not.toHaveBeenCalledWith("weekly:get");
   const input = container.querySelector("textarea")!;
   input.value = "private draft";
-  const [coach, week] =
-    container.querySelectorAll<HTMLButtonElement>("nav button");
-  await act(async () => week.click());
+  await navigate("This week");
   expect(queries).toHaveBeenCalledWith("weekly:get");
+  expect(window.location.hash).toBe("#this-week");
   expect(container.querySelectorAll("#this-week-heading")).toHaveLength(1);
   container.querySelector<HTMLInputElement>('input[name="type"]')!.value =
     "Walk";
-  await act(async () => coach.click());
-  expect(container.querySelector("#this-week-heading")).toBeNull();
+  await navigate("Coach");
+  expect(
+    container.querySelector("#this-week-heading")?.closest("[hidden]"),
+  ).not.toBeNull();
   expect(container.querySelector("textarea")!.value).toBe("private draft");
-  await act(async () => week.click());
+  await navigate("This week");
   expect(container.querySelectorAll("#this-week-heading")).toHaveLength(1);
   expect(
     container.querySelector<HTMLInputElement>('input[name="type"]')!.value,
@@ -159,6 +212,7 @@ test("weekly data opens on demand, navigation keeps the chat and signing out dis
   viewer.status = "signedOut";
   await renderApp();
   expect(container.querySelector("textarea")).toBeNull();
+  window.history.replaceState(null, "", "/");
   viewer.status = "admitted";
   await renderApp();
   expect(container.querySelector("textarea")!.value).toBe("");
@@ -177,7 +231,7 @@ test("another device renewing consent starts fresh chat without interrupting dir
   expect(container.querySelector("textarea")).toBeNull();
   expect(container.textContent).toContain("Agree and continue chatting");
   expect(container.textContent).toContain("More daylight");
-  await click("This week");
+  await navigate("This week");
   const draft =
     container.querySelector<HTMLInputElement>('input[name="type"]')!;
   draft.value = "Walk";
@@ -186,8 +240,11 @@ test("another device renewing consent starts fresh chat without interrupting dir
   expect(
     container.querySelector<HTMLInputElement>('input[name="type"]')!.value,
   ).toBe("Walk");
-  await click("Coach");
+  await navigate("Coach");
   expect(container.textContent).toContain("Original answer");
+  expect(
+    container.querySelector(".conversation-boundary")?.textContent,
+  ).toContain("New conversation");
   expect(container.querySelector("textarea")!.value).toBe("");
   expect(send).toHaveBeenCalledTimes(1);
   await submit("New message");
@@ -197,6 +254,25 @@ test("another device renewing consent starts fresh chat without interrupting dir
     sequence: 2,
     messages: [{ role: "user", content: "New message" }],
   });
+});
+
+test("the App confirms record deletion before offering to start a new record", async () => {
+  const renderApp = () => act(async () => root.render(<App />));
+  await renderApp();
+  record = null;
+  deletionStatus = "deleting";
+  await renderApp();
+  expect(container.querySelector('[role="status"]')?.textContent).toMatch(
+    /deletion in progress/i,
+  );
+  expect(container.textContent).not.toContain("Start my coaching record");
+
+  deletionStatus = null;
+  await renderApp();
+  expect(container.querySelector('[role="status"]')?.textContent).toMatch(
+    /coaching record.*deleted/i,
+  );
+  expect(container.textContent).toContain("Start my coaching record");
 });
 
 test("observes on first send, shows early receipts and merges removals before a late reply", async () => {
@@ -469,6 +545,9 @@ test("earlier receipts follow removals only until the last saved activity is rem
   expect(container.textContent).not.toContain("More daylight");
   expect(container.textContent).toContain("Activity saved.");
   expect(container.textContent).toContain("Activity removed.");
+  const [priorTurn, latestTurn] = container.querySelectorAll(".chat-turn");
+  expect(priorTurn.querySelectorAll(".chat-receipt")).toHaveLength(2);
+  expect(latestTurn.querySelector(".chat-receipt")).toBeNull();
   await click("Stop waiting");
   expect(watches()).toEqual([firstId]);
   previous.set(firstId, {

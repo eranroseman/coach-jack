@@ -1,0 +1,44 @@
+.panel.consent-panel,
+.consent-panel form {
+  gap: 0.7rem;
+}
+
+.consent-intro,
+.consent-facts p,
+#consent-decision {
+  max-inline-size: 65ch;
+}
+
+.consent-facts p {
+  text-wrap: pretty;
+}
+
+.consent-facts,
+.consent-facts section {
+  display: grid;
+}
+
+.consent-facts {
+  gap: 0.7rem;
+}
+
+.consent-facts section {
+  gap: 0.35rem;
+}
+
+.consent-provider-details summary {
+  inline-size: fit-content;
+  color: var(--brand);
+  cursor: pointer;
+  font-weight: 650;
+  padding-block: 0.15rem;
+}
+
+.consent-provider-details summary:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.consent-provider-details p {
+  margin-block-start: 0.45rem;
+}

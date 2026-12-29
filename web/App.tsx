@@ -4,9 +4,9 @@ import {
 } from "@convex-dev/auth/methods/google/react";
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useConvexAuth, useMutation, useQuery } from "convex/react";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "../convex/_generated/api";
-import { ActivityForm } from "./ActivityForm";
+import type { ModelSelection, RecordId } from "../convex/records";
 import { Coach } from "./Coach";
 import { Consent } from "./Consent";
 import { Settings } from "./Settings";
@@ -46,60 +46,181 @@ function SignIn() {
   );
 }
 
+const recordPages = [
+  { id: "coach", label: "Coach" },
+  { id: "this-week", label: "This week" },
+  { id: "settings", label: "Settings" },
+] as const;
+
+type RecordPage = (typeof recordPages)[number]["id"];
+
+function pageFromLocation(): RecordPage {
+  return (
+    recordPages.find(({ id }) => window.location.hash === `#${id}`)?.id ??
+    "coach"
+  );
+}
+
+function RecordWorkspace({
+  record,
+  selection,
+  consentVersion,
+  onDeletionRequested,
+}: {
+  record: { recordId: RecordId; timeZone: string };
+  selection: ModelSelection;
+  consentVersion: number | null;
+  onDeletionRequested: (recordId: RecordId) => void;
+}) {
+  const renew = useMutation(api.records.renewConsent);
+  const [{ page, visited }, setNavigation] = useState(() => {
+    const page = pageFromLocation();
+    return { page, visited: new Set([page]) };
+  });
+  const [draftStarter, setDraftStarter] = useState<{ message: string }>();
+  const [logRequest, setLogRequest] = useState<object>();
+
+  const activate = useCallback((page: RecordPage) => {
+    setNavigation((current) =>
+      current.page === page
+        ? current
+        : { page, visited: new Set([...current.visited, page]) },
+    );
+  }, []);
+
+  useEffect(() => {
+    const syncPage = () => activate(pageFromLocation());
+    window.addEventListener("popstate", syncPage);
+    window.addEventListener("hashchange", syncPage);
+    return () => {
+      window.removeEventListener("popstate", syncPage);
+      window.removeEventListener("hashchange", syncPage);
+    };
+  }, [activate]);
+
+  function navigate(nextPage: RecordPage) {
+    if (nextPage !== pageFromLocation()) {
+      window.history.pushState(null, "", `#${nextPage}`);
+    }
+    activate(nextPage);
+  }
+
+  return (
+    <>
+      <nav className="record-nav" aria-label="Coaching record">
+        {recordPages.map(({ id, label }) => (
+          <a
+            key={id}
+            href={`#${id}`}
+            aria-current={page === id ? "page" : undefined}
+            onClick={(event) => {
+              if (
+                event.button !== 0 ||
+                event.altKey ||
+                event.ctrlKey ||
+                event.metaKey ||
+                event.shiftKey
+              ) {
+                return;
+              }
+              event.preventDefault();
+              navigate(id);
+            }}
+          >
+            {label}
+          </a>
+        ))}
+      </nav>
+      <div hidden={page !== "coach"}>
+        {consentVersion === null && (
+          <Consent
+            selection={selection}
+            renew={() => renew({ recordId: record.recordId, selection })}
+          />
+        )}
+        <Coach
+          recordId={record.recordId}
+          consentVersion={consentVersion}
+          draftStarter={draftStarter}
+          onLogActivity={() => {
+            setLogRequest({});
+            navigate("this-week");
+          }}
+        />
+      </div>
+      {visited.has("this-week") && (
+        <div hidden={page !== "this-week"}>
+          <ThisWeek
+            {...record}
+            logRequest={logRequest}
+            onCoachDraft={(message) => {
+              setDraftStarter({ message });
+              navigate("coach");
+            }}
+          />
+        </div>
+      )}
+      {visited.has("settings") && (
+        <div hidden={page !== "settings"}>
+          <Settings
+            record={record}
+            active={page === "settings"}
+            onDeletionRequested={onDeletionRequested}
+          />
+        </div>
+      )}
+    </>
+  );
+}
+
 function CoachingRecord() {
   const current = useQuery(api.records.current, {});
+  const deletionStatus = useQuery(api.records.deletionStatus, {});
   const start = useMutation(api.records.start);
-  const renew = useMutation(api.records.renewConsent);
-  const save = useMutation(api.activities.log);
-  const [page, setPage] = useState("Coach");
+  const [deletionObserved, setDeletionObserved] = useState(false);
+
+  useEffect(() => {
+    if (deletionStatus === "deleting") setDeletionObserved(true);
+  }, [deletionStatus]);
 
   if (!current) return <p role="status">Loading your coaching record…</p>;
   const { record, selection, consentVersion } = current;
 
+  if (record) {
+    return (
+      <RecordWorkspace
+        key={record.recordId}
+        record={record}
+        selection={selection}
+        consentVersion={consentVersion}
+        onDeletionRequested={() => setDeletionObserved(true)}
+      />
+    );
+  }
+
   return (
     <>
-      {record === null ? (
+      <p role="status" hidden={deletionStatus === null && !deletionObserved}>
+        {deletionStatus === undefined && "Checking your coaching record…"}
+        {deletionStatus === "deleting" &&
+          "Coaching record deletion in progress…"}
+        {deletionStatus === null &&
+          deletionObserved &&
+          "Your coaching record was deleted."}
+      </p>
+      {deletionStatus === null && (
         <Consent
           selection={selection}
-          start={(timeZone) => {
-            setPage("Coach");
-            return start({ timeZone, selection });
+          start={async (timeZone) => {
+            const url = new URL(window.location.href);
+            url.hash = "";
+            window.history.replaceState(window.history.state, "", url);
+            const recordId = await start({ timeZone, selection });
+            setDeletionObserved(false);
+            return recordId;
           }}
         />
-      ) : (
-        <>
-          <nav className="record-nav" aria-label="Coaching record">
-            {["Coach", "This week", "Settings"].map((name) => (
-              <button
-                key={name}
-                type="button"
-                aria-pressed={page === name}
-                onClick={() => setPage(name)}
-              >
-                {name}
-              </button>
-            ))}
-          </nav>
-          <div hidden={page !== "Coach"}>
-            {consentVersion === null && (
-              <Consent
-                selection={selection}
-                renew={() => renew({ recordId: record.recordId, selection })}
-              />
-            )}
-            <Coach recordId={record.recordId} consentVersion={consentVersion} />
-          </div>
-          <div
-            key={record.recordId}
-            className="week-layout"
-            hidden={page !== "This week"}
-          >
-            {page === "This week" && <ThisWeek {...record} />}
-            <ActivityForm {...record} save={save} />
-          </div>
-        </>
       )}
-      {(!record || page === "Settings") && <Settings record={record} />}
     </>
   );
 }

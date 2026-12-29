@@ -115,12 +115,18 @@ test("a confirmed substitution reuses the dance without double counting", async 
   });
 });
 
-test("proposal storage rejects copied activity descriptions and removal hides stale details", async () => {
+test("proposal review derives current activity details without storing copies", async () => {
   const { alice, t, recordId, turn, offer, link, danceId } = await setup();
   const proposal = await offer(link);
   expect(proposal.context?.join(" ")).toContain("Dance");
+  expect(proposal.review?.at(-1)).toMatchObject({
+    label: expect.stringMatching(/^Completed · Entry #/),
+    day: { date: "2026-12-19" },
+    details: expect.arrayContaining(["Dance", "25 min"]),
+  });
   const stored = await t.run(({ db }) => db.get("proposals", proposal.id));
   expect(stored).not.toHaveProperty("context");
+  expect(stored).not.toHaveProperty("review");
   await expect(
     t.run(({ db }) =>
       db.insert("proposals", {
@@ -134,11 +140,9 @@ test("proposal storage rejects copied activity descriptions and removal hides st
     ),
   ).rejects.toThrow();
   await alice.mutation(internal.coachTurns.finish, { ...turn, failed: false });
-  expect(
-    (await alice.query(api.coachTurns.receipt, turn))?.proposal?.context?.join(
-      " ",
-    ),
-  ).toContain("Dance");
+  const live = (await alice.query(api.coachTurns.receipt, turn))?.proposal;
+  expect(live?.context?.join(" ")).toContain("Dance");
+  expect(live?.review).toEqual(proposal.review);
   await alice.mutation(api.activities.remove, {
     recordId,
     activityId: danceId,
@@ -146,6 +150,7 @@ test("proposal storage rejects copied activity descriptions and removal hides st
   });
   const receipt = await alice.query(api.coachTurns.receipt, turn);
   expect(JSON.stringify(receipt)).not.toContain("Dance");
+  expect(receipt?.proposal?.review).toBeUndefined();
   const rows = await t.run(({ db }) => db.query("proposals").collect());
   expect(rows.every((row) => !("context" in row))).toBe(true);
   await expect(
@@ -503,6 +508,40 @@ test("an explicit compatible attempt claims an open plan once", async () => {
   expect(
     after.planned.find(({ id }) => id === fridayId)?.outcome.activityId,
   ).toBe(first.activityId);
+});
+
+test("required plan matching retries an accepted entry without saving new unmatched attempts", async () => {
+  const { alice, recordId, fridayId, summary } = await setup();
+  const input = {
+    recordId,
+    activity,
+    plannedId: fridayId,
+    requirePlannedMatch: true,
+    submissionId: "planned-form",
+  };
+  await expect(
+    alice.mutation(api.activities.log, {
+      ...input,
+      activity: { ...activity, type: "Dance" },
+    }),
+  ).rejects.toThrow("PLAN_MATCH_UNAVAILABLE");
+  expect((await summary()).totalActivities).toBe(3);
+
+  const receipt = await alice.mutation(api.activities.log, input);
+  await expect(alice.mutation(api.activities.log, input)).resolves.toEqual(
+    receipt,
+  );
+  await expect(
+    alice.mutation(api.activities.log, {
+      ...input,
+      submissionId: "second-form",
+    }),
+  ).rejects.toThrow("PLAN_MATCH_UNAVAILABLE");
+  const after = await summary();
+  expect(after.totalActivities).toBe(4);
+  expect(
+    after.planned.find(({ id }) => id === fridayId)?.outcome.activityId,
+  ).toBe(receipt.activityId);
 });
 
 test("replacing or dropping a link preserves both outings and does not steal another plan's outing", async () => {

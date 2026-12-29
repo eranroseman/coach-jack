@@ -1,6 +1,7 @@
 import { ConvexError } from "convex/values";
 import { useState, type FormEvent } from "react";
 import type { ModelSelection } from "../convex/records";
+import "./Consent.css";
 
 type Props = { selection: ModelSelection } & (
   | { start: (timeZone: string) => Promise<unknown> }
@@ -53,45 +54,57 @@ export function Consent(props: Props) {
           ? "Review your chat settings"
           : "Your private coaching record"}
       </h2>
-      {renewing ? (
-        <p>
-          To chat again, review the model and providers below. You can still
-          view your record and log activities in This week. Agreeing starts a
-          fresh conversation across your devices. Earlier messages stay visible
-          in this tab and won’t be sent with new messages.
-        </p>
-      ) : (
-        <p>
-          Coach Jack stores your coaching record in hosted Convex storage so you
-          can use it across devices. The record can include your coaching
-          answers, completed activities, plans, and reminder settings.
+      {renewing && (
+        <p className="consent-intro">
+          Review the updated model and providers to resume chat. You can still
+          view and log activities in This week.
         </p>
       )}
-      <p>
-        Coach Jack keeps your conversation history in this browser tab. When you
-        send a message, it sends text from the current conversation and only the
-        saved coaching facts needed for that reply to Kilo AI Gateway and the
-        inference provider that processes the request.
-      </p>
-      <p>
-        Coach Jack requests <strong>{model}</strong> through{" "}
-        {new Intl.ListFormat("en", { type: "disjunction" }).format(names)} only.
-        It asks Kilo not to route to providers that collect or retain prompts,
-        and it does not allow fallback to another provider. If no allowed route
-        is available, the reply will fail.
-      </p>
-      <p>
-        Retention of submitted data depends on Kilo and the selected provider’s
-        policies and settings. See the{" "}
-        <a href="https://kilo.ai/privacy">Kilo privacy policy</a> and the
-        current <a href="https://kilo.ai/providers">provider policies</a>.
-      </p>
-      <p>
-        You can delete your saved coaching record in Settings. That removes the
-        stored record and its related data from Coach Jack. Copies already sent
-        to Kilo or an inference provider remain subject to their retention
-        policies.
-      </p>
+      <div className="consent-facts">
+        {!renewing && (
+          <section>
+            <h3>What Coach Jack saves</h3>
+            <p>
+              Convex hosts your record for access across devices. It can include
+              coaching answers, activities, plans and reminder settings.
+            </p>
+          </section>
+        )}
+        <section>
+          <h3>What gets sent when you chat</h3>
+          <p>
+            Chat history stays in this tab. When you send a message, Kilo AI
+            Gateway and the inference provider receive the current conversation
+            and only the saved facts needed to reply.
+          </p>
+          <p>
+            Coach Jack requests <strong>{model}</strong> through{" "}
+            {new Intl.ListFormat("en", { type: "disjunction" }).format(names)}{" "}
+            only.
+          </p>
+          <details className="consent-provider-details">
+            <summary>Provider routing and retention</summary>
+            <p>
+              Coach Jack asks Kilo to avoid providers that collect or retain
+              prompts and disables fallback routing. The reply fails if no
+              allowed route is available.
+            </p>
+            <p>
+              Retention of submitted data depends on the provider settings, the{" "}
+              <a href="https://kilo.ai/privacy">Kilo privacy policy</a> and the{" "}
+              <a href="https://kilo.ai/providers">provider policies</a>.
+            </p>
+          </details>
+        </section>
+        <section>
+          <h3>What deletion covers</h3>
+          <p>
+            Delete your record and related data in Settings. Kilo and the
+            inference provider’s retention policies still apply to copies they
+            received.
+          </p>
+        </section>
+      </div>
       <form onSubmit={submit}>
         {!renewing && (
           <label>
@@ -104,7 +117,16 @@ export function Consent(props: Props) {
           </label>
         )}
         {error && <p role="alert">{error}</p>}
-        <button type="submit" disabled={pending}>
+        <p id="consent-decision" className="muted">
+          {renewing
+            ? "Agreeing starts a fresh conversation across your devices. Earlier messages stay visible here and won’t be sent with new messages."
+            : "Starting means you agree to the storage and model processing above."}
+        </p>
+        <button
+          type="submit"
+          aria-describedby="consent-decision"
+          disabled={pending}
+        >
           {renewing
             ? "Agree and continue chatting"
             : "Start my coaching record"}

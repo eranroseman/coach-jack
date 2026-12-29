@@ -8,8 +8,14 @@ import type { RecordId } from "../convex/records";
 type Request = FunctionArgs<typeof api.coach.sendTurn>;
 type Reply = FunctionReturnType<typeof api.coach.sendTurn>;
 type Receipt = FunctionReturnType<typeof api.coachTurns.receipt>;
+type TranscriptTurn = {
+  id: string;
+  consentVersion: number;
+  message: string;
+  reply?: string;
+};
 type Conversation = {
-  messages: Request["messages"];
+  transcript: TranscriptTurn[];
   context: Request["messages"];
   receipts: (Reply["receipts"][number] & { turnId: string })[];
   proposal?: Reply["proposal"];
@@ -27,7 +33,7 @@ type Conversation = {
     stopped?: boolean;
   };
 };
-const empty: Conversation = { messages: [], context: [], receipts: [] };
+const empty: Conversation = { transcript: [], context: [], receipts: [] };
 
 // The subscription and action can arrive in either order. A removal is final,
 // and a delayed running snapshot must never reopen a finished turn.
@@ -181,7 +187,9 @@ export function useConversation(
         const message = { role: "assistant" as const, content: reply.text };
         return {
           ...updated,
-          messages: [...state.messages, message],
+          transcript: state.transcript.map((entry) =>
+            entry.id === next.turnId ? { ...entry, reply: reply.text } : entry,
+          ),
           context: reply.failed ? state.context : [...next.messages, message],
         };
       });
@@ -239,11 +247,15 @@ export function useConversation(
     };
     setChat({
       ...chat,
-      messages: [...chat.messages, message],
+      transcript: [
+        ...chat.transcript,
+        { id: next.turnId, consentVersion, message: message.content },
+      ],
       context,
       turn: { request: next, delivery: "sending" },
     });
     void submit(next);
+    return next.turnId;
   }
 
   function retry() {
@@ -259,7 +271,7 @@ export function useConversation(
   }
 
   return {
-    messages: chat.messages,
+    transcript: chat.transcript,
     receipts: chat.receipts,
     proposal: chat.proposal,
     revoked: chat.revoked || accessLost,

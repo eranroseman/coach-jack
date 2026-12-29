@@ -63,6 +63,16 @@ const thisWeekValidator = v.object({
   ...totalFields,
   planned: planValidator,
   rescheduled: v.array(v.id("plannedActivities")),
+  rescheduledDetails: v.optional(
+    v.array(
+      v.object({
+        id: v.id("plannedActivities"),
+        type: v.string(),
+        week: v.string(),
+        date: plannedFields.date,
+      }),
+    ),
+  ),
   activities: v.array(editableActivity),
 });
 export type CompletedActivity = Infer<typeof editableActivity>;
@@ -321,8 +331,14 @@ async function movesOut(ctx: QueryCtx, recordId: RecordId, week: IsoWeek) {
     );
   const moved = [];
   for await (const row of original) {
-    if (row.state !== "removed" && row.effectiveWeek !== week)
-      moved.push(row._id);
+    if (row.state !== "removed" && row.effectiveWeek !== week) {
+      moved.push({
+        id: row._id,
+        type: row.effective.type,
+        week: row.effectiveWeek,
+        date: row.effective.date,
+      });
+    }
   }
   return moved;
 }
@@ -394,7 +410,8 @@ export const get = query({
     return {
       ...totals,
       planned,
-      rescheduled,
+      rescheduled: rescheduled.map(({ id }) => id),
+      ...(rescheduled.length > 0 && { rescheduledDetails: rescheduled }),
       activities: activities.map((row) => ({
         ...coachActivity(row),
         version: row.version,
