@@ -96,7 +96,14 @@ function Conversation({
 
   return (
     <section id="coach" className="panel" aria-labelledby="coach-heading">
-      <h2 id="coach-heading">Talk to Coach Jack</h2>
+      <div className="coach-header">
+        <h2 id="coach-heading">Talk to Coach Jack</h2>
+        {onLogActivity && (
+          <button type="button" onClick={onLogActivity}>
+            Log activity
+          </button>
+        )}
+      </div>
       <p className="muted coach-data-note">
         Reloading or closing this tab clears this chat. Saved activities and
         coaching facts carry over to other devices.
@@ -112,11 +119,6 @@ function Conversation({
               {label}
             </button>
           ))}
-          {onLogActivity && (
-            <button type="button" onClick={onLogActivity}>
-              Log activity
-            </button>
-          )}
         </div>
       )}
       <div className="conversation" role="log" aria-label="Conversation">

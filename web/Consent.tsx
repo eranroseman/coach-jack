@@ -57,7 +57,7 @@ export function Consent(props: Props) {
       {renewing && (
         <p className="consent-intro">
           Review the updated model and providers to resume chat. You can still
-          view and log activities in This week.
+          view and log activities in the Week tab.
         </p>
       )}
       <div className="consent-facts">

@@ -35,7 +35,7 @@ export function Settings({
       hidden={!active}
     >
       <h2 id="settings-heading">Settings</h2>
-      <ReminderSettings key={record.recordId} record={record} />
+      <RecordPreferences key={record.recordId} record={record} />
       <RecordDeletion
         key={`deletion-${record.recordId}`}
         record={record}
@@ -205,7 +205,7 @@ function RecordDeletion({
   );
 }
 
-type ReminderDraft = {
+type PreferencesDraft = {
   timeZone?: string;
   enabledWeekly?: boolean;
   weekday?: number;
@@ -214,13 +214,13 @@ type ReminderDraft = {
   fallbackTime?: string;
 };
 
-function ReminderSettings({ record }: { record: RecordInfo }) {
+function RecordPreferences({ record }: { record: RecordInfo }) {
   const saved = useQuery(api.reminders.preferences, {});
   const update = useMutation(api.reminders.update);
   const [status, setStatus] = useState<"saving" | "saved" | "failed">();
-  const [draft, setDraft] = useState<ReminderDraft>({});
+  const [draft, setDraft] = useState<PreferencesDraft>({});
   if (!saved || saved.recordId !== record.recordId)
-    return <p role="status">Loading reminder preferences…</p>;
+    return <p role="status">Loading settings…</p>;
 
   const timeZone = draft.timeZone ?? saved.timeZone;
   const enabledWeekly = draft.enabledWeekly ?? saved.weekly.enabled;
@@ -229,9 +229,9 @@ function ReminderSettings({ record }: { record: RecordInfo }) {
   const enabledDaily = draft.enabledDaily ?? saved.daily.enabled;
   const fallbackTime = draft.fallbackTime ?? saved.daily.fallbackTime ?? "";
 
-  function changeDraft<Field extends keyof ReminderDraft>(
+  function changeDraft<Field extends keyof PreferencesDraft>(
     field: Field,
-    value: ReminderDraft[Field],
+    value: PreferencesDraft[Field],
   ) {
     setDraft((previous) => ({ ...previous, [field]: value }));
     setStatus(undefined);
@@ -272,17 +272,14 @@ function ReminderSettings({ record }: { record: RecordInfo }) {
         }
       }}
     >
-      <fieldset disabled={status === "saving"}>
-        <legend>Email reminders</legend>
-        <p>
-          Resend emails a link to Coach Jack at your verified address. Activity
-          details stay out of the email.
-        </p>
+      <fieldset className="record-time-zone" disabled={status === "saving"}>
+        <legend>Coaching record</legend>
         <label>
           Time zone
           <input
             name="zone"
             value={timeZone}
+            aria-describedby="record-time-zone-help"
             onChange={(event) =>
               changeDraft("timeZone", event.currentTarget.value)
             }
@@ -295,6 +292,16 @@ function ReminderSettings({ record }: { record: RecordInfo }) {
             ))}
           </datalist>
         </label>
+        <p id="record-time-zone-help" className="muted">
+          Used for activity dates, week boundaries and reminder times.
+        </p>
+      </fieldset>
+      <fieldset disabled={status === "saving"}>
+        <legend>Email reminders</legend>
+        <p>
+          Resend emails a link to Coach Jack at your verified address. Activity
+          details stay out of the email.
+        </p>
         <div className="reminder-option">
           <label>
             <input
@@ -381,14 +388,14 @@ function ReminderSettings({ record }: { record: RecordInfo }) {
             </div>
           )}
         </div>
-        <button type="submit" disabled={status === "saving"}>
-          {status === "saving" ? "Saving…" : "Save reminder preferences"}
-        </button>
       </fieldset>
-      {status === "saved" && <p role="status">Reminder preferences saved.</p>}
+      <button type="submit" disabled={status === "saving"}>
+        {status === "saving" ? "Saving…" : "Save settings"}
+      </button>
+      {status === "saved" && <p role="status">Settings saved.</p>}
       {status === "failed" && (
         <p role="alert">
-          Couldn’t save preferences. Check your time zone and try again.
+          Couldn’t save settings. Check your time zone and try again.
         </p>
       )}
     </form>

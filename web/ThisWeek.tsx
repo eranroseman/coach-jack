@@ -49,7 +49,7 @@ export function WeekDetails({
   editing?: CompletedActivity;
   logging?: PlannedActivity;
   onMove?: (week: string) => void;
-  onPlan?: () => void;
+  onPlan?: (intent: "start" | "review") => void;
 }) {
   const {
     start,
@@ -85,7 +85,14 @@ export function WeekDetails({
         </p>
       )}
       <section className="week-section" aria-labelledby="week-plan">
-        <h3 id="week-plan">Plan</h3>
+        <div className="week-plan-heading">
+          <h3 id="week-plan">Plan</h3>
+          {planned.length > 0 && onPlan && (
+            <button type="button" onClick={() => onPlan("review")}>
+              Review plan with Coach
+            </button>
+          )}
+        </div>
         {planned.length > 0 && (
           <ul className="week-plan-totals" aria-label="Plan outcomes">
             {counts.fulfilled > 0 && <li>{counts.fulfilled} matched</li>}
@@ -140,7 +147,7 @@ export function WeekDetails({
           <>
             <p className="muted">No activities planned</p>
             {onPlan && (
-              <button type="button" onClick={onPlan}>
+              <button type="button" onClick={() => onPlan("start")}>
                 Start a plan with Coach
               </button>
             )}
@@ -424,12 +431,17 @@ export function ThisWeek({
             onMove={browseWeek}
             onPlan={
               onCoachDraft &&
-              (() =>
-                onCoachDraft(
+              ((intent) => {
+                const period =
                   week === currentWeek
-                    ? "Help me plan my activities this week."
-                    : `Help me plan my activities for the week starting ${start}.`,
-                ))
+                    ? "this week"
+                    : `the week starting ${start}`;
+                const request =
+                  intent === "review"
+                    ? "Help me review my activity plan"
+                    : "Help me plan my activities";
+                onCoachDraft(`${request} for ${period}.`);
+              })
             }
             plannedActions={(item, available) => {
               const canLog =

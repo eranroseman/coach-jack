@@ -35,9 +35,18 @@ test("Settings keeps unsaved opt-ins and hides schedules until enabled", async (
     act(async () => root.render(<Settings record={record} active={active} />));
   try {
     await show(true);
+    const zoneGroup = container
+      .querySelector('[name="zone"]')
+      ?.closest("fieldset");
+    expect(zoneGroup?.querySelector("legend")?.textContent).toBe(
+      "Coaching record",
+    );
     const boxes = container.querySelectorAll<HTMLInputElement>(
       'input[type="checkbox"]',
     );
+    expect(
+      boxes[0].closest("fieldset")?.querySelector("legend")?.textContent,
+    ).toBe("Email reminders");
     expect([...boxes].map((box) => box.checked)).toEqual([false, false]);
     expect(container.querySelector('[name="weekday"]')).toBeNull();
     expect(container.querySelector('[name="fallback"]')).toBeNull();
@@ -59,7 +68,7 @@ test("Settings keeps unsaved opt-ins and hides schedules until enabled", async (
       weekly: {},
       daily: { enabled: true },
     });
-    expect(container.textContent).toContain("Reminder preferences saved");
+    expect(container.textContent).toContain("Settings saved.");
   } finally {
     await act(async () => root.unmount());
     container.remove();

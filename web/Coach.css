@@ -1,3 +1,15 @@
+.coach-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.65rem;
+}
+
+.coach-header > button {
+  padding-inline: 0.65rem;
+}
+
 .coach-data-note,
 .coach-composer > p {
   max-inline-size: 68ch;
