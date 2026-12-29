@@ -30,9 +30,7 @@ const approval: PromptApproval = {
 };
 const input = {
   approval,
-  expectedActivationId: "activation-a",
-  previousActivationId: "activation-a",
-  previousRevisionId: "revision-a",
+  expected: { activationId: "activation-a", revisionId: "revision-a" },
 };
 const revision = {
   target,
@@ -316,9 +314,7 @@ switch (fn) {
       promotePrompt(
         {
           approval: { ...approval, sourceCommit, fingerprint },
-          previousActivationId: null,
-          previousRevisionId: null,
-          expectedActivationId: null,
+          expected: null,
         },
         operator,
       ),

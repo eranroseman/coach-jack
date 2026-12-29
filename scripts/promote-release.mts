@@ -17,7 +17,7 @@ import {
   inspectActivation,
   PromptPromotionError,
   promotePrompt,
-  type PromptStatus,
+  type PromptOperator,
 } from "./promote-prompt.mts";
 import {
   type AppAttempt,
@@ -39,7 +39,6 @@ import {
 const path = "prompts/coach-system.md";
 const { target, siteUrl } = liveConvexTarget();
 type Backfill = NonNullable<VerifiedRelease["backfill"]>;
-type Observed = PromptStatus & { appCommit: string };
 type PromptIncident = Pick<
   PromptPromotionError,
   | "reason"
@@ -62,12 +61,10 @@ export interface ReleaseOperations {
   readPrior(): Promise<VerifiedRelease | null>;
   getMainHead(): Promise<string>;
   changedPaths(from: string, to: string): Promise<readonly string[]>;
-  readObserved(): Promise<Observed>;
+  readAppCommit(): Promise<string>;
+  operator: PromptOperator;
   deployApp(expectedSha: string): Promise<void>;
   runRequiredBackfill(): Promise<Omit<Backfill, "runId" | "runAttempt">>;
-  promotePrompt(
-    input: Parameters<typeof promotePrompt>[0],
-  ): ReturnType<typeof promotePrompt>;
   verifyStatic(appCommit: string): Promise<void>;
   recordVerified(receipt: VerifiedRelease): Promise<void>;
 }
@@ -140,15 +137,15 @@ export async function promoteRelease(
   );
   const current = await live.readPrior();
   check(current, "Missing verified baseline");
-  const observed = await live.readObserved();
-  const before = inspectActivation(observed, {
+  const observedCommit = await live.readAppCommit();
+  const before = inspectActivation(await live.operator.status(), {
     prior: prior.prompt,
     approval,
-    appIsCurrent: observed.appCommit === deployedAppCommit,
+    appIsCurrent: observedCommit === deployedAppCommit,
   });
   check(
-    observed.appCommit === prior.deployedAppCommit ||
-      observed.appCommit === deployedAppCommit,
+    observedCommit === prior.deployedAppCommit ||
+      observedCommit === deployedAppCommit,
   );
   const previous = {
     deployedAppCommit: prior.deployedAppCommit,
@@ -162,7 +159,7 @@ export async function promoteRelease(
         current.target === target &&
         current.testedAppCommit === appCommit &&
         current.deployedAppCommit === deployedAppCommit &&
-        observed.appCommit === deployedAppCommit &&
+        observedCommit === deployedAppCommit &&
         equal(current.prompt, before) &&
         before.fingerprint === approval.fingerprint &&
         (equal(current, prior) || equal(current.previous, previous)),
@@ -182,7 +179,7 @@ export async function promoteRelease(
       "Unresolved app deployment",
     );
   }
-  const deploy = observed.appCommit !== deployedAppCommit;
+  const deploy = observedCommit !== deployedAppCommit;
   check(
     !appChange || published || deploy || pending,
     "Unattributed app deployment",
@@ -210,33 +207,29 @@ export async function promoteRelease(
     }
   } else if (backfill) live.summarizeBackfill(backfill);
   // The wrapper also performs a synthetic check when it reuses an activation.
-  const verified = await live
-    .promotePrompt({
-      approval,
-      expectedActivationId: before.activationId,
-      previousActivationId: before.activationId,
-      previousRevisionId: before.revisionId,
-    })
-    .catch((error: unknown) => {
-      if (error instanceof PromptPromotionError) {
-        live.summarizePromptFailure({
-          reason: error.reason,
-          previousActivationId: error.previousActivationId,
-          previousRevisionId: error.previousRevisionId,
-          observedActivationId: error.observedActivationId,
-          observedRevisionId: error.observedRevisionId,
-        });
-      }
-      throw error;
-    });
-  const after = await live.readObserved();
-  const prompt = inspectActivation(after, {
+  const verified = await promotePrompt(
+    { approval, expected: before },
+    live.operator,
+  ).catch((error: unknown) => {
+    if (error instanceof PromptPromotionError) {
+      live.summarizePromptFailure({
+        reason: error.reason,
+        previousActivationId: error.previousActivationId,
+        previousRevisionId: error.previousRevisionId,
+        observedActivationId: error.observedActivationId,
+        observedRevisionId: error.observedRevisionId,
+      });
+    }
+    throw error;
+  });
+  const finalCommit = await live.readAppCommit();
+  const prompt = inspectActivation(await live.operator.status(), {
     prior: prior.prompt,
     approval,
-    appIsCurrent: after.appCommit === deployedAppCommit,
+    appIsCurrent: finalCommit === deployedAppCommit,
   });
   check(
-    after.appCommit === deployedAppCommit &&
+    finalCommit === deployedAppCommit &&
       verified.target === target &&
       verified.activationId === prompt.activationId &&
       verified.revisionId === prompt.revisionId &&
@@ -340,12 +333,8 @@ function operations(
     async changedPaths(from, to) {
       return changedPaths(from, to);
     },
-    async readObserved() {
-      return {
-        appCommit: await readStaticRelease(siteUrl),
-        ...(await operator.status()),
-      };
-    },
+    readAppCommit: () => readStaticRelease(siteUrl),
+    operator,
     async deployApp(sha) {
       command("npm", ["run", "deploy:live"], {
         ...env,
@@ -370,7 +359,6 @@ function operations(
         ),
       );
     },
-    promotePrompt: (input) => promotePrompt(input, operator),
     verifyStatic: (appCommit) => verifyStaticRelease({ siteUrl, appCommit }),
     recordVerified: (receipt) => recordVerifiedRelease(api, receipt),
   };

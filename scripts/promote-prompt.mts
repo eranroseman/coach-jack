@@ -71,9 +71,9 @@ type PreviousPrompt = {
   previousActivationId: string | null;
   previousRevisionId: string | null;
 };
-export type PromptPromotionInput = PreviousPrompt & {
+export type PromptPromotionInput = {
   approval: PromptApproval;
-  expectedActivationId: string | null;
+  expected: Pick<ReleasePrompt, "activationId" | "revisionId"> | null;
 };
 export type PromptPromotion = PreviousPrompt &
   VerifiedPrompt & {
@@ -270,18 +270,17 @@ export async function promotePrompt(
   input: PromptPromotionInput,
   operator: PromptOperator,
 ): Promise<PromptPromotion> {
-  const {
-    approval,
-    expectedActivationId,
-    previousActivationId,
-    previousRevisionId,
-  } = input;
+  const { approval, expected } = input;
+  const previous = {
+    previousActivationId: expected?.activationId ?? null,
+    previousRevisionId: expected?.revisionId ?? null,
+  };
+  const { previousActivationId, previousRevisionId } = previous;
   const { target } = liveConvexTarget();
   const status = await operator.status();
   if (
     status.target !== target ||
-    (status.active?.activationId ?? null) !== expectedActivationId ||
-    expectedActivationId !== previousActivationId ||
+    (status.active?.activationId ?? null) !== previousActivationId ||
     (status.active?.revision.revisionId ?? null) !== previousRevisionId ||
     !sameSelection(status.selection, approval) ||
     (status.active && !sameSelection(status.active.selection, approval))
@@ -304,14 +303,14 @@ export async function promotePrompt(
         JSON.stringify([
           approval.reviewReference,
           target,
-          expectedActivationId,
+          previousActivationId,
           staged.revisionId,
         ]),
       )
       .digest("hex")}`;
     const published = await operator.publish({
       revisionId: staged.revisionId,
-      expect: expectedActivationId,
+      expect: previousActivationId,
       requestId,
       reviewReference: approval.reviewReference,
       fingerprint: approval.fingerprint,
@@ -320,7 +319,7 @@ export async function promotePrompt(
     });
     if (
       published.target !== target ||
-      published.activationId === expectedActivationId ||
+      published.activationId === previousActivationId ||
       published.previousRevisionId !== previousRevisionId ||
       published.reviewReference !== approval.reviewReference ||
       published.revision.revisionId !== staged.revisionId ||
@@ -330,7 +329,7 @@ export async function promotePrompt(
     ) {
       throw new PromptPromotionError(
         "PROMPT_PUBLISH_MISMATCH",
-        input,
+        previous,
         published,
       );
     }
@@ -350,7 +349,7 @@ export async function promotePrompt(
   ) {
     throw new PromptPromotionError(
       "PROMPT_LIVE_VERIFICATION_FAILED",
-      input,
+      previous,
       current,
     );
   }

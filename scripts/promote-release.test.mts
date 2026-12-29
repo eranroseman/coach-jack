@@ -14,7 +14,11 @@ import { expect, test, vi } from "vitest";
 import { liveConvexTarget } from "./convex-target.mjs";
 import { runBackfill } from "./hosted-backfill.mts";
 import type { HostedEvidence } from "./hosted-release-evidence.mts";
-import { PromptPromotionError } from "./promote-prompt.mts";
+import {
+  PromptPromotionError,
+  type PromptOperator,
+  type PromptRevision,
+} from "./promote-prompt.mts";
 import {
   classifyRelease,
   promoteRelease,
@@ -74,7 +78,12 @@ function fixture(paths = ["app", "prompts/coach-system.md"]) {
     selection,
     active: {
       selection,
-      revision: { ...prompt, byteLength: 123 },
+      revision: {
+        revisionId: prompt.revisionId,
+        sourceCommit: old,
+        fingerprint: prompt.fingerprint,
+        byteLength: 123,
+      },
       activationId: prompt.activationId,
       previousRevisionId: "before",
       reviewReference: "earlier",
@@ -82,8 +91,53 @@ function fixture(paths = ["app", "prompts/coach-system.md"]) {
   };
   let green = prior;
   let latest: StoredAttempt | null = null;
+  let staged: PromptRevision | undefined;
+  const operator = {
+    status: vi.fn<PromptOperator["status"]>(async () =>
+      structuredClone({
+        target: state.target,
+        selection: state.selection,
+        active: state.active,
+      }),
+    ),
+    stage: vi.fn<PromptOperator["stage"]>(async (sourceCommit) => {
+      staged = {
+        target,
+        revisionId: "next",
+        sourceCommit,
+        fingerprint: approval.fingerprint,
+        byteLength: 123,
+      };
+      return staged;
+    }),
+    publish: vi.fn<PromptOperator["publish"]>(async (request) => {
+      if (request.expect !== state.active.activationId)
+        throw new Error("PROMPT_STATE_CHANGED");
+      if (!staged || request.revisionId !== staged.revisionId)
+        throw new Error("Unknown staged revision");
+      state.active = {
+        activationId: "activated",
+        previousRevisionId: state.active.revision.revisionId,
+        reviewReference: request.reviewReference,
+        revision: { ...staged },
+        selection: { model: request.model, providers: [...request.providers] },
+      };
+      return structuredClone({ target, ...state.active });
+    }),
+    verifyLive: vi.fn<PromptOperator["verifyLive"]>(async (id) => {
+      expect(id).toBe(state.active.activationId);
+      return {
+        target,
+        activationId: state.active.activationId,
+        revisionId: state.active.revision.revisionId,
+        fingerprint: state.active.revision.fingerprint,
+      };
+    }),
+  } satisfies PromptOperator;
   const live = {
-    readPrior: async () => green,
+    operator,
+    readAppCommit: async () => state.appCommit,
+    readPrior: vi.fn<ReleaseOperations["readPrior"]>(async () => green),
     readAttempt: async () => latest,
     saveAttempt: vi.fn(async (attempt: AppAttempt) => {
       latest = { id: (latest?.id ?? 0) + 1, attempt };
@@ -93,7 +147,6 @@ function fixture(paths = ["app", "prompts/coach-system.md"]) {
     summarizePromptFailure: vi.fn(),
     getMainHead: vi.fn(async () => appCommit),
     changedPaths: async () => paths,
-    readObserved: async () => structuredClone(state),
     deployApp: vi.fn(async (sha: string) => {
       state.appCommit = sha;
     }),
@@ -110,39 +163,6 @@ function fixture(paths = ["app", "prompts/coach-system.md"]) {
     verifyStatic: vi.fn(async (sha: string) => {
       expect(state.appCommit).toBe(sha);
     }),
-    promotePrompt: vi.fn(
-      async ({
-        approval,
-        expectedActivationId,
-        previousActivationId,
-        previousRevisionId,
-      }: Parameters<ReleaseOperations["promotePrompt"]>[0]) => {
-        expect(expectedActivationId).toBe(state.active.activationId);
-        if (state.active.revision.fingerprint !== approval.fingerprint) {
-          state.active = {
-            ...state.active,
-            activationId: "activated",
-            revision: {
-              ...state.active.revision,
-              ...approval,
-              providers: [...approval.providers],
-              revisionId: "next",
-            },
-            previousRevisionId: prompt.revisionId,
-            reviewReference: approval.reviewReference,
-          };
-        }
-        return {
-          target,
-          activationId: state.active.activationId,
-          revisionId: state.active.revision.revisionId,
-          fingerprint: state.active.revision.fingerprint,
-          selection,
-          previousActivationId,
-          previousRevisionId,
-        };
-      },
-    ),
     recordVerified: vi.fn(async (receipt: VerifiedRelease) => {
       green = receipt;
     }),
@@ -152,13 +172,92 @@ function fixture(paths = ["app", "prompts/coach-system.md"]) {
       live.saveAttempt,
       live.deployApp,
       live.runRequiredBackfill,
-      live.promotePrompt,
+      live.operator.stage,
+      live.operator.publish,
       live.recordVerified,
     ])
       expect(fn).not.toHaveBeenCalled();
   }
   return { live, state, untouched };
 }
+test("recovery requires a verified baseline", async () => {
+  const { live, untouched } = fixture();
+  live.readPrior.mockResolvedValueOnce(null);
+  await expect(promoteRelease(input, live)).rejects.toThrow(
+    "Missing verified baseline",
+  );
+  untouched();
+});
+
+test("recovery checks the head again after deployment", async () => {
+  const { live, state } = fixture();
+  live.verifyStatic.mockImplementationOnce(async () => {
+    state.active.activationId = "other";
+  });
+  await expect(promoteRelease(input, live)).rejects.toThrow(
+    "PROMPT_STATE_CHANGED",
+  );
+  expect(live.operator.stage).not.toHaveBeenCalled();
+  expect(live.operator.publish).not.toHaveBeenCalled();
+  expect(live.recordVerified).not.toHaveBeenCalled();
+});
+
+test("recovery rejects a changed head after verification", async () => {
+  const { live, state } = fixture();
+  const verify = live.operator.verifyLive.getMockImplementation()!;
+  live.operator.verifyLive.mockImplementationOnce(async (id) => {
+    const checked = await verify(id);
+    state.active.activationId = "other";
+    return checked;
+  });
+  await expect(promoteRelease(input, live)).rejects.toThrow();
+  expect(live.operator.verifyLive).toHaveBeenCalledWith("activated");
+  expect(live.recordVerified).not.toHaveBeenCalled();
+});
+
+test("recovery rechecks a published activation with fresh evidence", async () => {
+  const { live } = fixture();
+  live.operator.verifyLive.mockRejectedValueOnce(new Error("fixture failure"));
+  await expect(promoteRelease(input, live)).rejects.toThrow(
+    "PROMPT_LIVE_VERIFICATION_FAILED",
+  );
+  expect(await live.readPrior()).toEqual(prior);
+  expect(live.recordVerified).not.toHaveBeenCalled();
+  const rerun = {
+    ...input,
+    candidate: { ...candidate, runAttempt: 3 },
+    approval: { ...approval, runAttempt: 3, reviewReference: "gh-run-12-3" },
+  };
+  await expect(promoteRelease(rerun, live)).rejects.toThrow("transition");
+  const receipt = await promoteRelease(
+    { ...rerun, transition: { ...transition, runAttempt: 3 } },
+    live,
+  );
+  expect(live.deployApp).toHaveBeenCalledTimes(1);
+  expect(live.operator.publish).toHaveBeenCalledTimes(1);
+  expect(live.operator.verifyLive.mock.calls).toEqual([
+    ["activated"],
+    ["activated"],
+  ]);
+  expect(live.summarizePromptFailure.mock.calls).toEqual([
+    [
+      {
+        reason: "PROMPT_LIVE_VERIFICATION_FAILED",
+        previousActivationId: "activation",
+        previousRevisionId: "revision",
+        observedActivationId: "activated",
+        observedRevisionId: "next",
+      },
+    ],
+  ]);
+  expect(receipt).toMatchObject({
+    runAttempt: 3,
+    prompt: { activationId: "activated" },
+    previous: { prompt },
+  });
+  expect(live.recordVerified.mock.calls).toEqual([[receipt]]);
+});
+
 test("a superseded queued release writes nothing", async () => {
   const { live, untouched } = fixture();
   live.getMainHead.mockResolvedValue("d".repeat(40));
@@ -225,9 +324,13 @@ test("failed postcheck or receipt write preserves the last green and reconciles 
     await promoteRelease({ ...input, prior: receipt, transition: null }, live),
   ).toEqual(receipt);
   expect(live.deployApp).toHaveBeenCalledTimes(1);
-  expect(
-    live.promotePrompt.mock.calls.map(([args]) => args.expectedActivationId),
-  ).toEqual(["activation", "activated", "activated", "activated"]);
+  expect(live.operator.publish).toHaveBeenCalledTimes(1);
+  expect(live.operator.verifyLive.mock.calls).toEqual([
+    ["activated"],
+    ["activated"],
+    ["activated"],
+    ["activated"],
+  ]);
   expect(live.recordVerified).toHaveBeenCalledTimes(2);
 });
 test("only an attributable activation from this run can resume", async () => {
@@ -259,7 +362,7 @@ test("changed baseline, marker, source or configured selection prevent all write
   for (const field of ["receipt", "marker", "source", "selection"]) {
     const { live, state, untouched } = fixture();
     if (field === "receipt")
-      live.readPrior = async () => ({ ...prior, runId: "99" });
+      live.readPrior.mockResolvedValue({ ...prior, runId: "99" });
     if (field === "marker") state.appCommit = "c".repeat(40);
     if (field === "source") state.active.revision.sourceCommit = appCommit;
     if (field === "selection")
@@ -267,38 +370,6 @@ test("changed baseline, marker, source or configured selection prevent all write
     await expect(promoteRelease(input, live)).rejects.toThrow();
     untouched();
   }
-});
-
-test("failed synthetic check after publication requires fresh evidence and retains actual activation", async () => {
-  const { live, state } = fixture();
-  const publish = live.promotePrompt.getMockImplementation();
-  live.promotePrompt.mockImplementationOnce(async (submission) => {
-    await publish?.(submission);
-    throw new Error("synthetic");
-  });
-  await expect(promoteRelease(input, live)).rejects.toThrow("synthetic");
-  expect(live.recordVerified).not.toHaveBeenCalled();
-  expect(state.active.activationId).toBe("activated");
-  const newAttempt = { runAttempt: 3 };
-  const rerun = {
-    ...input,
-    candidate: { ...candidate, ...newAttempt },
-    approval: { ...approval, ...newAttempt, reviewReference: "gh-run-12-3" },
-  };
-  await expect(promoteRelease(rerun, live)).rejects.toThrow("transition");
-  const receipt = await promoteRelease(
-    { ...rerun, transition: { ...transition, ...newAttempt } },
-    live,
-  );
-  expect(receipt).toMatchObject({
-    runAttempt: 3,
-    prompt: { activationId: "activated" },
-    previous: { prompt },
-  });
-  expect(live.deployApp).toHaveBeenCalledTimes(1);
-  expect(live.promotePrompt.mock.calls[1][0].expectedActivationId).toBe(
-    "activated",
-  );
 });
 
 test.each([
@@ -320,7 +391,7 @@ test.each([
     const privateContent = "fictional private coaching request";
     error.message = privateContent;
     error.cause = { stderr: privateContent };
-    live.promotePrompt.mockRejectedValueOnce(error);
+    live.operator.stage.mockRejectedValueOnce(error);
 
     await expect(promoteRelease(input, live)).rejects.toBe(error);
     expect(live.summarizePromptFailure.mock.calls).toEqual([
@@ -349,7 +420,7 @@ test("a completed migration carries forward without another scan", async () => {
     replay: empty,
   };
   const baseline = { ...prior, backfill };
-  live.readPrior = async () => baseline;
+  live.readPrior.mockResolvedValue(baseline);
   expect(
     (await promoteRelease({ ...input, prior: baseline }, live)).backfill,
   ).toEqual(backfill);
@@ -476,7 +547,8 @@ test("interrupted backend deployment with old marker blocks every other app and 
   }
   expect(live.deployApp).toHaveBeenCalledTimes(1);
   expect(live.saveAttempt).toHaveBeenCalledTimes(1);
-  expect(live.promotePrompt).not.toHaveBeenCalled();
+  expect(live.operator.stage).not.toHaveBeenCalled();
+  expect(live.operator.publish).not.toHaveBeenCalled();
   expect(live.recordVerified).not.toHaveBeenCalled();
   live.getMainHead.mockResolvedValue(appCommit);
   live.changedPaths = async () => ["app"];
@@ -492,8 +564,10 @@ test("migration proof survives a failed prompt smoke and a fresh attempt", async
     apply: { pages: 1, eligible: 1, inserted: 1 },
     replay: { pages: 1, eligible: 0, inserted: 0 },
   });
-  live.promotePrompt.mockRejectedValueOnce(new Error("smoke"));
-  await expect(promoteRelease(input, live)).rejects.toThrow("smoke");
+  live.operator.verifyLive.mockRejectedValueOnce(new Error("smoke"));
+  await expect(promoteRelease(input, live)).rejects.toThrow(
+    "PROMPT_LIVE_VERIFICATION_FAILED",
+  );
   const proof = (await live.readAttempt())?.attempt.backfill;
   expect(proof).toMatchObject({ runAttempt: 2, apply: { inserted: 1 } });
   expect(live.summarizeBackfill).toHaveBeenCalledWith(proof);
