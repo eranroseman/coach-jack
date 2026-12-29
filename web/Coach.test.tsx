@@ -188,23 +188,29 @@ test("blank messages are rejected and sending valid input keeps focus in the con
 });
 
 test("weekly data opens on demand, navigation keeps the chat and signing out discards it", async () => {
+  send.mockResolvedValueOnce(reply);
   const renderApp = () => act(async () => root.render(<App />));
   await renderApp();
   expect(queries).not.toHaveBeenCalledWith("weekly:get");
+  await submit();
   const input = container.querySelector("textarea")!;
   input.value = "private draft";
-  await navigate("This week");
+  await click("Log activity");
   expect(queries).toHaveBeenCalledWith("weekly:get");
   expect(window.location.hash).toBe("#this-week");
   expect(container.querySelectorAll("#this-week-heading")).toHaveLength(1);
-  container.querySelector<HTMLInputElement>('input[name="type"]')!.value =
-    "Walk";
+  const activityType =
+    container.querySelector<HTMLInputElement>('input[name="type"]')!;
+  expect(document.activeElement).toBe(activityType);
+  activityType.value = "Walk";
   await navigate("Coach");
   expect(
     container.querySelector("#this-week-heading")?.closest("[hidden]"),
   ).not.toBeNull();
   expect(container.querySelector("textarea")!.value).toBe("private draft");
-  await navigate("This week");
+  expect(container.textContent).toContain("Original answer");
+  expect(send).toHaveBeenCalledTimes(1);
+  await navigate("Week");
   expect(container.querySelectorAll("#this-week-heading")).toHaveLength(1);
   expect(
     container.querySelector<HTMLInputElement>('input[name="type"]')!.value,
@@ -231,7 +237,8 @@ test("another device renewing consent starts fresh chat without interrupting dir
   expect(container.querySelector("textarea")).toBeNull();
   expect(container.textContent).toContain("Agree and continue chatting");
   expect(container.textContent).toContain("More daylight");
-  await navigate("This week");
+  await click("Log activity");
+  expect(window.location.hash).toBe("#this-week");
   const draft =
     container.querySelector<HTMLInputElement>('input[name="type"]')!;
   draft.value = "Walk";

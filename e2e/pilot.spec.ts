@@ -144,7 +144,7 @@ async function discardRecord(page: Page) {
 
 async function openWeek(page: Page, timeout?: number) {
   await page
-    .getByRole("link", { name: "This week", exact: true })
+    .getByRole("link", { name: "Week", exact: true })
     .click({ timeout });
   const current = page.getByRole("button", {
     name: "Current week",

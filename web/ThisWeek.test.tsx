@@ -45,6 +45,68 @@ test("an empty week shows its empty state", () => {
   expect(html).toContain("No activity recorded");
 });
 
+test("the Coach planning action follows the selected week's plan", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-22T12:00Z"));
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const onCoachDraft = vi.fn();
+  useQuery.mockImplementation((_, { week }) =>
+    week === empty.week
+      ? {
+          ...empty,
+          open: false,
+          planned: [
+            {
+              id: "walk" as Id<"plannedActivities">,
+              type: "Walk",
+              date: empty.start,
+              minutes: 20,
+              intensity: "easy",
+              outcome: { status: "unknown", reason: "no_link" },
+            },
+          ],
+          counts: { ...empty.counts, unknown: 1 },
+        }
+      : { ...empty, week, start: "2026-12-21", end: "2026-12-27" },
+  );
+  const button = (name: string) =>
+    [...container.querySelectorAll("button")].find(
+      (button) =>
+        (button.getAttribute("aria-label") ?? button.textContent) === name,
+    );
+
+  try {
+    await act(async () =>
+      root.render(
+        <ThisWeek
+          recordId={recordId}
+          timeZone="UTC"
+          onCoachDraft={onCoachDraft}
+        />,
+      ),
+    );
+    expect(button("Review plan with Coach")).toBeUndefined();
+    button("Start a plan with Coach")!.click();
+    expect(onCoachDraft).toHaveBeenLastCalledWith(
+      "Help me plan my activities for this week.",
+    );
+    await act(async () => button("Previous week")!.click());
+    expect(button("Start a plan with Coach")).toBeUndefined();
+    button("Review plan with Coach")!.click();
+    expect(onCoachDraft).toHaveBeenLastCalledWith(
+      "Help me review my activity plan for the week starting 2026-12-14.",
+    );
+    expect(onCoachDraft).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});
+
 test("the admitted view refreshes at local midnight and after returning to the tab", async () => {
   const previousActEnvironment = Reflect.get(
     globalThis,

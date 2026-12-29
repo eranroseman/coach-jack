@@ -1,6 +1,6 @@
 # How progress is counted
 
-These definitions apply to **This week** and to the coach’s weekly summaries. A completed activity can be linked to a planned activity as an attempt, an agreed fallback or an accepted substitution. See [Plan changes and progress](coaching.md#plan-changes-and-progress).
+These definitions apply to **Week** and to the coach’s weekly summaries. A completed activity can be linked to a planned activity as an attempt, an agreed fallback or an accepted substitution. See [Plan changes and progress](coaching.md#plan-changes-and-progress).
 
 ## Outcomes of a planned activity
 
