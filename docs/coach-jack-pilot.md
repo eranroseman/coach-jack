@@ -51,3 +51,54 @@ Record each required check as passed, failed or blocked, with the tested revisio
 ## Release after hosted acceptance
 
 Configure the authorized production deployment with its own Google callback URI, frontend origin, provider settings and invitations. Confirm provider and retention disclosures for production as well. On the selected project run `npx @convex-dev/static-hosting deploy` to build against production, deploy Convex and publish assets. Verify the production app and invitation gate.
+
+## Publish and roll back the coaching prompt
+
+Use Node.js 24 and the installed Convex CLI. Sign in to Convex as an operator
+with access to the deployment, or supply a scoped key in `CONVEX_DEPLOY_KEY`
+through your secret environment. Every command takes the deployment's exact
+cloud name. The examples use the fictional deployment `fictional-otter-123`
+and fixture IDs.
+
+```sh
+npm run prompt -- status --target fictional-otter-123
+npm run prompt -- stage --target fictional-otter-123 --source HEAD
+```
+
+Stage reads `prompts/coach-system.md` from the selected commit. It defaults to
+`HEAD`. The result gives the staged revision ID, source commit, SHA-256
+fingerprint and byte length. Use `status --before-sequence <sequence>` to page
+through activation history.
+
+Publish after all required cases have passed for the staged fingerprint and
+deployment model selection. Record an identifier such as `gh-run-12345` in the
+review record and link that record to the acceptance evidence. Use the active
+activation ID from `status` for `--expect`, or `none` if there is no activation.
+Confirm compatibility with the existing tool contract and consent before
+supplying `--confirm-compatible`.
+
+```sh
+npm run prompt -- publish --target fictional-otter-123 \
+  --revision fixture-revision-a --expect none --request-id fixture-publish-a \
+  --operator fixture-operator --pass --review gh-run-12345 \
+  --evaluated-fingerprint 2cbc3d42715d3a313e27f8bc71a7ded2917907b44d469462c23165e10bc6ce28 \
+  --evaluated-model fixture/model --evaluated-providers fixture-provider \
+  --confirm-compatible
+```
+
+For a rollback, select an earlier activation with approval for the same revision
+and current model selection. If fresh evidence is required, evaluate the
+earlier source again and use `publish` against its staged revision with the
+new pass proof.
+
+```sh
+npm run prompt -- rollback --target fictional-otter-123 \
+  --revision fixture-revision-a --expect fixture-active-b \
+  --request-id fixture-rollback-a --operator fixture-operator \
+  --reuse-approval fixture-approved-a --confirm-compatible
+```
+
+If the response is lost, retry with the same request ID and exact arguments.
+If the active prompt changed, refresh `status` and use a new request ID for
+a changed submission. Keep templates, private upload URLs and credentials out
+of release evidence.
