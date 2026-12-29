@@ -31,4 +31,4 @@ A week counts as a week with plans or logged activity if it has an original week
 
 ## Reminder preferences
 
-In **Settings**, confirm your time zone, choose **Weekly check-in** or **Planned activities**, and save your preferences. The weekly check-in preference starts at Sunday at 6 PM in the record’s time zone. A planned activity needs a date to trigger a reminder. It uses the fallback reminder time if the plan has no time. See the [app’s delivery rules](architecture.md#reminders).
+In **Settings**, confirm your time zone, choose **Weekly check-in** or **Planned activities**, and save your preferences. The weekly check-in preference starts at Sunday at 6 PM in the record’s time zone. A planned activity needs a date and either a planned time or a configured fallback reminder time. If the fallback is blank, only activities with a planned date and time receive reminders. See the [app’s delivery rules](architecture.md#reminders).

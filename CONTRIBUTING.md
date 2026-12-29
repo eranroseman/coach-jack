@@ -8,7 +8,7 @@ npm run verify
 npm run e2e:pilot -- --list
 ```
 
-Verification checks Biome formatting and linting, runs the web and Convex tests, type-checks the app and builds the frontend. The checks use fictional records and mocked services. [GitHub Actions](.github/workflows/tests.yml) runs `npm run verify` on Linux for every pull request and push to `main`.
+Verification checks Biome formatting and linting, runs the web and Convex tests, type-checks the app and builds the frontend. The checks use fictional records and mocked services. GitHub Actions runs the same checks on Linux through [Tests](.github/workflows/tests.yml) for pull requests and through [Release](.github/workflows/release.yml) for pushes to `main`.
 
 The [system prompt](prompts/coach-system.md) is the source for Coach's instructions and examples. Link to its relevant section from other docs. Coaching experts edit what Coach asks, listens for and says in [Coaching guidance](prompts/coach-system.md#coaching-guidance). Changes to tool use and approvals go through engineering review in [App behavior](prompts/coach-system.md#app-behavior). The [coaching overview](docs/coaching.md) links to the research, and the [glossary](GLOSSARY.md) defines the terms used across the repo.
 

@@ -134,8 +134,9 @@ test("main pushes run reusable checks before hosted evidence and gated productio
       readFile(`.github/workflows/${name}.yml`, "utf8"),
     ),
   );
-  expect(tests).toMatch(/push:\s+branches: \[master\]/);
-  expect(tests).toMatch(/\n {2}pull_request:\s+workflow_call:/);
+  expect(tests).toMatch(
+    /\non:\s+pull_request:\s+workflow_call:\s+permissions:/,
+  );
   expect(tests).not.toMatch(/secrets\.|environment:/);
   expect(release).toMatch(/push:\s+branches: \[main\]\s+workflow_dispatch:/);
   expect(release.split("\njobs:\n")[1]?.match(/^ {2}[^\s]+:/gm)).toEqual([
