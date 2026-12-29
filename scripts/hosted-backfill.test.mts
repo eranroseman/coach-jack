@@ -12,7 +12,7 @@ test("rehearses dry run, apply, and replay with each pass starting at the beginn
   const result = rehearseHostedBackfill((args) => {
     calls.push(args);
     return pages.shift();
-  });
+  }, 2);
   expect(calls).toEqual([
     { dryRun: true, paginationOpts: { cursor: null, numItems: 25 } },
     { dryRun: true, paginationOpts: { cursor: "dry-next", numItems: 25 } },
@@ -33,21 +33,33 @@ test("rejects a dry run or replay that writes", () => {
     eligible: 1,
     inserted: 1,
   };
-  expect(() => rehearseHostedBackfill(() => inserted)).toThrow("dry run");
+  expect(() => rehearseHostedBackfill(() => inserted, 1)).toThrow("dry run");
   expect(() =>
-    rehearseHostedBackfill(({ dryRun }) =>
-      dryRun ? { ...inserted, inserted: 0 } : inserted,
+    rehearseHostedBackfill(
+      ({ dryRun }) => (dryRun ? { ...inserted, inserted: 0 } : inserted),
+      1,
     ),
   ).toThrow("replay");
 });
 
 test("rejects an unusable continuation from the hosted adapter", () => {
   expect(() =>
-    rehearseHostedBackfill(() => ({
-      continueCursor: "same",
-      isDone: false,
-      eligible: 0,
-      inserted: 0,
-    })),
+    rehearseHostedBackfill(
+      () => ({
+        continueCursor: "same",
+        isDone: false,
+        eligible: 0,
+        inserted: 0,
+      }),
+      1,
+    ),
   ).toThrow("cursor");
+});
+
+test("rejects an empty rehearsal and a migration that misses the legacy fixture", () => {
+  const empty = { continueCursor: "", isDone: true, eligible: 0, inserted: 0 };
+  expect(() => rehearseHostedBackfill(() => empty, 1)).toThrow("did not find");
+  expect(() =>
+    rehearseHostedBackfill(() => ({ ...empty, eligible: 1 }), 1),
+  ).toThrow("did not migrate");
 });

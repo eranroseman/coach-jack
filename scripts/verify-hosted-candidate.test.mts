@@ -18,6 +18,11 @@ const evidence = {
   sourceCommit: sha,
   fingerprint,
   visibility: "passed",
+  backfill: {
+    dryRun: { eligible: 1, inserted: 0 },
+    apply: { eligible: 1, inserted: 1 },
+    replay: { eligible: 0, inserted: 0 },
+  },
 };
 const logLine = (data: typeof evidence) =>
   `acceptance\t2026-12-29T00:00:00Z Hosted evidence ${JSON.stringify(data)}\n`;
@@ -84,4 +89,19 @@ test("ordinary main runs cannot pass as pre-merge evidence", () => {
       fingerprint,
     ),
   ).toThrow("candidate");
+});
+
+test("requires hosted evidence of an actual legacy decline migration", () => {
+  const backfill = {
+    ...evidence.backfill,
+    apply: { eligible: 1, inserted: 0 },
+  };
+  expect(() =>
+    verifyHostedCandidate(
+      run,
+      logLine({ ...evidence, backfill }),
+      sha,
+      fingerprint,
+    ),
+  ).toThrow("legacy decline migration");
 });

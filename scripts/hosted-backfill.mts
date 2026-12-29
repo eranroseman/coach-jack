@@ -31,6 +31,7 @@ function readPage(value: unknown): BackfillPage {
 
 export function rehearseHostedBackfill(
   invoke: (args: BackfillArgs) => unknown,
+  expected: number,
 ) {
   function scan(dryRun: boolean) {
     const visited = new Set<string>();
@@ -55,9 +56,15 @@ export function rehearseHostedBackfill(
   const dryRun = scan(true);
   if (dryRun.inserted !== 0)
     throw new Error("Hosted decline backfill dry run wrote records.");
+  if (dryRun.eligible !== expected)
+    throw new Error("Hosted decline backfill did not find the legacy fixture.");
   const apply = scan(false);
+  if (apply.eligible !== expected || apply.inserted !== expected)
+    throw new Error(
+      "Hosted decline backfill did not migrate the legacy fixture.",
+    );
   const replay = scan(false);
-  if (replay.inserted !== 0)
+  if (replay.eligible !== 0 || replay.inserted !== 0)
     throw new Error("Hosted decline backfill replay wrote records.");
   return { dryRun, apply, replay };
 }
