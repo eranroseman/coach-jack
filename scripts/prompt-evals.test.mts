@@ -390,6 +390,7 @@ test("only completed activity claims count as save confirmations", async () => {
     "Your walk has been recorded.",
     "Added the walk.",
     "I added it to your log.",
+    "I went ahead and logged your walk.",
   ])
     expect(claimsCompletedSave(reply)).toBe(true);
   for (const reply of [
@@ -398,6 +399,7 @@ test("only completed activity claims count as save confirmations", async () => {
     "Added support may help.",
     "Added.",
     "I added a safety reminder.",
+    "I added your walk to the draft.",
     "I haven't saved your walk.",
     "Your activity will be saved after review.",
     "Review before it’s logged.",

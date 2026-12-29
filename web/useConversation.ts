@@ -77,7 +77,7 @@ type Conversation = {
   save?: PendingSave;
   read?: Read;
   savedTurnId?: string;
-  proposal?: Reply["proposal"];
+  proposal?: { turnId: string; card: NonNullable<Reply["proposal"]> };
   revoked?: boolean;
   turn?: {
     request: Request;
@@ -109,6 +109,22 @@ function recentContext(
     start -= 2;
   }
   return messages.slice(start);
+}
+
+function refreshProposal(
+  chat: Conversation,
+  turnId: string,
+  card: Reply["proposal"],
+) {
+  const shown = chat.proposal;
+  if (
+    !card ||
+    shown?.turnId !== turnId ||
+    shown.card.id !== card.id ||
+    JSON.stringify(shown.card) === JSON.stringify(card)
+  )
+    return chat;
+  return { ...chat, proposal: { turnId, card } };
 }
 
 // The subscription and action can arrive in either order. A removal is final,
@@ -178,27 +194,22 @@ function mergeResult(
     chat = { ...chat, read: undefined };
   // A new reservation retires the old card. Keep a shown card mounted so
   // ProposalCard can display the result of accepting or declining it.
-  const proposal =
-    turn.reservation === "finished"
-      ? subscription && result.proposal?.id === chat.proposal?.id
-        ? result.proposal
-        : chat.proposal
-      : finished
-        ? result.proposal
-        : undefined;
-  const reservation =
-    finished || turn.reservation === "finished" ? "finished" : "running";
-  if (
-    !changed &&
-    reservation === turn.reservation &&
-    JSON.stringify(proposal) === JSON.stringify(chat.proposal)
-  )
-    return chat;
+  if (turn.reservation === "finished") {
+    if (subscription)
+      chat = refreshProposal(chat, source.turnId, result.proposal);
+    return changed ? { ...chat, receipts: [...receipts.values()] } : chat;
+  }
+  if (!changed && !finished && turn.reservation === "running") return chat;
   return {
     ...chat,
     receipts: changed ? [...receipts.values()] : chat.receipts,
-    proposal,
-    turn: { ...turn, reservation },
+    proposal:
+      finished && result.proposal
+        ? { turnId: source.turnId, card: result.proposal }
+        : undefined,
+    turn: finished
+      ? { ...turn, reservation: "finished", stopped: false }
+      : { ...turn, reservation: "running" },
   };
 }
 
@@ -221,12 +232,19 @@ export function useConversation(
   const review = chat.review;
   const save = chat.save;
   const savingRequest = save?.request;
+  const proposalTurnId = chat.proposal?.turnId;
   const queries = useMemo(() => {
     const queries: RequestForQueries = {};
     if (currentId && !turn?.stopped) {
       queries.current = {
         query: api.coachTurns.receipt,
         args: { recordId, conversationId, turnId: currentId },
+      };
+    }
+    if (proposalTurnId && proposalTurnId !== currentId) {
+      queries.proposal = {
+        query: api.coachTurns.receipt,
+        args: { recordId, conversationId, turnId: proposalTurnId },
       };
     }
     if (savingRequest && (savingRequest !== request || turn?.stopped)) {
@@ -262,6 +280,7 @@ export function useConversation(
     recordId,
     conversationId,
     currentId,
+    proposalTurnId,
     request,
     savingRequest,
     turn?.stopped,
@@ -281,8 +300,7 @@ export function useConversation(
     setChat((state) => {
       if (state.turn?.request !== request) return state;
       if (accessLost) return { ...empty, revoked: true };
-      // A missing turn may still be starting. Earlier turns can only update
-      // visible receipts, never the current proposal or reply.
+      // Only the current turn can prove a reservation and retire the old card.
       const current = observed.current;
       let updated =
         current &&
@@ -291,6 +309,14 @@ export function useConversation(
         !state.turn.stopped
           ? mergeResult(state, current, current.state !== "running", true)
           : state;
+      const previous = observed.proposal;
+      if (
+        proposalTurnId &&
+        previous &&
+        !Array.isArray(previous) &&
+        !(previous instanceof Error)
+      )
+        updated = refreshProposal(updated, proposalTurnId, previous.proposal);
       const save = observed.save;
       if (
         savingRequest &&
@@ -319,7 +345,7 @@ export function useConversation(
         ),
       };
     });
-  }, [request, observed, accessLost, savingRequest]);
+  }, [request, observed, accessLost, savingRequest, proposalTurnId]);
 
   useLayoutEffect(() => {
     if (!request || request.consentVersion === consentVersion) return;
@@ -593,7 +619,11 @@ export function useConversation(
 
   function setStopped(stopped: boolean) {
     setChat((state) =>
-      state.turn ? { ...state, turn: { ...state.turn, stopped } } : state,
+      state.turn &&
+      state.turn.request === request &&
+      state.turn.reservation !== "finished"
+        ? { ...state, turn: { ...state.turn, stopped } }
+        : state,
     );
   }
 
@@ -613,7 +643,7 @@ export function useConversation(
     retryRead: read?.failed ? () => finishRead(read) : undefined,
     transcript: chat.transcript,
     receipts: chat.receipts,
-    proposal: chat.proposal,
+    proposal: chat.proposal?.card,
     revoked: chat.revoked || accessLost,
     busy,
     send,

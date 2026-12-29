@@ -27,7 +27,9 @@ const watch = vi.fn(
           ? (historyError ?? args.activityIds.filter((id) => removed.has(id)))
           : name === "save"
             ? observedSave
-            : observed,
+            : name === "proposal"
+              ? observedProposal
+              : observed,
       ]),
     ),
 );
@@ -90,12 +92,14 @@ const completed = { state: "complete", receipts: [saved], proposal };
 const reply = { text: "Original answer", receipts: [saved], proposal };
 let observed: unknown;
 let observedSave: unknown;
+let observedProposal: unknown;
 let historyError: Error | undefined;
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
 beforeEach(() => {
   observedSave = null;
+  observedProposal = null;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   window.history.replaceState(null, "", "/");
   send.mockReset();
@@ -997,6 +1001,78 @@ test.each(["mutation", "subscription"])(
     expect(send.mock.calls[1][0].messages[1].content).toBe("Final answer");
   },
 );
+
+test("a stopped turn remains paused on a late pending reply", async () => {
+  const late = deferred<{ pending: true; receipts: [] }>();
+  send.mockReturnValueOnce(late.promise);
+  await render();
+  await submit();
+  await click("Stop waiting");
+  await updateView(() => late.resolve({ pending: true, receipts: [] }));
+  expect(watch).toHaveBeenLastCalledWith({});
+  expect(container.textContent).toContain("Resume waiting");
+});
+
+test("a stopped turn watches removals after a late draft is saved", async () => {
+  const late = deferred<typeof invitation>();
+  send.mockReturnValueOnce(late.promise);
+  confirm.mockResolvedValueOnce([saved]);
+  resume.mockResolvedValueOnce({ text: "Done" });
+  await render();
+  await submit();
+  await click("Stop waiting");
+  await updateView(() => late.resolve(invitation));
+  await click("Save activity");
+  expect(container.textContent).toContain("Activity saved. Walk");
+  observed = { state: "complete", receipts: [{ ...saved, status: "removed" }] };
+  await render();
+  expect(container.textContent).toContain("Activity removed.");
+  expect(container.textContent).not.toMatch(/Activity saved|Walk|2026-12-20/);
+});
+
+test("a stopped turn watches a late proposal for stale controls", async () => {
+  const late = deferredReply();
+  await render();
+  await submit();
+  await click("Stop waiting");
+  await updateView(() => late.resolve(reply));
+  expect(container.querySelector(".proposal button")).toBeTruthy();
+  observed = { ...completed, proposal: { ...proposal, state: "stale" } };
+  await render();
+  expect(container.textContent).toContain("The facts changed");
+  expect(container.querySelector(".proposal button")).toBeNull();
+});
+
+test("the previous proposal stays watched across failed dispatch until reservation", async () => {
+  send.mockResolvedValueOnce({ ...reply, receipts: [] });
+  await render();
+  await submit();
+  const next = deferredReply();
+  await submit("Next");
+  observedProposal = {
+    ...completed,
+    proposal: { ...proposal, id: "other", state: "stale" },
+  };
+  await render();
+  expect(container.querySelector(".proposal button")).toBeTruthy();
+  await updateView(() => next.reject(new Error("lost")));
+  observedProposal = {
+    ...completed,
+    proposal: { ...proposal, state: "stale" },
+  };
+  await render();
+  expect(container.textContent).toContain("The facts changed");
+  expect(container.querySelector(".proposal button")).toBeNull();
+  expect(container.textContent).toContain("Retry");
+  expect(container.querySelector(".chat-receipt")).toBeNull();
+  expect(watch.mock.calls.at(-1)![0].proposal.args.turnId).toBe(
+    send.mock.calls[0][0].turnId,
+  );
+  observed = { state: "running", receipts: [] };
+  await render();
+  expect(container.querySelector(".proposal")).toBeNull();
+  expect(watch.mock.calls.at(-1)![0].proposal).toBeUndefined();
+});
 
 test("failed dispatch preserves the original review scope", async () => {
   send.mockResolvedValueOnce(invitation);

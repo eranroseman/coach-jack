@@ -1233,6 +1233,23 @@ test("a fresh deployment without an active prompt fails before inference", async
   expect(fetch).not.toHaveBeenCalled();
 });
 
+test("a legacy completed turn without activity IDs cannot confirm a new batch", async () => {
+  const { alice, turn, t } = await setup("", null);
+  await alice.mutation(internal.coachTurns.reserve, {
+    ...turn,
+    consentVersion: 1,
+    sequence: 1,
+  });
+  await alice.mutation(internal.coachTurns.finish, { ...turn, failed: false });
+  const historical = await t.run(({ db }) => db.query("coachTurns").unique());
+  expect(historical).toMatchObject({ state: "complete" });
+  expect(historical).not.toHaveProperty("activityIds");
+  expect(historical).not.toHaveProperty("draftOffered");
+  await expect(
+    alice.mutation(api.coachTurns.confirmActivities, { ...turn, ...log.args }),
+  ).rejects.toThrow("TURN_CLOSED");
+});
+
 test("an old receipt stays recoverable after strict cutover", async () => {
   const { alice, send, turn, t } = await setup("", null);
   await alice.mutation(internal.coachTurns.reserve, {
@@ -1255,6 +1272,10 @@ test("an old receipt stays recoverable after strict cutover", async () => {
   const historical = await t.run(({ db }) => db.query("coachTurns").unique());
   expect(historical).toBeTruthy();
   expect(historical).not.toHaveProperty("promptRevisionId");
+  expect(historical).not.toHaveProperty("draftOffered");
+  await expect(
+    alice.mutation(api.coachTurns.confirmActivities, { ...turn, ...log.args }),
+  ).rejects.toThrow("TURN_CLOSED");
   const fetch = script();
   expect(await send()).toMatchObject({
     recovered: true,

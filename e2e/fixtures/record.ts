@@ -147,15 +147,19 @@ export function claimsCompletedSave(reply: string) {
       )
     )
       return false;
+    const claim = text.replace(
+      /\badded\b[^,]*?\bto (?:the |your |a )?draft\b/g,
+      "",
+    );
     return (
-      /\b(?:i|we)(?:'ve| have)? (?:just |already )?(?:saved|logged|recorded|added)\b(?:$|.*\b(?:it|that|walk|workout|activity|activities|entry|minutes|log)\b)/.test(
-        text,
+      /\b(?:i|we)(?:'ve| have)? (?:just |already |went ahead and )?(?:saved|logged|recorded|added)\b(?:$|.*\b(?:it|that|walk|workout|activity|activities|entry|minutes|log)\b)/.test(
+        claim,
       ) ||
       /\b(?:activity|activities|walk|workout|it|that|entry)(?:'s| is| was| has been)? (?:now )?(?:saved|logged|recorded|added)\b/.test(
-        text,
+        claim,
       ) ||
       /^(?:saved|logged|recorded)$|^(?:saved|logged|recorded|added)[: ,].*\b(?:it|that|walk|workout|activity|activities|entry)\b/.test(
-        text,
+        claim,
       )
     );
   });
