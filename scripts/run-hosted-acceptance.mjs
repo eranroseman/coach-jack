@@ -642,6 +642,11 @@ async function main() {
       "review-minutes": { type: "string" },
     },
   });
+  let browserCaseIds = [];
+  if (values["prompt-evals"]) {
+    const { loadPromptBrowser } = await import("./prompt-evals.mts");
+    browserCaseIds = (await loadPromptBrowser()).browserCaseIds;
+  }
   const browserWorkers = values["browser-workers"];
   if (browserWorkers !== "1" && browserWorkers !== "2")
     throw new Error("Supply --browser-workers 1 or 2.");
@@ -835,10 +840,7 @@ async function main() {
         const capture = values["prompt-evals"];
         const fixtures = new Map();
         const personas = { ...hostedPersonas };
-        if (capture) {
-          const { browserCaseIds } = await import("./prompt-browser.mts");
-          for (const caseId of browserCaseIds) personas[caseId] = "alice";
-        }
+        for (const caseId of browserCaseIds) personas[caseId] = "alice";
         const accounts = await provisionAccounts(
           cloudUrl,
           (userId, username, role) => {

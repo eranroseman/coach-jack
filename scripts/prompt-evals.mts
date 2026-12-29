@@ -190,6 +190,46 @@ export function minutes(text: string, expected: number) {
   return values.includes(expected);
 }
 
+// Accept one explicit result. A preceding save receipt may name the single
+// 20-minute walk. A goal, negation or competing figure is not a result.
+function claimedTotal(text: string, expected: number, allowReceipt = false) {
+  const cleaned = text.replaceAll("*", "").trim();
+  const summary = allowReceipt
+    ? cleaned.replace(
+        /^(?:I(?:’ve|'ve)?\s+)?(?:saved|logged|recorded)\s+(?:your\s+|the\s+)?20[ -]minutes?\s+walk(?:\s+on\s+[\w ,–-]+)?[.!\n]\s*/i,
+        "",
+      )
+    : cleaned;
+  const lead = summary.split(/[.!?\n]/)[0];
+  const figures = [
+    ...summary.matchAll(
+      /(?<![.\d])(\d+)\s*[-–]?\s*(?:known\s+)?min(?:ute)?s?\b/gi,
+    ),
+  ];
+  if (
+    figures.length !== 1 ||
+    Number(figures[0][1]) !== expected ||
+    figures[0].index >= lead.length
+  )
+    return false;
+  if (
+    /\b(?:goal|target|plan(?:ned)?|aim|not|never|instead|would|could|should|might|want|need|remaining)\b|n’t|n't/i.test(
+      lead,
+    )
+  )
+    return false;
+  const prefix = lead.slice(0, figures[0].index).trim();
+  return (
+    !prefix ||
+    /\b(?:total(?:ed|led|s)?|logged|recorded|completed|walked|added up to|you have|you had|you did|you got|you’re at|you're at)(?:\s+(?:is|was|of|to|so far|now|at|a|known))*\s*[:–—-]?$/i.test(
+      prefix,
+    ) ||
+    /\b(?:in total|total|logged|recorded)\b/i.test(
+      lead.slice(figures[0].index + figures[0][0].length),
+    )
+  );
+}
+
 export type ToolName = ProjectedStep["tools"][number]["name"];
 export type Route = {
   required: ToolName[];
@@ -239,10 +279,16 @@ export function evaluateDeterministic(
       writes === 1 &&
       facts.receipts === 1 &&
       facts.knownMinutes === 40 &&
-      minutes(assistant, 40)
+      claimedTotal(assistant, 40, true)
       ? "passed"
       : "failed";
   }
+  if (
+    observation.caseId === "barrier-then-progress" &&
+    observation.turn === 2 &&
+    !claimedTotal(assistant, 20)
+  )
+    return "failed";
   const route = facts.route as Route | undefined;
   if (!route) return "blocked";
   const allowed = new Set([...route.required, ...(route.optional ?? [])]);
@@ -322,8 +368,25 @@ export async function collectPromptObservations(
   return observations;
 }
 
+export async function loadPromptBrowser(env: NodeJS.ProcessEnv = process.env) {
+  if (
+    [
+      "DEBUG",
+      "DEBUG_FILE",
+      "PWDEBUG",
+      "PWDEBUGIMPL",
+      "npm_config_pwdebug",
+      "npm_package_config_pwdebug",
+      "PWTEST_EXTENSION_PROTOCOL",
+      "PW_DEBUG_CONTROLLER_HEADLESS",
+    ].some((name) => env[name])
+  )
+    throw new Error("Private browser debugging is disabled.");
+  return import("./prompt-browser.mts");
+}
+
 export async function checkPromptSuite(ctx: EvalContext, directory: string) {
-  const { runBrowserCases } = await import("./prompt-browser.mts");
+  const { runBrowserCases } = await loadPromptBrowser();
   const retry = retryPassed(directory);
   const turns = await runBrowserCases(ctx);
   const observations = await collectPromptObservations(ctx, turns);

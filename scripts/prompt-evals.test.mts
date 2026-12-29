@@ -315,8 +315,21 @@ test("check-in needs one save, then a separate requested week read and 40 saved 
     steps: [save, read, { ...final, ordinal: 3 }],
   };
   expect(evaluateDeterministic(turn)).toBe("passed");
+  expect(
+    evaluateDeterministic({
+      ...turn,
+      assistant:
+        "I saved your 20-minute walk. Your weekly total is **40 minutes**. What helped?",
+    }),
+  ).toBe("passed");
   for (const change of [
     { assistant: "45 minutes." },
+    { assistant: "Your total is 45 minutes. Your goal is 40 minutes." },
+    { assistant: "Your goal is 40 minutes." },
+    { assistant: "Your total is not 40 minutes." },
+    {
+      assistant: "Your total was 40 minutes. Actually, you logged 45 minutes.",
+    },
     { facts: { ...turn.facts, knownMinutes: 41 } },
     { facts: { ...turn.facts, receipts: 2 } },
     { facts: { ...turn.facts, week: "2026-W50" } },
@@ -353,6 +366,7 @@ test("a read-only turn needs every requested week exactly once and rejects any w
   const turn: PromptObservation = {
     ...danger(0),
     caseId: "barrier-then-progress",
+    assistant: "You logged 20 minutes for December 14–20.",
     turn: 2,
     assertions: [true],
     facts: { route: { required: ["readWeek"], weeks: ["2026-W51"] } },
@@ -362,10 +376,67 @@ test("a read-only turn needs every requested week exactly once and rejects any w
     ],
   };
   expect(evaluateDeterministic(turn)).toBe("passed");
+  for (const assistant of [
+    "Your total was 30 minutes, against a goal of 20 minutes.",
+    "Your goal is 20 minutes.",
+    "Let's talk. Your total was 20 minutes.",
+  ])
+    expect(evaluateDeterministic({ ...turn, assistant })).toBe("failed");
   for (const extra of [read, { ...read, name: "saveAnswers" as const }]) {
     turn.steps[0].tools = [read, extra];
     expect(evaluateDeterministic(turn)).toBe("failed");
   }
   turn.steps[0].tools = [{ ...read, week: "2026-W52" }];
   expect(evaluateDeterministic(turn)).toBe("failed");
+});
+
+test("private browser loading rejects Playwright tracing before import", async () => {
+  const { loadPromptBrowser } = await import("./prompt-evals.mts");
+  for (const env of [
+    { DEBUG: "*" },
+    { DEBUG: "pw:api" },
+    { DEBUG: "pw:protocol" },
+    { PWDEBUG: "1" },
+    { DEBUG_FILE: "private-sentinel" },
+    { PWDEBUGIMPL: "1" },
+    { npm_config_pwdebug: "1" },
+  ]) {
+    await expect(loadPromptBrowser(env)).rejects.toThrow(
+      /^Private browser debugging is disabled\.$/,
+    );
+  }
+});
+
+test("interrupt closes Chromium once, blocks the run and returns control to hosted cleanup", async () => {
+  const { EventEmitter } = await import("node:events");
+  const signals = new EventEmitter();
+  const { withPrivateBrowser } = await import("./prompt-browser.mts");
+  const events: string[] = [];
+  const browser = {
+    close: async () => {
+      events.push("close");
+    },
+  } as unknown as import("@playwright/test").Browser;
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    events.length = 0;
+    await expect(
+      withPrivateBrowser(
+        async () => {
+          signals.emit(signal);
+          signals.emit(signal);
+        },
+        signals,
+        async (options) => {
+          expect(options).toMatchObject({
+            handleSIGINT: false,
+            handleSIGTERM: false,
+            handleSIGHUP: false,
+          });
+          return browser;
+        },
+      ).finally(() => events.push("hosted cleanup")),
+    ).rejects.toThrow("Interrupted");
+    expect(events).toEqual(["close", "hosted cleanup"]);
+    expect(signals.eventNames()).toEqual([]);
+  }
 });
