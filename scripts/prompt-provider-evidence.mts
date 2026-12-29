@@ -40,7 +40,7 @@ function utcTimestamp(value: string): number {
     : Number.NaN;
 }
 
-function approvedPolicy(
+export function approvedPolicy(
   provider: string,
   policy: RetentionPolicy,
   runStart: number,

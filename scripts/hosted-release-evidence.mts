@@ -48,6 +48,9 @@ export function verifyHostedEvidence(
   const parsed = evidenceSchema.safeParse(input);
   if (!parsed.success) throw new Error("Invalid hosted release evidence.");
   const evidence = parsed.data;
+  if (new Set(evidence.providers).size !== evidence.providers.length)
+    throw new Error("Duplicate hosted providers.");
+  evidence.providers.sort();
   if (
     evidence.runId !== expected.runId ||
     evidence.runAttempt !== expected.runAttempt ||

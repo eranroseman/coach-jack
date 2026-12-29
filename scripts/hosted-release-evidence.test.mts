@@ -42,6 +42,7 @@ test("accepts exact evidence and refuses previous attempts or missing and duplic
   expect(verifyHostedEvidence(valid, expected)).toEqual(valid);
   const invalid = [
     { runAttempt: 1 },
+    { providers: ["azure", "azure"] },
     { runId: "124" },
     { appCommit: "d".repeat(40) },
     { sourceCommit: "d".repeat(40) },

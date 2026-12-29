@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import {
+  appendFile,
   cp,
   mkdir,
   mkdtemp,
@@ -17,6 +18,8 @@ import { isDeepStrictEqual, parseArgs, parseEnv } from "node:util";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
+const reviewKey = process.env.PILOT_REVIEW_API_KEY;
+delete process.env.PILOT_REVIEW_API_KEY;
 const { PILOT_CONVEX_ACCESS_TOKEN, PILOT_KILO_API_KEY } = process.env;
 const deploymentEnv = Object.fromEntries(
   [
@@ -633,6 +636,7 @@ async function main() {
       "check-config": { type: "boolean" },
       "browser-workers": { type: "string", default: "1" },
       "evidence-file": { type: "string" },
+      "prompt-evidence-file": { type: "string" },
       "build-only": { type: "boolean" },
       "verify-staged": { type: "boolean" },
       "prompt-evals": { type: "boolean" },
@@ -643,6 +647,22 @@ async function main() {
       "review-minutes": { type: "string" },
     },
   });
+  const promptFile = values["prompt-evidence-file"];
+  if (promptFile !== undefined) {
+    if (
+      !promptFile.trim() ||
+      !values["evidence-file"] ||
+      values["candidate-branch"] ||
+      values["app-source"] ||
+      values["review-minutes"] ||
+      values["browser-workers"] !== "1" ||
+      process.env.GITHUB_REF !== "refs/heads/main" ||
+      !process.env.GITHUB_SHA ||
+      process.env.GITHUB_SHA !== values["prompt-source"]
+    )
+      throw new Error("Prompt evidence requires a trusted main run.");
+    values["prompt-evals"] = true;
+  }
   let browserCaseIds = [];
   if (values["prompt-evals"]) {
     const { loadPromptBrowser } = await import("./prompt-evals.mts");
@@ -699,6 +719,8 @@ async function main() {
   const directory = await mkdtemp(
     join(tmpdir(), "coach-jack-hosted-acceptance-"),
   );
+  let diagnostic;
+  let promptOutcomes;
   let benchmark;
   let evidence;
   let browserEvidence;
@@ -708,6 +730,14 @@ async function main() {
   let browserMs = null;
   let inviteCleanupMs = 0;
   try {
+    if (promptFile) {
+      const { startPromptDiagnostic } = await import(
+        "./verify-prompt-evidence.mts"
+      );
+      if (revision.appCommit !== process.env.GITHUB_SHA)
+        throw new Error("Prompt candidate mismatch.");
+      diagnostic = startPromptDiagnostic(reviewKey, PILOT_KILO_API_KEY);
+    }
     await prepare(
       directory,
       revision?.appCommit,
@@ -916,9 +946,10 @@ async function main() {
           }
           if (capture) {
             const { checkPromptSuite } = await import("./prompt-evals.mts");
-            await checkPromptSuite(
+            promptOutcomes = await checkPromptSuite(
               {
                 candidate,
+                ...diagnostic?.hooks(candidate),
                 fixtures,
                 baseUrl,
                 accounts,
@@ -1008,6 +1039,7 @@ async function main() {
       gateway429: null,
     };
   } finally {
+    diagnostic?.close();
     const directoryCleanupStart = performance.now();
     try {
       await rm(directory, { recursive: true, force: true });
@@ -1016,6 +1048,14 @@ async function main() {
         const cleanupMs = Math.round(
           inviteCleanupMs + (performance.now() - directoryCleanupStart),
         );
+        if (diagnostic && process.env.GITHUB_STEP_SUMMARY) {
+          const { calibrationMs, promptCasesMs, providerLookupMs, reviewerMs } =
+            diagnostic.timing;
+          await appendFile(
+            process.env.GITHUB_STEP_SUMMARY,
+            `Prompt cases ${promptCasesMs} ms · provider lookup ${providerLookupMs} ms · review ${reviewerMs} ms · calibration during setup ${calibrationMs} ms\n`,
+          );
+        }
         console.log(
           "Hosted phase timing",
           JSON.stringify({
@@ -1025,16 +1065,23 @@ async function main() {
             fixtureProvisionMs,
             browserMs,
             cleanupMs,
+            ...diagnostic?.timing,
           }),
         );
       }
     }
   }
   if (evidenceFile) {
+    const promptEvidence = diagnostic?.project(evidence, promptOutcomes);
     await writeFile(evidenceFile, `${JSON.stringify(evidence)}\n`, {
       flag: "wx",
       mode: 0o600,
     });
+    if (promptFile && promptEvidence)
+      await writeFile(promptFile, `${JSON.stringify(promptEvidence)}\n`, {
+        flag: "wx",
+        mode: 0o600,
+      });
   }
   console.log("Hosted worker benchmark", JSON.stringify(benchmark));
 }
