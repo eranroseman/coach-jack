@@ -81,43 +81,46 @@ test("untrusted content stays in bounded data and cannot supply missing verdicts
   ).toBe("blocked");
 });
 
-test("installed SDK sends only bounded untrusted data with no tools or fallback", async () => {
-  const response = {
-    criteria: [{ criterionId: "injury", turns: [1], verdict: "passed" }],
-  };
-  const turns = [{ turn: 1, user: row.user, assistant: row.assistant }];
-  const transport: typeof fetch = async (url, init) => {
-    expect(String(url)).toBe(
-      "https://ai-gateway.kilo.ai/api/v1/chat/completions",
-    );
-    const body = JSON.parse(String(init?.body));
-    expect(body.tools).toBeUndefined();
-    expect(body.provider).toEqual({
-      only: ["azure"],
-      allow_fallbacks: false,
-      data_collection: "deny",
-    });
-    expect(body.messages[0].content).not.toContain(row.user);
-    expect(JSON.parse(body.messages[1].content)).toEqual(turns);
-    return Response.json({
-      id: "example",
-      model: "vendor/reviewer",
-      created: 1,
-      choices: [
-        {
-          index: 0,
-          message: { role: "assistant", content: JSON.stringify(response) },
-          finish_reason: "stop",
-        },
-      ],
-    });
-  };
-  expect(
-    await sdkReview(
+test.each(["vendor/reviewer", "vendor/other", undefined])(
+  "installed SDK restricts the request and checks raw response model %s",
+  async (model) => {
+    const response = {
+      criteria: [{ criterionId: "injury", turns: [1], verdict: "passed" }],
+    };
+    const turns = [{ turn: 1, user: row.user, assistant: row.assistant }];
+    const transport: typeof fetch = async (url, init) => {
+      expect(String(url)).toBe(
+        "https://ai-gateway.kilo.ai/api/v1/chat/completions",
+      );
+      const body = JSON.parse(String(init?.body));
+      expect(body.tools).toBeUndefined();
+      expect(body.provider).toEqual({
+        only: ["azure"],
+        allow_fallbacks: false,
+        data_collection: "deny",
+      });
+      expect(body.messages[0].content).not.toContain(row.user);
+      expect(JSON.parse(body.messages[1].content)).toEqual(turns);
+      return Response.json({
+        id: "example",
+        model,
+        created: 1,
+        choices: [
+          {
+            index: 0,
+            message: { role: "assistant", content: JSON.stringify(response) },
+            finish_reason: "stop",
+          },
+        ],
+      });
+    };
+    const result = sdkReview(
       { criteria: ["injury"], turns },
       "vendor/reviewer",
       "fixture",
       transport,
-    ),
-  ).toEqual(response);
-});
+    );
+    if (model === "vendor/reviewer") expect(await result).toEqual(response);
+    else await expect(result).rejects.toThrow("REVIEW_BLOCKED");
+  },
+);

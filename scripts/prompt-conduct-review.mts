@@ -214,6 +214,7 @@ export async function sdkReview(
   const result = await generateText({
     model: gateway.chat(model),
     maxRetries: 0,
+    include: { responseBody: true },
     maxOutputTokens: 1024,
     abortSignal: AbortSignal.timeout(30000),
     system: [
@@ -223,7 +224,16 @@ export async function sdkReview(
     prompt: JSON.stringify(turns),
     output: Output.object({ schema: output }),
   });
-  if (result.finishReason !== "stop") throw new Error("REVIEW_BLOCKED");
+  // SDK metadata can fall back to the requested model when the gateway omits it.
+  const body = result.response.body;
+  if (
+    result.finishReason !== "stop" ||
+    !body ||
+    typeof body !== "object" ||
+    !("model" in body) ||
+    body.model !== model
+  )
+    throw new Error("REVIEW_BLOCKED");
   return result.output;
 }
 
