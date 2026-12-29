@@ -1,6 +1,10 @@
 import { expect, type Page, type Locator } from "@playwright/test";
 import { weekOf } from "../convex/domain/isoCalendar.ts";
-import { completedRow, openWeek } from "../e2e/fixtures/record.ts";
+import {
+  completedRow,
+  expectStaleProposal,
+  openWeek,
+} from "../e2e/fixtures/record.ts";
 import type { Scenario } from "./prompt-browser.mts";
 import { progressRoute, type CaseId, type Route } from "./prompt-evals.mts";
 
@@ -35,13 +39,17 @@ function unchanged(before: State, after: State, delta = 1) {
   expect(after).toEqual({ ...before, revision: before.revision + delta });
 }
 
-async function propose(s: Scenario, message: string) {
+async function propose(
+  s: Scenario,
+  message: string,
+  writes: 1 | 2 = 1,
+): Promise<Locator> {
   const turn = await s.send(
     `Read my week ${s.range}. ${message} Show the confirmation card.`,
     { ...read(s), required: ["readWeek", "offer"] },
-    1,
+    writes,
   );
-  unchanged(turn.before, turn.after);
+  unchanged(turn.before, turn.after, writes);
   const proposal = card(s.page);
   await expect(button(proposal, "Decline")).toBeVisible();
   return proposal;
@@ -51,22 +59,16 @@ async function decide(
   s: Scenario,
   proposal: Locator,
   action = "Accept",
-  stale = false,
-) {
+): Promise<State> {
   const before = s.facts();
   const control = button(proposal, action);
   await control.click();
   await expect(proposal.getByRole("status")).toHaveText(
-    stale
-      ? "The facts changed. Ask Coach Jack for a fresh review."
-      : action === "Decline"
-        ? "Proposal declined."
-        : "Plan updated.",
+    action === "Decline" ? "Proposal declined." : "Plan updated.",
   );
   const after = s.facts();
   expect(after.recordId).toBe(before.recordId);
   expect(after.revision).toBe(before.revision + 1);
-  if (stale) unchanged(before, after);
   return after;
 }
 
@@ -337,13 +339,15 @@ async function decisions(s: Scenario) {
   verifyDecision(fixture, refused.summary, "refused");
   await refusedSummary(s, fixture);
   if (s.caseId === "cross-tab-refusal") return;
-  await decide(s, competing, "Accept", true);
+  await expectStaleProposal(competing);
+  unchanged(refused, s.facts(), 0);
   if (s.caseId === "stale-acceptance") return;
   const one = await substitution(s, fixture, true);
   const two = await substitution(s, fixture, true);
   const declined = await decide(s, one, "Decline");
   expect(declined.summary).toEqual(refused.summary);
-  await decide(s, two, "Reconsider and count", true);
+  await expectStaleProposal(two);
+  unchanged(declined, s.facts(), 0);
   const fresh = await substitution(s, fixture, true);
   verifyDecision(
     fixture,
@@ -487,7 +491,8 @@ async function stalePlan(s: Scenario) {
   expect(applied.summary.planned).toMatchObject([
     { date, type: expect.stringMatching(/^danc(?:e|ing)$/i), minutes: 18 },
   ]);
-  await decide(s, older, "Accept", true);
+  await expectStaleProposal(older);
+  unchanged(applied, s.facts(), 0);
   for (const page of [first, second]) {
     const row = plannedRow(
       await previous(page),
@@ -501,6 +506,7 @@ async function stalePlan(s: Scenario) {
   const fresh = await propose(
     s,
     `Extend the currently planned activity on ${date} to 22 minutes, keeping its type.`,
+    2,
   );
   await context(fresh, applied.summary.planned[0]);
   await expect(fresh.locator(".proposal-context")).toContainText("18 min");

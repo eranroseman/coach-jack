@@ -27,6 +27,14 @@ export async function signIn(
   return page;
 }
 
+export async function expectStaleProposal(card: Locator): Promise<void> {
+  await expect(card).toBeVisible();
+  await expect(card.getByRole("status")).toHaveText(
+    "The facts changed. Ask Coach Jack for a fresh review.",
+  );
+  await expect(card.getByRole("button")).toHaveCount(0);
+}
+
 export async function openWeek(page: Page, timeout?: number) {
   await page
     .getByRole("link", { name: "Week", exact: true })

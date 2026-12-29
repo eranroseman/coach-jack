@@ -769,12 +769,24 @@ test("a proposal removes deleted activity details even when an older action resu
   observed = { ...completed, proposal: oldProposal };
   await render();
   expect(container.textContent).toContain("Deleted activity private detail");
-  observed = { ...completed, proposal: { ...oldProposal, context: [] } };
+  observed = {
+    ...completed,
+    proposal: { ...oldProposal, state: "stale", context: [] },
+  };
   await render();
+  const assertStale = () => {
+    expect(
+      container.querySelector(".proposal [role=status]")?.textContent,
+    ).toBe("The facts changed. Ask Coach Jack for a fresh review.");
+    expect(container.querySelector(".proposal button")).toBeNull();
+    expect(container.querySelector("#proposal-warning")).toBeNull();
+  };
+  assertStale();
   expect(container.textContent).not.toContain(
     "Deleted activity private detail",
   );
   await act(async () => pending.resolve({ ...reply, proposal: oldProposal }));
+  assertStale();
   expect(container.textContent).not.toContain(
     "Deleted activity private detail",
   );

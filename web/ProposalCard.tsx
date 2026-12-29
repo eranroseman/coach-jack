@@ -1,5 +1,11 @@
 import { useMutation } from "convex/react";
-import { Fragment, useLayoutEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { api } from "../convex/_generated/api";
 import type { PlannedDraft } from "../convex/domain/outcomes";
 import type {
@@ -183,7 +189,14 @@ function Card({ recordId, proposal, onDecision }: Props) {
   const actions = useRef<HTMLDivElement>(null);
   const status = useRef<HTMLParagraphElement>(null);
   const focusResult = useRef(false);
-  const state = receipt?.state ?? (busy ? "pending" : proposal.state);
+  const state = receipt?.state ?? proposal.state;
+  const trackActions = useCallback((element: HTMLDivElement | null) => {
+    if (!element && submitting.current) {
+      focusResult.current =
+        actions.current?.contains(document.activeElement) ?? false;
+    }
+    actions.current = element;
+  }, []);
 
   useLayoutEffect(() => {
     if (state === "pending" || !focusResult.current) return;
@@ -244,7 +257,7 @@ function Card({ recordId, proposal, onDecision }: Props) {
       <p>{proposal.reason}</p>
       {state === "pending" && (
         <>
-          <div ref={actions} className="proposal-actions">
+          <div ref={trackActions} className="proposal-actions">
             <button
               className="button-primary"
               type="button"

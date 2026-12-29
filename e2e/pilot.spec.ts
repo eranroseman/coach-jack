@@ -14,6 +14,7 @@ import { reportedNumber, weekMatches, periodTotal } from "./progressReply";
 import {
   discardRecord,
   completedRow,
+  expectStaleProposal,
   logFromForm,
   openWeek,
   signIn,
@@ -352,10 +353,7 @@ test.describe("Shared week", () => {
     );
     await current.getByRole("button", { name: "Accept", exact: true }).click();
     await expect(current.getByRole("status")).toHaveText("Plan updated.");
-    await stale.getByRole("button", { name: "Accept", exact: true }).click();
-    await expect(stale.getByRole("status")).toHaveText(
-      "The facts changed. Ask Coach Jack for a fresh review.",
-    );
+    await expectStaleProposal(stale);
     const updated = await openWeek(first);
     await expect(
       updated
@@ -476,12 +474,7 @@ test.describe("Plan decisions", () => {
     }
     await decline.getByRole("button", { name: "Decline", exact: true }).click();
     await expect(decline.getByRole("status")).toHaveText("Proposal declined.");
-    await competing
-      .getByRole("button", { name: "Accept", exact: true })
-      .click();
-    await expect(competing.getByRole("status")).toHaveText(
-      "The facts changed. Ask Coach Jack for a fresh review.",
-    );
+    await expectStaleProposal(competing);
 
     const fresh = await second.context().newPage();
     await fresh.goto(pilotUrl.href);

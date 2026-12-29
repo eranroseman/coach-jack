@@ -79,6 +79,22 @@ test.each(["accept", "decline"] as const)(
       expect(document.activeElement).toBe(button);
       expect(button.getAttribute("aria-disabled")).toBe("true");
       expect(outcome?.textContent).toBe("Saving proposal decision…");
+      if (decision === "accept") {
+        await act(async () =>
+          root.render(
+            <ProposalCard
+              recordId={recordId}
+              proposal={{ ...proposal, state: "stale" }}
+            />,
+          ),
+        );
+        expect(container.querySelector("button")).toBeNull();
+        expect(outcome?.textContent).toBe(
+          "The facts changed. Ask Coach Jack for a fresh review.",
+        );
+        expect(respond).toHaveBeenCalledTimes(1);
+        expect(document.activeElement).toBe(outcome);
+      }
       await act(async () =>
         resolve({
           proposalId: proposal.id,
