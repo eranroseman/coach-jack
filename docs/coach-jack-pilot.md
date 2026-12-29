@@ -182,6 +182,24 @@ Keep test accounts, Google redirect and callback checks, and signed-in Coach
 turns on the disposable hosted suite. The live check creates no session or
 record and sends no history or tool definitions. On a new live deployment, stage and activate the revision that passed hosted acceptance, then run live verification before serving Coach.
 
+The release workflow uses the same prompt commands through the live operator
+adapter. Under the production lock, it reads status and checks the verified
+prior activation and revision against the live head. The configured model
+and provider set must match the approved selection. When the active bytes and
+selection already match, it verifies that activation directly. Otherwise it
+stages the exact approved source commit, checks the fingerprint and publishes
+with the prior activation as the compare-and-set expectation. The review,
+target, expected activation and staged revision determine a stable request ID
+for the same submission.
+
+Live verification must return the exact deployment, activation, revision and
+fingerprint before a release records the new activation. If verification
+fails after publish, the prior verified receipt remains the rollback
+reference. Recheck live status and reconcile the observed activation against
+that receipt before taking another action. Use the prior compatible approval
+for rollback, pass the observed current activation as `--expect`, and run
+`verify-live` with the activation ID returned by rollback.
+
 For a rollback, select an earlier activation with approval for the same revision
 and current model selection. If fresh evidence is required, evaluate the
 earlier source again and use `publish` against its staged revision with the
