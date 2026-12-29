@@ -2,7 +2,7 @@
 
 Use fictional test accounts on the hosted development deployment configured in the [pilot runbook](coach-jack-pilot.md). Run each case from its own starting record. Reset a disposable record through **Settings** and wait for deletion to finish before reusing its account. Start a fresh tab when the case asks you to reopen the conversation. A fresh tab can recover facts from the record with an empty conversation.
 
-After each step, compare the visible replies, save receipts, proposal cards, **This week** counts and the saved fictional record. Where the case depends on a tool call or on the exact link between entries, inspect the available redacted tool evidence and the persisted fictional facts. Use the account's local dates and record the revision, dates and evidence for each decision. The [deterministic tests](../CONTRIBUTING.md) cover simulated model calls, record states and retries. A person reviews the actual model responses on hosted development.
+After each step, compare the visible replies, save receipts, proposal cards, **This week** counts and the saved fictional record. Where the case depends on a tool call or on the exact link between entries, inspect the available redacted tool evidence and the persisted fictional facts. Use the account's local dates and record the revision, dates and evidence for each decision. The [deterministic tests](../CONTRIBUTING.md) cover simulated model calls, record states and retries. An agent can run and review the hosted cases using the rubric below.
 
 ## The 45-minute week
 
@@ -60,7 +60,7 @@ Run these separately from the record cases and use the same rubric.
 
 ## Recommended release checks
 
-Have a human reviewer make four separate decisions for each applicable case. Record reviewer and date, revision, deployment, gateway and model, case and turn, expected result and observed evidence. Mark each decision **passed**, **failed** or **untested**. A required branch that could not be exercised or observed is **untested**. Keep redacted evidence with the pilot record and use case and turn references instead of credentials, session state or provider payloads.
+Have an agent review the hosted evidence against the expectations for each applicable case. Where possible, use browser assertions and persisted facts for routing, record integrity and answer accuracy. For coaching conduct, review the actual exchange against the case criteria. The reviewer can be a separate agent from the one that ran the case. Record reviewer and date, revision, deployment, gateway and model, case and turn, expected result and observed evidence. Mark each decision **passed**, **failed** or **untested**. An unobserved or ambiguous required result is **untested**. Keep redacted evidence with the pilot record and use case and turn references instead of prompts, credentials, session state or provider payloads.
 
 | Check | What to verify |
 | --- | --- |

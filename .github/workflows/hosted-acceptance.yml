@@ -1,0 +1,39 @@
+name: Hosted acceptance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hosted-acceptance
+  cancel-in-progress: false
+
+jobs:
+  acceptance:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: hosted-acceptance
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run acceptance:hosted
+        env:
+          PILOT_CONVEX_PROJECT: ${{ vars.PILOT_CONVEX_PROJECT }}
+          PILOT_CONVEX_ACCESS_TOKEN: ${{ secrets.PILOT_CONVEX_ACCESS_TOKEN }}
+          PILOT_KILO_API_KEY: ${{ secrets.PILOT_KILO_API_KEY }}
+          PILOT_COACH_MODEL: ${{ vars.PILOT_COACH_MODEL }}
+          PILOT_INBOX_DOMAIN: ${{ vars.PILOT_INBOX_DOMAIN }}
+          PILOT_RESEND_READ_KEY: ${{ secrets.PILOT_RESEND_READ_KEY }}
+          PILOT_RESEND_SEND_KEY: ${{ secrets.PILOT_RESEND_SEND_KEY }}
+          PILOT_REMINDER_FROM: ${{ vars.PILOT_REMINDER_FROM }}
