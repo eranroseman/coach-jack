@@ -61,9 +61,9 @@ function CoachingRecord() {
             ))}
           </nav>
           <div hidden={page !== "Coach"}><Coach recordId={record.recordId} /></div>
-          <div className="week-layout" hidden={page !== "This week"}>
-            {page === "This week" && <ThisWeek key={record.recordId} {...record} />}
-            <ActivityForm key={record.recordId} {...record} save={save} />
+          <div key={record.recordId} className="week-layout" hidden={page !== "This week"}>
+            {page === "This week" && <ThisWeek {...record} />}
+            <ActivityForm {...record} save={save} />
           </div>
         </>
       )}

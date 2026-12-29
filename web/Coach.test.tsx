@@ -92,8 +92,14 @@ test("weekly data opens on demand, navigation keeps the chat and signing out dis
     const [coach, week] = container.querySelectorAll<HTMLButtonElement>("nav button");
     await act(async () => week.click());
     expect(queries).toHaveBeenCalledWith("weekly:get");
+    expect(container.querySelectorAll("#this-week-heading")).toHaveLength(1);
+    container.querySelector<HTMLInputElement>('input[name="type"]')!.value = "Walk";
     await act(async () => coach.click());
+    expect(container.querySelector("#this-week-heading")).toBeNull();
     expect(container.querySelector("textarea")!.value).toBe("private draft");
+    await act(async () => week.click());
+    expect(container.querySelectorAll("#this-week-heading")).toHaveLength(1);
+    expect(container.querySelector<HTMLInputElement>('input[name="type"]')!.value).toBe("Walk");
     viewer.status = "signedOut";
     await render();
     expect(container.querySelector("textarea")).toBeNull();
