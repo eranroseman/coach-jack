@@ -207,8 +207,22 @@ async function prepare(
     };
   }
 
-  if (change.kind === "linkActivity") {
-    const { activityId, basis, condition } = change;
+  if (
+    change.kind === "linkActivity" ||
+    change.kind === "reconsiderSubstitution"
+  ) {
+    const { activityId } = change;
+    const declineId =
+      change.kind === "reconsiderSubstitution" ? change.declineId : undefined;
+    if (
+      declineId &&
+      (await currentDecline(ctx, recordId, change))?._id !== declineId
+    )
+      throw new ConvexError("STALE_SUBSTITUTION_DECLINE");
+    const basis =
+      change.kind === "linkActivity" ? change.basis : "substitution";
+    const condition =
+      change.kind === "linkActivity" ? change.condition : undefined;
     if (planned.state !== "active") throw new ConvexError("SKIPPED_ACTIVITY");
     const activity = await requireCompleted(ctx, recordId, activityId);
     const claimed = await completedLink(ctx, recordId, activityId);
@@ -245,7 +259,7 @@ async function prepare(
       throw new ConvexError("INCOMPATIBLE_LINK");
     return {
       change:
-        decision.basis === "fallback"
+        change.kind === "linkActivity" && decision.basis === "fallback"
           ? { ...change, condition: decision.condition }
           : change,
       review,
@@ -258,6 +272,7 @@ async function prepare(
           activityId,
           decision,
         });
+        if (declineId) await ctx.db.delete("declinedSubstitutions", declineId);
         return {};
       },
     };
@@ -350,7 +365,10 @@ async function view(
         prior && (await ctx.db.get("activities", prior.activityId));
       if (previous?.recordId === recordId)
         review.push(completedReview("Currently linked to", previous));
-      if (change.kind === "linkActivity") {
+      if (
+        change.kind === "linkActivity" ||
+        change.kind === "reconsiderSubstitution"
+      ) {
         const completed = await ctx.db.get("activities", change.activityId);
         if (completed?.recordId === recordId)
           review.push(completedReview("Completed ·", completed));
@@ -461,7 +479,11 @@ export const respond = mutation({
     proposalId: v.id("proposals"),
     decision: v.union(v.literal("accept"), v.literal("decline")),
     reviewedKind: v.optional(
-      v.union(v.literal("unskipActivity"), v.literal("unlinkActivity")),
+      v.union(
+        v.literal("unskipActivity"),
+        v.literal("unlinkActivity"),
+        v.literal("reconsiderSubstitution"),
+      ),
     ),
   },
   returns: v.object({ proposalId: v.id("proposals"), state: closedState }),
@@ -481,11 +503,17 @@ export const respond = mutation({
       return close(ctx, record, proposalId, "retired");
     const { change } = proposal;
     const substitution = ordinarySubstitution(change);
-    if (decision === "decline" && !substitution)
+    if (
+      decision === "decline" &&
+      !substitution &&
+      change.kind !== "reconsiderSubstitution"
+    )
       return close(ctx, record, proposalId, "declined");
     if (
       decision === "accept" &&
-      (change.kind === "unskipActivity" || change.kind === "unlinkActivity") &&
+      (change.kind === "unskipActivity" ||
+        change.kind === "unlinkActivity" ||
+        change.kind === "reconsiderSubstitution") &&
       reviewedKind !== change.kind
     ) {
       throw new ConvexError("PROPOSAL_REVIEW_REQUIRED");
@@ -508,7 +536,29 @@ export const respond = mutation({
       await rememberDecline(ctx, recordId, substitution, turn._id);
       return close(ctx, record, proposalId, "declined");
     }
-    const { apply, weeks } = await prepare(ctx, record, change);
+    const { apply, weeks } = await prepare(ctx, record, change).catch(
+      (error: unknown) => {
+        if (
+          error instanceof ConvexError &&
+          error.data === "STALE_SUBSTITUTION_DECLINE"
+        )
+          return { apply: null, weeks: [] };
+        throw error;
+      },
+    );
+    if (!apply)
+      return close(
+        ctx,
+        record,
+        proposalId,
+        decision === "decline" ? "declined" : "stale",
+      );
+    if (decision === "decline" && change.kind === "reconsiderSubstitution") {
+      const result = await rememberDecline(ctx, recordId, change, turn._id);
+      // A fresh decision still invalidates competing cards if the stored refusal stays as-is.
+      if (result !== "declined") await bumpWeeks(ctx, recordId, weeks);
+      return close(ctx, record, proposalId, "declined");
+    }
     const counts = await apply();
     await bumpWeeks(ctx, recordId, weeks);
     await recomputeDue(ctx, recordId, Date.now());

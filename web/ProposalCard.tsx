@@ -110,6 +110,13 @@ function Change({ change }: { change: PlanChange }) {
           stay saved.
         </p>
       );
+    case "reconsiderSubstitution":
+      return (
+        <p>
+          Count this completed activity toward the plan and clear the previous
+          refusal.
+        </p>
+      );
     case "linkActivity":
       return (
         <p>
@@ -202,7 +209,9 @@ function Card({ recordId, proposal, onDecision }: Props) {
         proposalId: proposal.id,
         decision,
         ...(decision === "accept" &&
-          (kind === "unskipActivity" || kind === "unlinkActivity") && {
+          (kind === "unskipActivity" ||
+            kind === "unlinkActivity" ||
+            kind === "reconsiderSubstitution") && {
             reviewedKind: kind,
           }),
       });
@@ -241,7 +250,9 @@ function Card({ recordId, proposal, onDecision }: Props) {
               aria-disabled={busy || undefined}
               onClick={() => void decide("accept")}
             >
-              Accept
+              {proposal.change.kind === "reconsiderSubstitution"
+                ? "Reconsider and count"
+                : "Accept"}
             </button>
             <button
               type="button"

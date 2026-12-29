@@ -59,6 +59,12 @@ const change = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("skipActivity"), plannedId }),
   z.object({ kind: z.literal("unskipActivity"), plannedId }),
   z.object({ kind: z.literal("unlinkActivity"), plannedId, activityId: text }),
+  z.object({
+    kind: z.literal("reconsiderSubstitution"),
+    plannedId,
+    activityId: text,
+    declineId: text,
+  }),
   z.object({ kind: z.literal("removePlannedActivity"), plannedId }),
   z.object({
     kind: z.literal("linkActivity"),

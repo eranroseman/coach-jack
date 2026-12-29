@@ -232,6 +232,10 @@ test.each([
     "unlinkActivity",
     "Remove this link. The completed activity and its minutes stay saved.",
   ],
+  [
+    "reconsiderSubstitution",
+    "Count this completed activity toward the plan and clear the previous refusal.",
+  ],
 ] as const)("reviews and submits %s", async (kind, copy) => {
   const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
@@ -239,6 +243,7 @@ test.each([
   const root = createRoot(container);
   const recordId = "record" as Id<"records">;
   const plannedId = "planned" as Id<"plannedActivities">;
+  const activityId = "activity" as Id<"activities">;
   const proposal: ProposalView = {
     id: "proposal" as Id<"proposals">,
     state: "pending",
@@ -246,13 +251,23 @@ test.each([
     change:
       kind === "unskipActivity"
         ? { kind, plannedId }
-        : { kind, plannedId, activityId: "activity" as Id<"activities"> },
+        : kind === "reconsiderSubstitution"
+          ? {
+              kind,
+              plannedId,
+              activityId,
+              declineId: "decline" as Id<"declinedSubstitutions">,
+            }
+          : { kind, plannedId, activityId },
     review: [
       { label: "Planned", day: { date: "2026-12-18" }, details: ["Walk"] },
-      ...(kind === "unlinkActivity"
+      ...(kind !== "unskipActivity"
         ? [
             {
-              label: "Currently linked to Entry #3",
+              label:
+                kind === "unlinkActivity"
+                  ? "Currently linked to Entry #3"
+                  : "Completed · Entry #3",
               day: { date: "2026-12-19" },
               details: ["Dance", "25 min"],
             },
@@ -278,11 +293,17 @@ test.each([
     ).toEqual(
       kind === "unlinkActivity"
         ? ["Planned", "Currently linked to Entry #3"]
-        : ["Planned"],
+        : kind === "reconsiderSubstitution"
+          ? ["Planned", "Completed · Entry #3"]
+          : ["Planned"],
     );
-    await act(async () =>
-      container.querySelector<HTMLButtonElement>("button")!.click(),
+    const accept = Array.from(container.querySelectorAll("button")).find(
+      (button) =>
+        button.textContent ===
+        (kind === "reconsiderSubstitution" ? "Reconsider and count" : "Accept"),
     );
+    expect(accept).toBeDefined();
+    await act(async () => accept!.click());
     expect(respond).toHaveBeenCalledExactlyOnceWith({
       recordId,
       proposalId: proposal.id,

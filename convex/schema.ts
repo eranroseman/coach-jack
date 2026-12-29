@@ -71,6 +71,12 @@ export const planChange = v.union(
     plannedId,
     activityId: v.id("activities"),
   }),
+  v.object({
+    kind: v.literal("reconsiderSubstitution"),
+    plannedId,
+    activityId: v.id("activities"),
+    declineId: v.id("declinedSubstitutions"),
+  }),
   v.object({ kind: v.literal("removePlannedActivity"), plannedId }),
   v.object({
     kind: v.literal("linkActivity"),

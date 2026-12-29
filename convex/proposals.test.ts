@@ -41,7 +41,10 @@ async function setup() {
   const respond = (
     { id }: ProposalView,
     decision: "accept" | "decline" = "accept",
-    reviewedKind?: "unskipActivity" | "unlinkActivity",
+    reviewedKind?:
+      | "unskipActivity"
+      | "unlinkActivity"
+      | "reconsiderSubstitution",
   ) =>
     alice.mutation(api.proposals.respond, {
       recordId,
@@ -1093,6 +1096,164 @@ test("a declined substitution persists across tabs and follows a moved plan", as
   expect((await summary()).knownMinutes).toBe(45);
   expect((await summary(destination)).knownMinutes).toBe(0);
 });
+
+async function setupReconsideration(olderFirst = false) {
+  const fixture = await setup();
+  const { alice, t, turn, link, offer, respond } = fixture;
+  const fresh = { ...turn, conversationId: "fresh" };
+  const other = { ...turn, conversationId: "other" };
+  const reserve = (tab: typeof turn) =>
+    alice.mutation(internal.coachTurns.reserve, {
+      ...tab,
+      sequence: 1,
+      consentVersion: 1,
+    });
+  if (olderFirst) {
+    await reserve(fresh);
+    vi.setSystemTime(new Date("2026-12-20T12:00:01Z"));
+    await fixture.advance("refusal");
+  }
+  await respond(
+    await offer(link, olderFirst ? "refusal" : turn.turnId),
+    "decline",
+  );
+  if (!olderFirst) await reserve(fresh);
+  await reserve(other);
+  const {
+    declinedSubstitutions: [pair],
+  } = await alice.query(internal.coachTurns.week, {
+    ...fresh,
+    week,
+    asOf: activity.date,
+  });
+  const change = { kind: "reconsiderSubstitution", ...pair } as const;
+  const reconsider = (tab = fresh, declineId = pair.declineId) =>
+    alice.mutation(internal.proposals.offer, {
+      ...tab,
+      reason: "Count the dance toward Friday's walk",
+      change: { ...change, declineId },
+    });
+  const refusals = () =>
+    t.run(({ db }) => db.query("declinedSubstitutions").collect());
+  return { ...fixture, fresh, other, pair, reconsider, refusals };
+}
+
+test("reconsideration applies only the exact current refusal on approval", async () => {
+  const {
+    alice,
+    t,
+    recordId,
+    mondayId,
+    danceId,
+    fridayId,
+    fresh,
+    other,
+    pair,
+    reconsider,
+    refusals,
+    respond,
+    summary,
+  } = await setupReconsideration();
+  const [refusal] = await refusals();
+  const wrongId = await t.run(({ db }) =>
+    db.insert("declinedSubstitutions", {
+      recordId,
+      plannedId: mondayId,
+      activityId: danceId,
+      sourceTurnId: refusal.sourceTurnId,
+    }),
+  );
+  await expect(reconsider(fresh, wrongId)).rejects.toThrow(
+    "STALE_SUBSTITUTION_DECLINE",
+  );
+  await t.run(({ db }) => db.delete("declinedSubstitutions", wrongId));
+
+  const card = await reconsider();
+  expect(card.review).toMatchObject([
+    { label: "Planned", day: { date: "2026-12-18" } },
+    {
+      label: expect.stringMatching(/^Completed ·/),
+      day: { date: "2026-12-19" },
+    },
+  ]);
+  const competing = await reconsider(other);
+  expect(await refusals()).toMatchObject([{ _id: pair.declineId }]);
+  const friday = async () =>
+    (await summary()).planned.find(({ id }) => id === fridayId);
+  expect((await friday())?.outcome).toMatchObject({ status: "unknown" });
+  await expect(respond(card)).rejects.toThrow("PROPOSAL_REVIEW_REQUIRED");
+  const preview = () => alice.query(api.records.previewDeletion, { recordId });
+  const before = await preview();
+  expect((await respond(card, "accept", "reconsiderSubstitution")).state).toBe(
+    "applied",
+  );
+  expect((await preview()).revision).toBe(before.revision + 1);
+  expect((await friday())?.outcome).toEqual({
+    status: "fulfilled",
+    activityId: danceId,
+  });
+  expect(await refusals()).toHaveLength(0);
+  expect(await summary()).toMatchObject({
+    knownMinutes: 45,
+    activities: expect.arrayContaining([
+      expect.objectContaining({ id: danceId }),
+    ]),
+  });
+  expect(
+    (await respond(competing, "accept", "reconsiderSubstitution")).state,
+  ).toBe("stale");
+});
+
+test("reconsideration checks the refusal again when review versions still match", async () => {
+  const { t, reconsider, refusals, respond, summary } =
+    await setupReconsideration();
+  const card = await reconsider();
+  const [{ _id, _creationTime, ...refusal }] = await refusals();
+  const replacement = await t.run(async ({ db }) => {
+    await db.delete("declinedSubstitutions", _id);
+    return db.insert("declinedSubstitutions", refusal);
+  });
+
+  expect((await respond(card, "accept", "reconsiderSubstitution")).state).toBe(
+    "stale",
+  );
+  expect(await refusals()).toMatchObject([{ _id: replacement }]);
+  expect(await summary()).toMatchObject({
+    knownMinutes: 45,
+    counts: { unknown: 1 },
+  });
+});
+
+test.each([false, true])(
+  "declining reconsideration preserves the refusal and stales competing cards (older turn: %s)",
+  async (olderFirst) => {
+    if (olderFirst) {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      vi.setSystemTime(new Date("2026-12-20T12:00:00Z"));
+    }
+    const { other, pair, reconsider, refusals, respond, summary } =
+      await setupReconsideration(olderFirst);
+    const card = await reconsider();
+    const competing = await reconsider(other);
+    const [before] = await refusals();
+
+    expect((await respond(card, "decline")).state).toBe("declined");
+    const after = await refusals();
+    expect(after.map(({ _id }) => _id)).toEqual([pair.declineId]);
+    if (olderFirst) expect(after).toEqual([before]);
+    else expect(after[0].sourceTurnId).not.toBe(before.sourceTurnId);
+    expect(
+      (await respond(competing, "accept", "reconsiderSubstitution")).state,
+    ).toBe("stale");
+    expect(await summary()).toMatchObject({
+      knownMinutes: 45,
+      counts: { unknown: 1 },
+    });
+  },
+);
 
 test("retired and stale declines leave no refusal", async () => {
   const { alice, t, recordId, advance, offer, respond, link } = await setup();
