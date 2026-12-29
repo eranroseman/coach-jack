@@ -11,7 +11,7 @@ These definitions apply to **Week** and to the coach’s weekly summaries. A com
 | Skipped   | The person said they skipped it.                                                                    |
 | Unknown   | There is no linked entry, a linked attempt has no reported duration, or the link no longer matches. |
 
-An ordinary attempt fulfills the plan when it matches the planned activity type, reaches the planned duration and matches the planned intensity if intensity was reported. An agreed fallback fulfills the plan when its condition applies and the attempt meets the fallback’s own duration threshold. An accepted substitution fulfills the plan while the accepted activity details stay unchanged, even if minutes were unreported.
+An ordinary attempt fulfills the plan when it matches the planned activity type, reaches the planned duration and matches the planned intensity if intensity was reported. An agreed fallback fulfills the plan when its condition applies and the attempt matches the fallback’s activity type and meets its duration threshold. An accepted substitution fulfills the plan while the accepted activity details stay unchanged, even if minutes were unreported.
 
 A planned activity that moves to another week counts only in the latest agreed week, even if the day is still open. The original week shows it as rescheduled.
 

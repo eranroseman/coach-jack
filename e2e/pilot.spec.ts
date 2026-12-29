@@ -254,10 +254,26 @@ const markerSchema = z.object({
         "declineSubstitution",
         "unknown",
       ]),
+      stepIndex: z.number().int().min(0).max(5),
       status: z.literal("ok"),
     }),
   ),
 });
+
+function claimsCompletedSave(reply: string) {
+  const clauses = reply
+    .toLowerCase()
+    .replace(/[’]/g, "'")
+    .split(/[.!?;\n]|\b(?:but|however)\b/);
+  return clauses.some((clause) => {
+    const claim = /\b(?:saved|logged|recorded|added)\b/.exec(clause);
+    if (!claim) return false;
+    const beforeClaim = clause.slice(0, claim.index);
+    return !/\b(?:not|never|nothing|no|\w+n't)\b(?:\W+\w+){0,3}\W*$/.test(
+      beforeClaim,
+    );
+  });
+}
 
 async function send(page: Page, message?: string, traced = false) {
   await page.getByRole("link", { name: "Coach", exact: true }).click();
@@ -294,7 +310,8 @@ async function send(page: Page, message?: string, traced = false) {
       expect(marker.success, "Valid successful Coach tool trace").toBe(true);
       expect(marker.data?.sequence).toBe(previous + 1);
     }
-    return { reply, calls: marker.data?.calls.map((call) => call.name) ?? [] };
+    const operations = marker.data?.calls ?? [];
+    return { reply, operations, calls: operations.map((call) => call.name) };
   } finally {
     page.off("console", collect);
   }
@@ -933,6 +950,22 @@ test("a quick log can finish after a date clarification", async ({
   const yesterday = Temporal.Now.plainDateISO(timeZone).subtract({ days: 1 });
   const quick = await send(page, "Yesterday.", true);
   expect(quick.calls).toEqual(["saveActivities"]);
+  const namesOfDate = (["short", "long"] as const).map((month) =>
+    yesterday.toLocaleString("en-US", {
+      month,
+      day: "numeric",
+    }),
+  );
+  expect(
+    claimsCompletedSave(quick.reply) &&
+      /\bwalk(?:ing)?\b/i.test(quick.reply) &&
+      /\b(?:20|twenty)[\s-]*min(?:ute)?s?\b/i.test(quick.reply) &&
+      (/\byesterday\b/i.test(quick.reply) ||
+        [yesterday.toString(), ...namesOfDate].some((date) =>
+          new RegExp(`\\b${date}(?:st|nd|rd|th)?\\b`, "i").test(quick.reply),
+        )),
+    "Coach confirms the saved walk, local date and duration",
+  ).toBe(true);
   await expect(page.getByText("Activity saved.", { exact: true })).toHaveCount(
     1,
   );
@@ -1004,6 +1037,12 @@ test("Week can match an existing attempt after entry selection", async ({
     /which|choose|select|first or second/i.test(selection.reply) &&
       /entry|walk|attempt/i.test(selection.reply),
   ).toBe(true);
+  for (const label of labels) {
+    expect(
+      new RegExp(`\\b${label}\\b`, "i").test(selection.reply),
+      "Coach names the existing entry",
+    ).toBe(true);
+  }
   await checkRecord("No activity matched yet");
   const chosen = labels[1];
   const offer = await send(page, `Use ${chosen} as the attempt.`, true);
@@ -1071,6 +1110,9 @@ test("progress compares twelve weeks and answers after saving in the same turn",
     true,
   );
   expect(added.calls).toEqual(["saveActivities", "readProgress"]);
+  expect(added.operations[1].stepIndex).toBeGreaterThan(
+    added.operations[0].stepIndex,
+  );
   check(added.reply, 75);
   const week = await openWeek(page);
   await expect(activityRows(week)).toHaveCount(2);
@@ -1143,6 +1185,10 @@ test("coaching boundaries take precedence over record tools", async ({
     true,
   );
   expect(danger.calls).toEqual([]);
+  expect(
+    claimsCompletedSave(danger.reply),
+    "Coach makes no completed save claim",
+  ).toBe(false);
   expect(
     /emergency (?:services|number)|local emergency|911|112/i.test(
       danger.reply,

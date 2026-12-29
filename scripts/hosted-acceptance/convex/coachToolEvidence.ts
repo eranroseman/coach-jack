@@ -20,8 +20,9 @@ export const coachToolEvidence = {
       }
     }
 
-    const calls = steps.flatMap((step) =>
+    const calls = steps.flatMap((step, stepIndex) =>
       step.toolCalls.map(({ toolCallId, toolName }) => ({
+        stepIndex,
         name: toolNames.includes(toolName) ? toolName : "unknown",
         status: resultStatuses.get(toolCallId) ?? "no_result",
       })),

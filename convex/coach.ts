@@ -360,8 +360,8 @@ export const sendTurn = action({
         tools,
         stopWhen: isStepCount(6),
       });
-      coachToolEvidence.onTurn?.(sequence, result.steps, Object.keys(tools));
       reply = result.text.trim();
+      coachToolEvidence.onTurn?.(sequence, result.steps, Object.keys(tools));
     } catch {
       // Never propagate SDK exceptions, which may include the entire prompt.
     }

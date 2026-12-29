@@ -76,9 +76,9 @@ test("only the disposable Coach evidence adapter emits tool order", async () => 
     expect(marker).toEqual({
       sequence: 2,
       calls: [
-        { name: "saveActivities", status: "ok" },
-        { name: "readProgress", status: "unavailable" },
-        { name: "unknown", status: "no_result" },
+        { stepIndex: 0, name: "saveActivities", status: "ok" },
+        { stepIndex: 0, name: "readProgress", status: "unavailable" },
+        { stepIndex: 1, name: "unknown", status: "no_result" },
       ],
     });
     expect(emptyMarker).toEqual({ sequence: 3, calls: [] });
