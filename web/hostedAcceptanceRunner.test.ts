@@ -28,6 +28,25 @@ test("the hosted workflow checks configuration before installing packages or Chr
   );
 });
 
+test("the PR browser job executes Chromium without hosted credentials", async () => {
+  const workflow = await readFile(".github/workflows/tests.yml", "utf8");
+  const browser = workflow.match(
+    / {2}browser-smoke:\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\n|$)/,
+  )?.[0];
+  const web = workflow.match(
+    / {2}web:\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\n|$)/,
+  )?.[0];
+  expect(workflow).toMatch(/permissions:\s+contents: read/);
+  expect(web).toContain("run: npm run verify");
+  expect(browser).toBeDefined();
+  expect(browser).toMatch(/timeout-minutes:\s*4/);
+  expect(browser).toMatch(
+    /npm ci[\s\S]+playwright install --with-deps chromium[\s\S]+npm run acceptance:local/,
+  );
+  expect(browser).toMatch(/persist-credentials:\s*false/);
+  expect(browser).not.toMatch(/secrets\.|environment:/);
+});
+
 test("configuration preflight reports invalid and missing setting names without their values", () => {
   const result = spawnSync(
     process.execPath,

@@ -4,16 +4,25 @@ Run hosted acceptance on a dedicated Convex cloud development deployment with fi
 
 ## Verify locally
 
-From the repository root, run:
+From the repository root, run the same commands as the PR checks:
 
 ```sh
 npm ci
 npm run verify
-npm run verify:acceptance
-npm run e2e:pilot -- --list
+npx playwright install --with-deps chromium
+npm run acceptance:local
 ```
 
-The first verification covers the deterministic Convex and web tests, TypeScript, and the frontend build. `verify:acceptance` generates Convex bindings against an anonymous local backend, then type-checks and builds the same staged app used by hosted acceptance. Its first run may download the local Convex backend. Playwright listing discovers the hosted cases without a browser or hosted settings.
+`verify` covers the deterministic Convex and web tests, TypeScript, and the frontend build. `acceptance:local` starts a fresh loopback-only Convex backend, stages the app, and runs both Chromium smoke paths without hosted settings. Its first run may download the local Convex backend. To troubleshoot only staging, run `npm run verify:acceptance`.
+
+Run `acceptance:local` on Linux or macOS; the disposable backend uses loopback ports. The PR workflow runs it on Ubuntu.
+
+After the first PR run of this workflow completes, record its duration and build a baseline from 25 completed PR runs containing both `web` and `browser-smoke`. Start with recent candidates, then use `gh run view` to confirm each includes both jobs and use the run's `createdAt` and `updatedAt` for event-to-completion duration. Compute nearest-rank p95 as the sorted duration at index `ceil(0.95 × n) - 1` (for 25 runs, index 23). Keep the browser check enabled and investigate browser installation, Convex download, or runner startup if p95 is 120 seconds or more.
+
+```sh
+gh run list --workflow tests.yml --event pull_request --limit 100
+gh run view <run-id> --json jobs,createdAt,updatedAt
+```
 
 For a local UI and callback routing check, use a fresh checkout and start `npx convex dev` in anonymous local mode. Select the local, account-free option if prompted. Set the local deployment's required `AUTH_GOOGLE_CLIENT_ID` and `AUTH_GOOGLE_CLIENT_SECRET` to fictional placeholders via `npx convex env set` and let the watcher push again. Run `npm run dev` in another terminal and open Vite's URL. The sign-in page should offer **Continue with Google**. A request to the local HTTP Actions URL (typically `http://127.0.0.1:3211`) at `/oauth/google/callback` with no parameters should return the callback error instead of the static page. Placeholders suffice for route checks.
 
