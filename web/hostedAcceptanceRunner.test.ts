@@ -4,7 +4,88 @@ import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+
+test("only the disposable Coach evidence adapter emits tool order", async () => {
+  const production = await import("../convex/coachToolEvidence");
+  // The staged app type-checks this test, but the adapter has been copied
+  // over the production module there.
+  const adapterPath = "../scripts/hosted-acceptance/convex/coachToolEvidence";
+  const disposable: typeof production = await import(adapterPath);
+  expect(production.coachToolEvidence.onTurn).toBeUndefined();
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  try {
+    const save = {
+      type: "tool-call",
+      toolName: "saveActivities",
+      toolCallId: "private-save-id",
+      input: "private-tool-input",
+    } as const;
+    const progress = {
+      ...save,
+      toolName: "readProgress",
+      toolCallId: "private-progress-id",
+    };
+    const firstStep = {
+      toolCalls: [save, progress],
+      toolResults: [
+        {
+          ...progress,
+          type: "tool-result" as const,
+          output: { error: "OPERATION_UNAVAILABLE" },
+        },
+        {
+          ...save,
+          type: "tool-result" as const,
+          output: "private-tool-output",
+        },
+      ],
+      request: { body: "private-step-request" },
+      text: "private-step-reply",
+    };
+    const secondStep = {
+      toolCalls: [
+        {
+          ...save,
+          toolName: "private-tool-name",
+          toolCallId: "private-missing-id",
+        },
+      ],
+      toolResults: [],
+    };
+    const toolNames = ["saveActivities", "readProgress"];
+    disposable.coachToolEvidence.onTurn?.(
+      2,
+      [firstStep, secondStep],
+      toolNames,
+    );
+    disposable.coachToolEvidence.onTurn?.(
+      3,
+      [{ toolCalls: [], toolResults: [] }],
+      toolNames,
+    );
+
+    expect(log).toHaveBeenCalledTimes(2);
+    const [marker, emptyMarker] = log.mock.calls.map((args) => {
+      const prefix = "COACH_ACCEPTANCE_TOOLS ";
+      expect(args).toHaveLength(1);
+      expect(args[0]).toMatch(/^COACH_ACCEPTANCE_TOOLS [^\n]+$/);
+      expect(args[0]).not.toContain("private-");
+      return JSON.parse(args[0].slice(prefix.length));
+    });
+    expect(marker).toEqual({
+      sequence: 2,
+      calls: [
+        { name: "saveActivities", status: "ok" },
+        { name: "readProgress", status: "unavailable" },
+        { name: "unknown", status: "no_result" },
+      ],
+    });
+    expect(emptyMarker).toEqual({ sequence: 3, calls: [] });
+  } finally {
+    log.mockRestore();
+  }
+});
 
 test("the hosted workflow checks configuration before installing packages or Chromium", async () => {
   const workflow = await readFile(
@@ -219,6 +300,11 @@ test("candidate app files and dependency lock are selected before disposable pro
     );
     await save("web/main.tsx", 'import App from "./App";\n      <App />');
     await save("web/revision.txt", "main application");
+    await save("convex/coachToolEvidence.ts", "production observer slot");
+    await save(
+      "scripts/hosted-acceptance/convex/coachToolEvidence.ts",
+      "main acceptance adapter",
+    );
     await save("scripts/hosted-acceptance/convex/acceptanceAuth.ts", "fixture");
     await save("e2e/fixture.spec.ts", "fixture test");
     for (const file of [
@@ -252,6 +338,10 @@ test("candidate app files and dependency lock are selected before disposable pro
     git("switch", "-qc", "reviewed");
     await save("web/revision.txt", "candidate application");
     await save("package-lock.json", "candidate lock");
+    await save(
+      "scripts/hosted-acceptance/convex/coachToolEvidence.ts",
+      "candidate acceptance adapter",
+    );
     git("commit", "-qam", "candidate");
     git("update-ref", "refs/remotes/origin/reviewed", "HEAD");
     const sha = git("rev-parse", "HEAD");
@@ -279,6 +369,7 @@ printf checked > '${installed}'
       `#!/bin/sh
 test -e '${installed}' || exit 2
 test "$(cat web/revision.txt)" = 'candidate application' || exit 2
+test "$(cat convex/coachToolEvidence.ts)" = 'candidate acceptance adapter' || exit 2
 printf checked > '${provisioned}'
 exit 1
 `,

@@ -16,6 +16,7 @@ import {
   checkPromptFingerprint,
   verificationArgs,
 } from "./coachPrompts";
+import { coachToolEvidence } from "./coachToolEvidence";
 import { renderCoachPrompt } from "./domain/coachPrompt";
 import { profileTopics, reviewTopics } from "./coachingFacts";
 import { weekOf, localDateAt } from "./domain/calendar";
@@ -349,15 +350,17 @@ export const sendTurn = action({
         failureText = "Chat is temporarily unavailable. Try again later.";
         throw new Error("Unavailable");
       }
+      const tools = coachTools(ctx, turn, today);
       const result = await generateText({
         ...gatewayOptions(reservation.selection, () =>
           ctx.runQuery(internal.coachTurns.checkAccess, turn),
         ),
         messages,
         system,
-        tools: coachTools(ctx, turn, today),
+        tools,
         stopWhen: isStepCount(6),
       });
+      coachToolEvidence.onTurn?.(sequence, result.steps, Object.keys(tools));
       reply = result.text.trim();
     } catch {
       // Never propagate SDK exceptions, which may include the entire prompt.
