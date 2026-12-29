@@ -56,3 +56,19 @@
   flex-wrap: wrap;
   gap: 0.45rem;
 }
+
+@media (max-width: 24rem) {
+  .reminder-schedule {
+    padding-inline-start: 0;
+  }
+
+  .record-time-zone input[list] {
+    padding-inline: 0.125rem;
+  }
+
+  .record-time-zone input[list]::-webkit-calendar-picker-indicator {
+    inline-size: max(24px, 0.75em);
+    margin-inline: 0;
+    padding-inline: 0;
+  }
+}

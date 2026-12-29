@@ -125,3 +125,56 @@ test("today follows midnight and zone changes until a date is chosen, then reset
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
   }
 });
+
+test("keeps submit focused and announces an activity save through completion", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  type Receipt = FunctionReturnType<typeof api.activities.log>;
+  let finish!: (receipt: Receipt) => void;
+  const save = vi.fn(
+    () =>
+      new Promise<Receipt>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  try {
+    await act(async () =>
+      root.render(
+        <ActivityForm
+          recordId={"record" as Id<"records">}
+          timeZone="America/Chicago"
+          save={save}
+        />,
+      ),
+    );
+    const form = container.querySelector("form")!;
+    const button = form.querySelector("button")!;
+    const type = form.querySelector<HTMLInputElement>('[name="type"]')!;
+    const status = container.querySelector('[role="status"]')!;
+    expect(status.textContent).toBe("");
+    type.value = "Walk";
+    type.focus();
+    await act(async () => form.requestSubmit(button));
+    expect(document.activeElement).toBe(button);
+    expect(button.disabled).toBe(false);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(status.textContent).toBe("Saving activity…");
+    await act(async () => button.click());
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      finish({
+        activityId: "walk" as Id<"activities">,
+        status: "saved",
+      }),
+    );
+    expect(status.textContent).toBe("Activity saved");
+    expect(button.hasAttribute("aria-disabled")).toBe(false);
+    expect(document.activeElement).toBe(button);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});

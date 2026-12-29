@@ -28,10 +28,11 @@
 
 .consent-provider-details summary {
   inline-size: fit-content;
+  min-block-size: 2.75rem;
   color: var(--brand);
   cursor: pointer;
   font-weight: 650;
-  padding-block: 0.15rem;
+  padding-block: 0.5rem;
 }
 
 .consent-provider-details summary:focus-visible {

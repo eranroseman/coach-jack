@@ -1,8 +1,21 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { RecordId } from "../convex/records";
-import { ProposalCard } from "./ProposalCard";
 import { useConversation } from "./useConversation";
 import "./Coach.css";
+
+const ProposalCard = lazy(() =>
+  import("./ProposalCard").then(({ ProposalCard }) => ({
+    default: ProposalCard,
+  })),
+);
 
 const starters = [
   { label: "Plan my week", message: "Can we make a plan for this week?" },
@@ -17,6 +30,7 @@ type Props = {
   consentVersion: number | null;
   onLogActivity?: () => void;
   draftStarter?: { message: string };
+  focusRequest?: object;
 };
 
 export function Coach(props: Props) {
@@ -28,20 +42,27 @@ function Conversation({
   consentVersion,
   onLogActivity,
   draftStarter,
+  focusRequest,
 }: Props) {
   const chat = useConversation(recordId, consentVersion);
   const latestTurn = chat.transcript.at(-1);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const handledFocus = useRef<Props["focusRequest"]>(undefined);
   const latestMessage = useRef<HTMLParagraphElement>(null);
   const focusTurn = useRef<string | undefined>(undefined);
   const composer = useRef<HTMLTextAreaElement>(null);
   const proposalPosition = useRef<HTMLDivElement>(null);
   const usedStarter = useRef<Props["draftStarter"]>(undefined);
+  const useStarterButton = useRef<HTMLButtonElement>(null);
+  const draftChoiceId = useId();
   const [invalidVersion, setInvalidVersion] = useState<number>();
   const [suggestion, setSuggestion] = useState<{
     message: string;
     consentVersion: number;
   }>();
   const [decidedProposal, setDecidedProposal] = useState<string>();
+  const starterChoice =
+    suggestion?.consentVersion === consentVersion ? suggestion : undefined;
 
   const offerStarter = useCallback(
     (message: string) => {
@@ -49,15 +70,36 @@ function Conversation({
       if (!input || chat.busy || consentVersion === null) return;
       if (input.value.trim() && input.value !== message) {
         setSuggestion({ message, consentVersion });
-      } else {
-        input.value = message;
-        setSuggestion(undefined);
-        setInvalidVersion(undefined);
+        return;
       }
+      input.value = message;
+      setSuggestion(undefined);
+      setInvalidVersion(undefined);
       if (!input.closest("[hidden]")) input.focus();
     },
     [chat.busy, consentVersion],
   );
+
+  useLayoutEffect(() => {
+    const target = heading.current;
+    if (
+      !focusRequest ||
+      handledFocus.current === focusRequest ||
+      !target ||
+      target.closest("[hidden]")
+    ) {
+      return;
+    }
+    handledFocus.current = focusRequest;
+    if (
+      draftStarter &&
+      usedStarter.current !== draftStarter &&
+      composer.current &&
+      !chat.busy
+    )
+      return;
+    if (document.activeElement === document.body) target.focus();
+  }, [focusRequest, draftStarter, chat.busy]);
 
   useLayoutEffect(() => {
     if (!composer.current || chat.busy || !draftStarter) return;
@@ -65,6 +107,11 @@ function Conversation({
     usedStarter.current = draftStarter;
     offerStarter(draftStarter.message);
   }, [chat.busy, draftStarter, offerStarter]);
+
+  useLayoutEffect(() => {
+    const button = useStarterButton.current;
+    if (starterChoice && button && !button.closest("[hidden]")) button.focus();
+  }, [starterChoice]);
 
   useLayoutEffect(() => {
     if (!latestTurn || focusTurn.current !== latestTurn.id) return;
@@ -84,8 +131,6 @@ function Conversation({
   const pendingProposal =
     chat.proposal?.state === "pending" && chat.proposal.id !== decidedProposal;
   const invalid = invalidVersion === consentVersion;
-  const starterChoice =
-    suggestion?.consentVersion === consentVersion ? suggestion : undefined;
   const status = chat.busy
     ? "Waiting for Coach Jack’s reply…"
     : chat.resume
@@ -97,7 +142,9 @@ function Conversation({
   return (
     <section id="coach" className="panel" aria-labelledby="coach-heading">
       <div className="coach-header">
-        <h2 id="coach-heading">Talk to Coach Jack</h2>
+        <h2 ref={heading} id="coach-heading" tabIndex={-1}>
+          Talk to Coach Jack
+        </h2>
         {onLogActivity && (
           <button type="button" onClick={onLogActivity}>
             Log activity
@@ -181,8 +228,7 @@ function Conversation({
       </div>
       {chat.recovered && (
         <p role="status">
-          The original reply was lost. Check the saved results here or in This
-          week.
+          The original reply was lost. Check the saved results here or in Week.
         </p>
       )}
       {chat.interrupted && (
@@ -192,11 +238,13 @@ function Conversation({
       )}
       {chat.proposal && (
         <div ref={proposalPosition} tabIndex={-1} className="chat-proposal">
-          <ProposalCard
-            recordId={recordId}
-            proposal={chat.proposal}
-            onDecision={setDecidedProposal}
-          />
+          <Suspense fallback={<p role="status">Loading proposal…</p>}>
+            <ProposalCard
+              recordId={recordId}
+              proposal={chat.proposal}
+              onDecision={setDecidedProposal}
+            />
+          </Suspense>
         </div>
       )}
       {chat.retry && (
@@ -253,7 +301,11 @@ function Conversation({
               readOnly={chat.busy}
               aria-invalid={invalid || undefined}
               aria-describedby={
-                [invalid && "chat-error", pendingProposal && "proposal-warning"]
+                [
+                  invalid && "chat-error",
+                  pendingProposal && "proposal-warning",
+                  starterChoice && draftChoiceId,
+                ]
                   .filter(Boolean)
                   .join(" ") || undefined
               }
@@ -267,10 +319,14 @@ function Conversation({
           )}
           {starterChoice && (
             <div className="chat-starter-choice">
-              <p>You already have a draft. Use the starter in its place?</p>
+              <p id={draftChoiceId}>
+                You already have a draft. Use the starter in its place?
+              </p>
               <div className="chat-jumps">
                 <button
+                  ref={useStarterButton}
                   type="button"
+                  aria-describedby={draftChoiceId}
                   onClick={() => {
                     if (!composer.current) return;
                     composer.current.value = starterChoice.message;
@@ -283,6 +339,7 @@ function Conversation({
                 </button>
                 <button
                   type="button"
+                  aria-describedby={draftChoiceId}
                   onClick={() => {
                     composer.current?.focus();
                     setSuggestion(undefined);

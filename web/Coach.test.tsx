@@ -42,8 +42,8 @@ vi.mock("convex/react", () => ({
   useAction: () => send,
   useMutation: () => vi.fn(),
   useConvexAuth: () => ({ isAuthenticated: true }),
-  useQuery: (query: Parameters<typeof getFunctionName>[0]) =>
-    queries(getFunctionName(query)),
+  useQuery: (query: Parameters<typeof getFunctionName>[0], args: unknown) =>
+    args === "skip" ? undefined : queries(getFunctionName(query)),
 }));
 vi.mock("@convex-dev/auth/react", () => ({
   useAuthActions: () => ({ signOut: vi.fn() }),
@@ -88,8 +88,13 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+async function updateView(update: () => void) {
+  await act(async () => update());
+  await act(() => vi.dynamicImportSettled());
+}
+
 function render(version: number | null = 1, record = "r") {
-  return act(async () =>
+  return updateView(() =>
     root.render(
       <Coach recordId={record as RecordId} consentVersion={version} />,
     ),
@@ -97,7 +102,7 @@ function render(version: number | null = 1, record = "r") {
 }
 
 function click(label: string) {
-  return act(async () =>
+  return updateView(() =>
     [...container.querySelectorAll("button")]
       .find((b) => b.textContent === label)!
       .click(),
@@ -105,11 +110,15 @@ function click(label: string) {
 }
 
 function navigate(label: string) {
-  return act(async () =>
+  return updateView(() =>
     [...container.querySelectorAll<HTMLAnchorElement>(".record-nav a")]
       .find((link) => link.textContent === label)!
       .click(),
   );
+}
+
+function renderApp() {
+  return updateView(() => root.render(<App />));
 }
 
 async function submit(text = "First message") {
@@ -155,6 +164,17 @@ test("a chat starter fills an editable draft without sending or overwriting an e
   input.value = "I already have a question";
   await click("Plan my week");
   expect(input.value).toBe("I already have a question");
+  const choice = Array.from(container.querySelectorAll("button")).find(
+    (button) => button.textContent === "Use starter",
+  )!;
+  expect(document.activeElement).toBe(choice);
+  expect(input.getAttribute("aria-describedby")).toBe(
+    choice.getAttribute("aria-describedby"),
+  );
+  expect(
+    document.getElementById(choice.getAttribute("aria-describedby")!)
+      ?.textContent,
+  ).toMatch(/already have a draft/);
   await click("Use starter");
   expect(input.value).toBe("Can we make a plan for this week?");
   expect(document.activeElement).toBe(input);
@@ -189,7 +209,6 @@ test("blank messages are rejected and sending valid input keeps focus in the con
 
 test("weekly data opens on demand, navigation keeps the chat and signing out discards it", async () => {
   send.mockResolvedValueOnce(reply);
-  const renderApp = () => act(async () => root.render(<App />));
   await renderApp();
   expect(queries).not.toHaveBeenCalledWith("weekly:get");
   await submit();
@@ -203,7 +222,9 @@ test("weekly data opens on demand, navigation keeps the chat and signing out dis
     container.querySelector<HTMLInputElement>('input[name="type"]')!;
   expect(document.activeElement).toBe(activityType);
   activityType.value = "Walk";
+  queries.mockClear();
   await navigate("Coach");
+  expect(queries).not.toHaveBeenCalledWith("weekly:get");
   expect(
     container.querySelector("#this-week-heading")?.closest("[hidden]"),
   ).not.toBeNull();
@@ -211,6 +232,7 @@ test("weekly data opens on demand, navigation keeps the chat and signing out dis
   expect(container.textContent).toContain("Original answer");
   expect(send).toHaveBeenCalledTimes(1);
   await navigate("Week");
+  expect(queries).toHaveBeenCalledWith("weekly:get");
   expect(container.querySelectorAll("#this-week-heading")).toHaveLength(1);
   expect(
     container.querySelector<HTMLInputElement>('input[name="type"]')!.value,
@@ -228,7 +250,6 @@ test("another device renewing consent starts fresh chat without interrupting dir
   send
     .mockResolvedValueOnce(reply)
     .mockResolvedValueOnce({ text: "Fresh reply", receipts: [] });
-  const renderApp = () => act(async () => root.render(<App />));
   await renderApp();
   await submit();
   container.querySelector("textarea")!.value = "Old draft";
@@ -264,7 +285,6 @@ test("another device renewing consent starts fresh chat without interrupting dir
 });
 
 test("the App confirms record deletion before offering to start a new record", async () => {
-  const renderApp = () => act(async () => root.render(<App />));
   await renderApp();
   record = null;
   deletionStatus = "deleting";
@@ -470,7 +490,7 @@ test("a consent change during inference keeps committed results and ignores a la
   await render();
   await submit();
   await render(2);
-  await act(async () => pending.resolve(reply));
+  await updateView(() => pending.resolve(reply));
   expect(container.textContent).toContain("First message");
   expect(container.textContent).toContain("More daylight");
   expect(container.textContent).toContain("Activity saved.");

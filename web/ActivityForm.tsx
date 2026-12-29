@@ -1,6 +1,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type FormEvent,
@@ -50,6 +51,9 @@ export function ActivityForm(props: ActivityFormProps) {
   const typeErrorId = useId();
   const ownInput = useRef<HTMLInputElement>(null);
   const typeInput = props.typeInput ?? ownInput;
+  const saveButton = useRef<HTMLButtonElement>(null);
+  const saveStatus = useRef<HTMLParagraphElement>(null);
+  const saving = useRef(false);
   const initial = "initial" in props ? props.initial : undefined;
   const planned = "planned" in props ? props.planned : undefined;
   const disabled = "initial" in props && props.disabled;
@@ -69,9 +73,19 @@ export function ActivityForm(props: ActivityFormProps) {
     if (props.focusOnOpen) typeInput.current?.focus();
   }, [props.focusOnOpen, typeInput]);
 
+  useLayoutEffect(() => {
+    const button = saveButton.current;
+    if (pending || !button || document.activeElement !== button) return;
+    if (invalidType) typeInput.current?.focus();
+    // A new list entry can push the form and its result below the viewport.
+    else if (notice === "saved" || notice === "removed") {
+      saveStatus.current?.scrollIntoView({ block: "nearest" });
+    } else if (notice) button.scrollIntoView({ block: "nearest" });
+  }, [invalidType, notice, pending, typeInput]);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending || disabled || unavailable) return;
+    if (saving.current || disabled || unavailable) return;
 
     const form = event.currentTarget;
     const fields = new FormData(form);
@@ -94,6 +108,8 @@ export function ActivityForm(props: ActivityFormProps) {
       notes: value("notes") || undefined,
     };
 
+    if (form.contains(document.activeElement)) saveButton.current?.focus();
+    saving.current = true;
     setNotice(undefined);
     setPending(true);
     try {
@@ -123,7 +139,6 @@ export function ActivityForm(props: ActivityFormProps) {
       const code = error instanceof ConvexError ? error.data : undefined;
       if (code === "INVALID_ACTIVITY_TYPE") {
         setInvalidType(true);
-        typeInput.current?.focus();
       } else {
         setNotice(
           code === "STALE_ACTIVITY"
@@ -134,6 +149,7 @@ export function ActivityForm(props: ActivityFormProps) {
         );
       }
     } finally {
+      saving.current = false;
       setPending(false);
     }
   }
@@ -233,22 +249,31 @@ export function ActivityForm(props: ActivityFormProps) {
               </label>
             </>
           )}
-          <div className="activity-actions">
-            <button type="submit" disabled={unavailable}>
-              {pending ? "Saving…" : initial ? "Save changes" : "Save activity"}
-            </button>
-            {props.cancel && (
-              <button type="button" onClick={props.cancel}>
-                Cancel
-              </button>
-            )}
-          </div>
         </fieldset>
+        <div className="activity-actions">
+          <button
+            ref={saveButton}
+            type="submit"
+            aria-disabled={pending || disabled || unavailable || undefined}
+          >
+            {initial ? "Save changes" : "Save activity"}
+          </button>
+          {props.cancel && (
+            <button
+              type="button"
+              disabled={pending || disabled}
+              onClick={props.cancel}
+            >
+              Cancel
+            </button>
+          )}
+        </div>
       </form>
-      {notice === "saved" && <p role="status">Activity saved</p>}
-      {notice === "removed" && (
-        <p role="status">This activity was already removed.</p>
-      )}
+      <p ref={saveStatus} className="action-status" role="status">
+        {pending && "Saving activity…"}
+        {notice === "saved" && "Activity saved"}
+        {notice === "removed" && "This activity was already removed."}
+      </p>
       {notice === "stale" && (
         <p role="alert">
           This activity changed or was removed. Reopen the latest version from
