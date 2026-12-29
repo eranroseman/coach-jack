@@ -365,12 +365,16 @@ async function provisionAccounts(
   cloudUrl,
   bindProfile,
   personas = hostedPersonas,
+  request,
 ) {
   const [{ ConvexHttpClient }, { makeFunctionReference }] = await Promise.all([
     import("convex/browser"),
     import("convex/server"),
   ]);
-  const client = new ConvexHttpClient(cloudUrl, { logger: false });
+  const client = new ConvexHttpClient(cloudUrl, {
+    logger: false,
+    fetch: request,
+  });
   const signUp = makeFunctionReference(
     "acceptanceAuth:signUpWithUsernamePassword",
   );

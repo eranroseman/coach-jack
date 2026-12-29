@@ -190,9 +190,13 @@ export async function runLocalAcceptance({
     cloudUrl: string,
     bindProfile: (userId: string, username: string) => Promise<void>,
     roles: typeof personas,
+    request: typeof fetch,
   ) => Promise<Record<keyof typeof personas, Account>>;
   requiredCases: readonly string[];
 }): Promise<void> {
+  if (process.platform === "win32") {
+    throw new Error(failure);
+  }
   const controller = new AbortController();
   const interrupt = () => controller.abort();
   const { signal } = controller;
@@ -271,6 +275,12 @@ export async function runLocalAcceptance({
             JSON.stringify({ userId, username }),
           ),
         personas,
+        (input, options) =>
+          fetch(input, {
+            ...options,
+            redirect: "error",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+          }),
       );
       for (const { username } of [accounts.alice, accounts.bob]) {
         await runConvex(

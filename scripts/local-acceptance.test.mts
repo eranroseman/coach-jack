@@ -56,11 +56,15 @@ test("cleans up started services in reverse order after startup fails", async ()
   expect(stopped).toEqual(["vite", "convex"]);
 });
 
-test("fails for a missing browser case without inheriting or printing secrets", async () => {
+test("validates browser reports and tears down when provisioning is interrupted", async () => {
   const fictionalPassword = "fictional-password-never-log";
   const cloudSentinel = "https://sentinel.convex.cloud";
   let childEnv: NodeJS.ProcessEnv | undefined;
   let backendArgs: string[] | undefined;
+  let backendPort: number | undefined;
+  let stalledResponseReleased = false;
+  let cancelHarness: (() => void) | undefined;
+  let cancelWhenReady = false;
   const recorder = createServer(async (request, response) => {
     if (request.url === "/api/query") {
       response.end(
@@ -71,7 +75,20 @@ test("fails for a missing browser case without inheriting or printing secrets", 
     let body = "";
     for await (const chunk of request) body += chunk;
     if (request.url === "/browser") childEnv = JSON.parse(body);
-    if (request.url === "/backend") backendArgs = JSON.parse(body);
+    if (request.url === "/backend") {
+      ({ args: backendArgs, port: backendPort } = JSON.parse(body));
+      if (cancelWhenReady) cancelHarness?.();
+    }
+    if (request.url === "/stall") {
+      cancelWhenReady = true;
+      if (backendPort !== undefined) cancelHarness?.();
+      const fallback = setTimeout(() => {
+        stalledResponseReleased = true;
+        response.end("fixture fallback");
+      }, 1000);
+      response.once("close", () => clearTimeout(fallback));
+      return;
+    }
     response.end();
   });
   const fixture = await mkdtemp(join(tmpdir(), "coach-jack-local-test-"));
@@ -88,6 +105,7 @@ test("fails for a missing browser case without inheriting or printing secrets", 
     await mkdir(join(fixture, "scripts"));
     await mkdir(join(fixture, "incomplete"));
     await mkdir(join(fixture, "complete"));
+    await mkdir(join(fixture, "cancelled"));
     await mkdir(join(fixture, "node_modules/convex/bin"), { recursive: true });
     await mkdir(join(fixture, "node_modules/.bin"));
     for (const script of [
@@ -119,11 +137,14 @@ test("fails for a missing browser case without inheriting or printing secrets", 
     await executable(
       "convex-local-backend",
       `
-      fetch("${origin}/backend", {
-        method: "POST",
-        body: JSON.stringify(process.argv.slice(2)),
+      const { createServer } = require("node:http");
+      const server = createServer((_, response) => response.end("fixture ready"));
+      server.listen(0, "127.0.0.1", () => {
+        fetch("${origin}/backend", {
+          method: "POST",
+          body: JSON.stringify({ args: process.argv.slice(2), port: server.address().port }),
+        });
       });
-      setInterval(() => {}, 1000);
     `,
     );
     await writeFile(
@@ -176,18 +197,24 @@ test("fails for a missing browser case without inheriting or printing secrets", 
       import { runLocalAcceptance } from "./scripts/local-acceptance.mts";
       await runLocalAcceptance({
         directory: process.argv[2],
-        provisionAccounts: async (_, bindProfile, personas) => Object.fromEntries(
-          await Promise.all(Object.entries(personas).map(async ([role, username]) => {
-            await bindProfile("fictional-id", username);
-            return [role, { username, password: ${JSON.stringify(fictionalPassword)} }];
-          })),
-        ),
+        provisionAccounts: async (cloudUrl, bindProfile, personas, request = fetch) => {
+          if (process.argv[2].endsWith("/cancelled")) {
+            await request(new URL("/stall", cloudUrl));
+            throw new Error("Cancellation fixture unexpectedly completed the request.");
+          }
+          return Object.fromEntries(
+            await Promise.all(Object.entries(personas).map(async ([role, username]) => {
+              await bindProfile("fictional-id", username);
+              return [role, { username, password: ${JSON.stringify(fictionalPassword)} }];
+            })),
+          );
+        },
         requiredCases: process.argv.slice(3),
       });
     `,
     );
-    const runHarness = (stage: string, ...cases: string[]) =>
-      promisify(execFile)(
+    const runHarness = (stage: string, ...cases: string[]) => {
+      const running = promisify(execFile)(
         process.execPath,
         [harness, join(fixture, stage), ...cases],
         {
@@ -199,13 +226,16 @@ test("fails for a missing browser case without inheriting or printing secrets", 
           },
           timeout: 10_000,
         },
-      ).then(
+      );
+      cancelHarness = () => running.child.kill("SIGTERM");
+      return running.then(
         ({ stdout, stderr }) => ({ exitCode: 0, log: stdout + stderr }),
         ({ code, stdout, stderr }) => ({
           exitCode: code,
           log: stdout + stderr,
         }),
       );
+    };
     const result = await runHarness("incomplete", "one case", "missing case");
     expect(result.exitCode).toBe(1);
     expect(result.log).toContain("Local acceptance did not pass.");
@@ -218,6 +248,13 @@ test("fails for a missing browser case without inheriting or printing secrets", 
     expect(complete.exitCode).toBe(0);
     expect(complete.log).toContain("passed one case");
     expect(complete.log).not.toContain(fictionalPassword);
+
+    backendPort = undefined;
+    const cancelled = await runHarness("cancelled", "one case");
+    expect(cancelled.exitCode).toBe(1);
+    expect(backendPort).toBeDefined();
+    await expect(fetch(`http://127.0.0.1:${backendPort}`)).rejects.toThrow();
+    expect(stalledResponseReleased).toBe(false);
   } finally {
     recorder.closeAllConnections();
     recorder.close();
