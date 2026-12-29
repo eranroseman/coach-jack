@@ -9,6 +9,7 @@ import {
   type Page,
 } from "@playwright/test";
 import { z } from "zod";
+import { completedRow, logFromForm, openWeek, signIn } from "./fixtures/record";
 
 const setup = "See docs/coach-jack-pilot.md for hosted acceptance setup.";
 const timeZone = "America/Chicago";
@@ -88,27 +89,14 @@ test.afterEach(async ({}, testInfo) => {
   }
 });
 
-async function signIn(browser: Browser, persona: keyof PilotAccounts) {
+async function signInPersona(browser: Browser, persona: keyof PilotAccounts) {
   const context = await browser.newContext();
   contexts.push(context);
-  const page = await context.newPage();
-  const { username, password } = accounts[persona];
-  await page.goto(new URL("/acceptance-sign-in", pilotUrl).href);
-  try {
-    await page.getByLabel("Username", { exact: true }).fill(username);
-    await page.getByLabel("Password", { exact: true }).fill(password);
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await expect(page).toHaveURL(pilotUrl.href);
-  } catch {
-    throw new Error(
-      "Could not establish a session for the fictional test account.",
-    );
-  }
-  return page;
+  return signIn(context, pilotUrl, accounts[persona]);
 }
 
 async function openPilot(browser: Browser, persona: AdmittedPersona) {
-  const page = await signIn(browser, persona);
+  const page = await signInPersona(browser, persona);
   if (!disposableRecords.has(persona))
     disposableRecords.set(persona, page.context());
   const start = page.getByRole("button", { name: "Start my coaching record" });
@@ -153,54 +141,6 @@ async function discardRecord(page: Page) {
   await expect(
     page.getByText("Coaching record deletion in progress…", { exact: true }),
   ).toHaveCount(0);
-}
-
-async function openWeek(page: Page, timeout?: number) {
-  await page
-    .getByRole("link", { name: "Week", exact: true })
-    .click({ timeout });
-  const current = page.getByRole("button", {
-    name: "Current week",
-    exact: true,
-  });
-  await expect(current).toBeVisible({ timeout });
-  if (await current.isEnabled()) await current.click({ timeout });
-  const week = page.getByRole("region", { name: "This week" });
-  await expect(
-    week.getByRole("heading", { name: "Completed activities" }),
-  ).toBeVisible({ timeout });
-  return week;
-}
-
-function completedRow(
-  week: Locator,
-  date: string,
-  activity: string | RegExp,
-  minutes: number,
-) {
-  const page = week.page();
-  return week
-    .getByRole("region", { name: "Completed activities" })
-    .getByRole("listitem")
-    .filter({
-      has: page.getByRole("heading", { name: activity, exact: true }),
-    })
-    .filter({ has: page.locator(`time[datetime="${date}"]`) })
-    .filter({ has: page.getByText(`${minutes} min`, { exact: true }) });
-}
-
-async function logFromForm(page: Page, type: string, minutes: string) {
-  await openWeek(page);
-  await page.getByRole("button", { name: "Log activity", exact: true }).click();
-  const form = page.getByRole("region", { name: "Log completed activity" });
-  await form.getByLabel("Activity type").fill(type);
-  await form.getByLabel("Minutes (optional)").fill(minutes);
-  const date = await form.getByLabel("Date", { exact: true }).inputValue();
-  await form.getByRole("button", { name: "Save activity" }).click();
-  const receipt = form.getByRole("status");
-  await expect(receipt).toContainText("Activity saved for");
-  await expect(receipt.locator("time")).toHaveAttribute("datetime", date);
-  return date;
 }
 
 async function send(page: Page, message: string) {
@@ -598,7 +538,7 @@ test.describe("Account isolation", () => {
 test("a signed-in fictional account without an invitation cannot start a record", async ({
   browser,
 }) => {
-  const page = await signIn(browser, "uninvited");
+  const page = await signInPersona(browser, "uninvited");
   await expect(
     page.getByRole("heading", { name: "Invitation required" }),
   ).toBeVisible();

@@ -8,6 +8,7 @@
     "strict": true,
     "skipLibCheck": true,
     "types": ["node", "vite/client"],
+    "allowImportingTsExtensions": true,
     "noEmit": true
   },
   "include": [
@@ -16,6 +17,7 @@
     "e2e",
     "scripts/**/*.mts",
     "playwright.config.ts",
+    "playwright.local.config.ts",
     "vite.config.ts",
     "vitest.config.ts"
   ]

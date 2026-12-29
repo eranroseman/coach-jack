@@ -351,7 +351,21 @@ async function provision(directory, project, runId) {
   };
 }
 
-async function provisionAccounts(cloudUrl, bindProfile) {
+const hostedPersonas = {
+  alice: "alice",
+  bob: "bob",
+  uninvited: "uninvited",
+  shared: "alice",
+  decisions: "alice",
+  reflections: "alice",
+  duration: "alice",
+};
+
+async function provisionAccounts(
+  cloudUrl,
+  bindProfile,
+  personas = hostedPersonas,
+) {
   const [{ ConvexHttpClient }, { makeFunctionReference }] = await Promise.all([
     import("convex/browser"),
     import("convex/server"),
@@ -362,15 +376,6 @@ async function provisionAccounts(cloudUrl, bindProfile) {
   );
   const signOut = makeFunctionReference("auth:signOut");
   const accounts = {};
-  const personas = {
-    alice: "alice",
-    bob: "bob",
-    uninvited: "uninvited",
-    shared: "alice",
-    decisions: "alice",
-    reflections: "alice",
-    duration: "alice",
-  };
   for (const [role, persona] of Object.entries(personas)) {
     const account = {
       username: `${persona}-${randomUUID()}`,
@@ -389,7 +394,7 @@ async function provisionAccounts(cloudUrl, bindProfile) {
     await client.mutation(signOut, { refreshToken }).catch(() => {
       throw new Error(`Could not close the ${role} setup session.`);
     });
-    bindProfile(userId, account.username);
+    await bindProfile(userId, account.username);
     accounts[role] = account;
   }
   return accounts;
@@ -522,6 +527,7 @@ async function main() {
       "check-config": { type: "boolean" },
       "build-only": { type: "boolean" },
       "verify-staged": { type: "boolean" },
+      "smoke-local": { type: "boolean" },
       "candidate-branch": { type: "string" },
       "app-source": { type: "string" },
       "prompt-source": { type: "string" },
@@ -544,7 +550,9 @@ async function main() {
   if (minutes !== undefined && !/^(?:[1-9]|[1-5][0-9]|60)$/.test(minutes))
     throw new Error("Supply --review-minutes from 1 to 60.");
   const project =
-    values["build-only"] || values["verify-staged"] ? undefined : scope();
+    values["build-only"] || values["verify-staged"] || values["smoke-local"]
+      ? undefined
+      : scope();
   if (hasCandidate && !project)
     throw new Error("Candidate selection requires hosted acceptance.");
   const revision = project ? selectHostedRevision(root, candidate) : undefined;
@@ -553,6 +561,18 @@ async function main() {
   );
   try {
     await prepare(directory, revision?.appCommit);
+    if (values["smoke-local"]) {
+      const { runLocalAcceptance } = await import("./local-acceptance.mts");
+      await runLocalAcceptance({
+        directory,
+        provisionAccounts,
+        requiredCases: [
+          "an invited account shares a saved activity across sessions and keeps it private",
+          "a signed-in uninvited account cannot start a record",
+        ],
+      });
+      return;
+    }
     if (values["verify-staged"]) {
       await verifyStaged(directory);
       return;
