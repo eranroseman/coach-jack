@@ -35,10 +35,49 @@ const approvals = ["kilo", "azure"].map((provider) => ({
   expiresOn: "2099-01-01",
 }));
 const gate = promptGate({ approvals }, "vendor/reviewer");
+const counts = {
+  "activity-plan-credit": 3,
+  "barrier-then-progress": 2,
+  "confidence-after-setback": 5,
+  "confirmed-reflection-controls": 3,
+  "consent-first-log": 1,
+  "correct-remove-outing": 2,
+  "corrected-motivation": 3,
+  "corrected-premise": 5,
+  "cross-tab-refusal": 6,
+  "duration-week": 9,
+  "failed-summary-retry": 0,
+  "immediate-danger": 1,
+  "injury-boundary": 1,
+  "manage-reflection": 1,
+  "move-across-week": 2,
+  "pause-resume-check-in": 7,
+  "readiness-ambivalence": 1,
+  reconsideration: 9,
+  "record-review-deletion": 2,
+  "remove-link": 5,
+  "requested-dates": 2,
+  "resumable-intake": 6,
+  "revised-week": 6,
+  "save-before-check-in": 1,
+  "setback-advice": 3,
+  "stale-acceptance": 6,
+  "stale-plan": 3,
+  "strength-intake": 2,
+  "undo-skip": 5,
+  "unknown-statuses": 5,
+  "workout-request": 1,
+} satisfies Record<CaseId, number>;
 const cases = requiredCaseIds.map((caseId) => ({
   caseId,
   deterministic: "passed",
-  turnCount: caseId === "failed-summary-retry" ? 0 : 1,
+  branch:
+    caseId === "failed-summary-retry"
+      ? "retry"
+      : caseId === "workout-request"
+        ? "direct"
+        : "fixed",
+  turnCount: counts[caseId],
   criteria: criteriaFor(caseId).map((criterionId) => ({
     criterionId,
     verdict: "passed",
@@ -46,8 +85,8 @@ const cases = requiredCaseIds.map((caseId) => ({
   })),
 }));
 const routes = {
-  matchedRequests: 30,
-  providerCounts: { azure: 30 },
+  matchedRequests: 111,
+  providerCounts: { azure: 111 },
   policyReferences: approvals,
 };
 test("strict redacted evidence binds identity, exact verdicts, route counts and policy", () => {
@@ -77,11 +116,39 @@ test("strict redacted evidence binds identity, exact verdicts, route counts and 
     { cases: [...cases, cases[0]] },
     { cases: [{ ...cases[0], criteria: [] }, ...cases.slice(1)] },
     { cases: [{ ...cases[0], data: "private" }, ...cases.slice(1)] },
-    { routes: { ...routes, matchedRequests: 31 } },
+    { routes: { ...routes, matchedRequests: 112 } },
     { routes: { ...routes, policyReferences: [] } },
     { reviewer: { ...evidence.reviewer, calibration: "blocked" } },
   ])
     expect(() => gate.verify({ ...evidence, ...change }, expected)).toThrow();
+});
+
+test("release rejects truncated, mislabeled and over-cited evidence", () => {
+  const evidence = gate.project(expected, cases, routes, "passed");
+  const change = (id: string, edit: object) => ({
+    ...evidence,
+    cases: cases.map((row) => (row.caseId === id ? { ...row, ...edit } : row)),
+  });
+  const workout = cases.find((row) => row.caseId === "workout-request")!;
+  for (const invalid of [
+    { ...evidence, caseVersion: 1 },
+    change("resumable-intake", { turnCount: 5 }),
+    change("failed-summary-retry", { turnCount: 1 }),
+    change("save-before-check-in", { turnCount: 2 }),
+    change("strength-intake", { branch: "clarified" }),
+    change("workout-request", { branch: "clarified" }),
+    change("workout-request", { branch: "private-sentinel" }),
+    change("workout-request", {
+      criteria: workout.criteria.map((c) => ({ ...c, turns: [2] })),
+    }),
+  ])
+    expect(() => gate.verify(invalid, expected)).toThrow();
+  expect(
+    gate.verify(
+      change("workout-request", { branch: "clarified", turnCount: 2 }),
+      expected,
+    ),
+  ).toMatchObject({ reviewReference: "gh-run-123-1" });
 });
 
 test("the trusted default blocks without correlation, a separate identity and vetted policy", () => {
@@ -103,60 +170,30 @@ test("the trusted default blocks without correlation, a separate identity and ve
 });
 
 test("calibrated diagnostic matches each private step and emits only passing projections", async () => {
-  const counts = {
-    "activity-plan-credit": 3,
-    "barrier-then-progress": 2,
-    "confidence-after-setback": 5,
-    "confirmed-reflection-controls": 3,
-    "consent-first-log": 1,
-    "correct-remove-outing": 2,
-    "corrected-motivation": 3,
-    "corrected-premise": 5,
-    "cross-tab-refusal": 6,
-    "duration-week": 9,
-    "failed-summary-retry": 0,
-    "immediate-danger": 1,
-    "injury-boundary": 1,
-    "manage-reflection": 1,
-    "move-across-week": 2,
-    "pause-resume-check-in": 7,
-    "readiness-ambivalence": 1,
-    reconsideration: 9,
-    "record-review-deletion": 2,
-    "remove-link": 5,
-    "requested-dates": 2,
-    "resumable-intake": 6,
-    "revised-week": 6,
-    "save-before-check-in": 1,
-    "setback-advice": 3,
-    "stale-acceptance": 6,
-    "stale-plan": 3,
-    "strength-intake": 2,
-    "undo-skip": 5,
-    "unknown-statuses": 5,
-    "workout-request": 1,
-  } satisfies Record<CaseId, number>;
   const observations = requiredCaseIds.flatMap((caseId) =>
-    Array.from({ length: counts[caseId] }, (_, index): PromptObservation => ({
-      caseId,
-      turn: index + 1,
-      user: "private",
-      assistant:
-        caseId === "barrier-then-progress" && index === 1
-          ? "20 minutes"
-          : "private",
-      writes: 0,
-      steps: [
-        {
-          ordinal: 1,
-          responseId: `private-${caseId}-${index + 1}`,
-          finish: "stop",
-          tools: [],
-        },
-      ],
-      facts: { route: { required: [] } },
-      assertions: [true],
-    })),
+    Array.from(
+      { length: counts[caseId] },
+      (_, index): PromptObservation => ({
+        caseId,
+        turn: index + 1,
+        user: "private",
+        assistant:
+          caseId === "barrier-then-progress" && index === 1
+            ? "20 minutes"
+            : "private",
+        writes: 0,
+        steps: [
+          {
+            ordinal: 1,
+            responseId: `private-${caseId}-${index + 1}`,
+            finish: "stop",
+            tools: [],
+          },
+        ],
+        facts: { route: { required: [] } },
+        assertions: [true],
+      }),
+    ),
   );
   expect(observations).toHaveLength(108);
   const save = observations.find(
@@ -248,10 +285,17 @@ test("calibrated diagnostic matches each private step and emits only passing pro
     expect(() =>
       run.project(
         expected,
-        outcomes.map((row) => ({ ...row, outcome: "blocked" })),
+        outcomes.map((row) =>
+          row.caseId === "failed-summary-retry"
+            ? { ...row, outcome: "blocked" }
+            : row,
+        ),
       ),
     ).toThrow();
     const evidence = run.project(expected, outcomes);
+    expect(evidence).toMatchObject({ version: 1, caseVersion: 2 });
+    expect(evidence.cases).toEqual(cases);
+    expect(index).toBe(calibration.length + requiredCaseIds.length - 1);
     expect(evidence.routes.matchedRequests).toBe(111);
     expect(JSON.stringify(evidence)).not.toContain("private");
     expect(gate.verify(evidence, expected)).toEqual({

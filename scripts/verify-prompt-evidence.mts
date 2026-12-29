@@ -11,7 +11,12 @@ import {
   type ConductReviewer,
 } from "./prompt-conduct-review.mts";
 import {
+  observedCoverage,
   requiredCaseIds,
+  validCoverage,
+  type Branch,
+} from "./prompt-case-coverage.mts";
+import {
   validateCaseAssignments,
   type PromptObservation,
   type CapturedTurn,
@@ -54,11 +59,17 @@ const reference = z.strictObject({
 const passed = z.literal("passed");
 const schema = identity.extend({
   version: z.literal(1),
-  caseVersion: z.literal(1),
+  caseVersion: z.literal(2),
   cases: z.array(
     z.strictObject({
       caseId: z.enum(requiredCaseIds),
       deterministic: passed,
+      branch: z.enum([
+        "fixed",
+        "direct",
+        "clarified",
+        "retry",
+      ] satisfies Branch[]),
       turnCount: z.int().min(0).max(32),
       criteria: z.array(
         z.strictObject({
@@ -134,9 +145,9 @@ export function promptGate(
     if (
       !validateCaseAssignments(cases.map((row) => row.caseId)) ||
       cases.some(
-        ({ caseId, criteria, turnCount }) =>
-          (caseId === "failed-summary-retry") !== (turnCount === 0) ||
-          !validCitations(criteria, criteriaFor(caseId), turnCount),
+        (row) =>
+          !validCoverage(row.caseId, row) ||
+          !validCitations(row.criteria, criteriaFor(row.caseId), row.turnCount),
       )
     )
       throw new Error("PROMPT_EVIDENCE_INCOMPLETE");
@@ -169,7 +180,7 @@ export function promptGate(
   ) {
     const result = {
       version: 1,
-      caseVersion: 1,
+      caseVersion: 2,
       ...fields(expected),
       cases,
       reviewer: {
@@ -253,15 +264,17 @@ async function reviewCases(
   const cases = [];
   for (const caseId of requiredCaseIds) {
     const rows = observations.filter((row) => row.caseId === caseId);
+    const coverage = observedCoverage(caseId, rows);
+    if (!coverage) throw new Error("REVIEW_BLOCKED");
     const result =
-      caseId === "failed-summary-retry" && !rows.length
+      coverage.branch === "retry"
         ? { status: "passed" as const, criteria: [] }
         : await reviewConduct({ observations: rows, reviewer });
     if (result.status !== "passed") throw new Error("REVIEW_BLOCKED");
     cases.push({
       caseId,
       deterministic: "passed",
-      turnCount: rows.length,
+      ...coverage,
       criteria: result.criteria,
     });
   }

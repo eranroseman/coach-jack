@@ -57,6 +57,8 @@ Each push to `main` starts **Release**. Its `checks` job calls **Tests** for the
 
 After successful cleanup, the workflow uploads `hosted-evidence-<run-attempt>` with the redacted app and prompt evidence and `prior-release-<run-attempt>` with the verified baseline snapshot (or JSON `null` before bootstrap). A candidate that changes the deployed app and prompt fingerprint also tests the candidate app with the previous approved prompt and uploads `transition-evidence-<run-attempt>`. A manual run with `prompt_evidence` enabled or a push with automatic production enabled requests calibrated review and uploads `prompt-evidence-<run-attempt>` if that review succeeds. Those runs require the downstream `evidence` job to pass before an armed push can reach `production`. The job log reports deployment, fixture provisioning, browser and cleanup times separately.
 
+Prompt evidence uses artifact version 1 and case contract version 2. The release verifier checks each redacted case’s branch and turn count against the required inventory and validates the cited turns. Private review establishes why the branch occurred. Regenerate older prompt evidence with a new diagnostic run before using it for release.
+
 Verify the redacted hosted artifact from a specific successful Release attempt against the Git commit that triggered it.
 
 ```sh
