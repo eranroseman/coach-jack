@@ -32,7 +32,7 @@ export function WeekDetails({ summary, actions }: {
       {planned.length > 0 && (
         <>
           <p>{counts.fulfilled} fulfilled · {counts.partial} partial · {counts.skipped} skipped · {counts.unknown} unknown</p>
-          <ul>
+          <ul className="record-list">
             {planned.map((item) => (
               <li key={item.id}>
                 {item.date ?? "Day open"} · {item.type} · {item.minutes} min · {item.intensity} · {outcomeLabel(item.outcome)}
@@ -52,7 +52,7 @@ export function WeekDetails({ summary, actions }: {
       {activities.length === 0 ? <p>No activity recorded</p> : (
         <>
           <p>{activities.length} activities · {activeDays} active days · {knownMinutes} known minutes · {missingDurations} missing durations</p>
-          <ul>
+          <ul className="record-list">
             {activities.map((activity) => (
               <li key={activity.id}>
                 {activity.entryLabel} · {activity.date} · {activity.type} · {activity.minutes === null ? "Duration unreported" : `${activity.minutes} min`}
@@ -104,7 +104,7 @@ export function ThisWeek({ recordId, timeZone }: { recordId: RecordId; timeZone:
   }
 
   return (
-    <section aria-labelledby="this-week-heading">
+    <section className="panel" aria-labelledby="this-week-heading">
       <h2 id="this-week-heading">{week === currentWeek ? "This week" : "Week of " + start}</h2>
       <nav aria-label="Browse weeks">
         <button type="button" disabled={mutationPending || start === "0000-01-03"} onClick={() => navigate(-1)}>Previous week</button>
@@ -113,7 +113,7 @@ export function ThisWeek({ recordId, timeZone }: { recordId: RecordId; timeZone:
       </nav>
       {summary === undefined ? <p role="status">Loading week…</p> : (
         <WeekDetails summary={summary} actions={(activity) => (
-          <div>
+          <div className="activity-actions">
             <button type="button" disabled={mutationPending} onClick={() => {
               setNotice(undefined);
               setEditing(activity);

@@ -26,15 +26,15 @@ function SignIn() {
   }
 
   return (
-    <>
+    <section className="panel access-panel" aria-label="Sign in">
       <p>Sign in with your invited Google account.</p>
       {(failed || (flowError && !pending)) && (
         <p role="alert">Google sign-in didn’t complete. Please try again.</p>
       )}
-      <button type="button" onClick={continueWithGoogle} disabled={pending}>
+      <button className="button-primary" type="button" onClick={continueWithGoogle} disabled={pending}>
         Continue with Google
       </button>
-    </>
+    </section>
   );
 }
 
@@ -53,7 +53,7 @@ function CoachingRecord() {
         return start({ timeZone });
       }} /> : (
         <>
-          <nav aria-label="Coaching record">
+          <nav className="record-nav" aria-label="Coaching record">
             {["Coach", "This week", "Settings"].map((name) => (
               <button key={name} type="button" aria-pressed={page === name} onClick={() => setPage(name)}>
                 {name}
@@ -61,8 +61,8 @@ function CoachingRecord() {
             ))}
           </nav>
           <div hidden={page !== "Coach"}><Coach recordId={record.recordId} /></div>
-          {page === "This week" && <ThisWeek key={record.recordId} {...record} />}
-          <div hidden={page !== "This week"}>
+          <div className="week-layout" hidden={page !== "This week"}>
+            {page === "This week" && <ThisWeek key={record.recordId} {...record} />}
             <ActivityForm key={record.recordId} {...record} save={save} />
           </div>
         </>
@@ -83,12 +83,12 @@ function PilotAccess() {
   return (
     <>
       {viewer.status === "invitationRequired" ? (
-        <>
-          <h2>Invitation required</h2>
+        <section className="panel access-panel" aria-labelledby="invitation-heading">
+          <h2 id="invitation-heading">Invitation required</h2>
           <p>Sign out and use the Google account that received your invitation.</p>
-        </>
+        </section>
       ) : <CoachingRecord />}
-      <button type="button" onClick={async () => {
+      <button className="sign-out" type="button" onClick={async () => {
         setSignOutFailed(false);
         try {
           await signOut();
@@ -105,8 +105,8 @@ export default function App() {
   const { isLoading, isAuthenticated } = useConvexAuth();
 
   return (
-    <main>
-      <h1>Coach Jack</h1>
+    <main className="app-shell">
+      <header className="app-header"><h1>Coach Jack</h1></header>
       {isLoading ? <p role="status">Checking your session…</p> : (
         isAuthenticated ? <PilotAccess /> : <SignIn />
       )}

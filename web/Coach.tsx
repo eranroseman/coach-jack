@@ -60,15 +60,15 @@ function Conversation({ recordId }: { recordId: RecordId }) {
   const busy = pending || !!waiting;
 
   return (
-    <section id="coach">
-      <h2>Talk to Coach Jack</h2>
-      <p>Chat stays in this tab. Saved activities and coaching facts carry over to other devices.</p>
-      <div role="log">
-        {messages.map((message, index) => <p key={index}>
+    <section id="coach" className="panel" aria-labelledby="coach-heading">
+      <h2 id="coach-heading">Talk to Coach Jack</h2>
+      <p className="muted">Chat stays in this tab. Saved activities and coaching facts carry over to other devices.</p>
+      <div className="conversation" role="log">
+        {messages.map((message, index) => <p className="message" data-author={message.role} key={index}>
           <strong>{message.role === "user" ? "You" : "Coach Jack"}</strong> {message.content}
         </p>)}
         {reply?.receipts.map(({ activityId, status }) =>
-          <p key={activityId}>{status === "saved" ? "Activity saved." : "Activity removed."}</p>)}
+          <p className="chat-receipt" key={activityId}>{status === "saved" ? "Activity saved." : "Activity removed."}</p>)}
       </div>
       {reply?.proposal && <ProposalCard recordId={recordId} proposal={reply.proposal} />}
       <form onSubmit={async (event) => {

@@ -20,7 +20,7 @@ export function Consent({ start }: { start: (timeZone: string) => Promise<unknow
   }
 
   return (
-    <section aria-labelledby="consent-heading">
+    <section className="panel consent-panel" aria-labelledby="consent-heading">
       <h2 id="consent-heading">Your private coaching record</h2>
       <p>
         Coach Jack stores your coaching record in hosted Convex storage so you can use it across

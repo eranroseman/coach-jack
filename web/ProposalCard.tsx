@@ -67,13 +67,13 @@ function Card({ recordId, proposal }: Props) {
   }
 
   return (
-    <article aria-label="Proposed plan change">
+    <article className="proposal" aria-label="Proposed plan change">
       <h3>Proposed plan change</h3>
       {proposal.context?.map((line) => <p key={line}>{line}</p>)}
       <Change change={proposal.change} />
       <p>{proposal.reason}</p>
       {state === "pending" ? <>
-        <button type="button" disabled={busy} onClick={() => void decide("accept")}>Accept</button>
+        <button className="button-primary" type="button" disabled={busy} onClick={() => void decide("accept")}>Accept</button>
         <button type="button" disabled={busy} onClick={() => void decide("decline")}>Decline</button>
         {failed && <p role="alert">Couldn’t confirm the decision. Please try again.</p>}
       </> : <p role="status">{messages[state]}</p>}

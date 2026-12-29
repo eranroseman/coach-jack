@@ -19,7 +19,7 @@ export function Settings({ record }: { record: RecordInfo | null }) {
   if (!record && deletionStatus !== "deleting") return null;
 
   return (
-    <section aria-labelledby="settings-heading">
+    <section className="panel" aria-labelledby="settings-heading">
       <h2 id="settings-heading">Settings</h2>
       {deletionStatus === "deleting" && <p role="status">Coaching record deletion in progress…</p>}
       {record && <RecordSettings key={record.recordId} record={record} />}
@@ -86,7 +86,7 @@ function RecordSettings({ record }: { record: RecordInfo }) {
             <p role="status">Your record changed. Review the updated counts before confirming.</p>
           )}
           {notice === "confirmFailed" && <p role="alert">Deletion couldn’t be started. Please try again.</p>}
-          <button type="button" onClick={confirm} disabled={pending}>Delete coaching record</button>
+          <button className="button-danger" type="button" onClick={confirm} disabled={pending}>Delete coaching record</button>
           <button type="button" disabled={pending} onClick={() => {
             setPreview(undefined);
             setNotice(undefined);

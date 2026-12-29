@@ -66,7 +66,7 @@ export function ActivityForm(props: ActivityFormProps) {
   }
 
   return (
-    <section aria-labelledby={headingId}>
+    <section className={initial ? "edit-activity" : "panel"} aria-labelledby={headingId}>
       <h2 id={headingId}>{initial ? "Edit completed activity" : "Log completed activity"}</h2>
       <form onSubmit={submit}>
         <fieldset disabled={pending || disabled}>
