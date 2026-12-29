@@ -109,6 +109,87 @@ test("the hosted workflow checks configuration before installing packages or Chr
   );
 });
 
+test("the PR browser job executes Chromium without hosted credentials", async () => {
+  const workflow = await readFile(".github/workflows/tests.yml", "utf8");
+  const browser = workflow.match(
+    / {2}browser-smoke:\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\n|$)/,
+  )?.[0];
+  const web = workflow.match(
+    / {2}web:\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\n|$)/,
+  )?.[0];
+  expect(workflow).toMatch(/permissions:\s+contents: read/);
+  expect(web).toContain("run: npm run verify");
+  expect(browser).toBeDefined();
+  expect(browser).toMatch(/timeout-minutes:\s*4/);
+  expect(browser).toMatch(
+    /npm ci[\s\S]+playwright install --with-deps chromium[\s\S]+npm run acceptance:local/,
+  );
+  expect(browser).toMatch(/persist-credentials:\s*false/);
+  expect(browser).not.toMatch(/secrets\.|environment:/);
+});
+
+test("main pushes run reusable checks before hosted evidence and gated production", async () => {
+  const [tests, release, legacy] = await Promise.all(
+    ["tests", "release", "hosted-acceptance"].map((name) =>
+      readFile(`.github/workflows/${name}.yml`, "utf8"),
+    ),
+  );
+  expect(tests).toMatch(/push:\s+branches: \[master\]/);
+  expect(tests).toMatch(/\n {2}pull_request:\s+workflow_call:/);
+  expect(tests).not.toMatch(/secrets\.|environment:/);
+  expect(release).toMatch(/push:\s+branches: \[main\]\s+workflow_dispatch:/);
+  expect(release.split("\njobs:\n")[1]?.match(/^ {2}[^\s]+:/gm)).toEqual([
+    "  checks:",
+    "  hosted:",
+    "  evidence:",
+    "  production:",
+  ]);
+  expect(release).toMatch(
+    /checks:\s+if: github.ref == 'refs\/heads\/main'\s+uses: \.\/\.github\/workflows\/tests.yml/,
+  );
+  expect(release).toMatch(/hosted:\s+needs: checks\s/);
+  expect(release).toContain("environment: hosted-acceptance");
+  const [beforeProduction, production] = release.split("\n  production:");
+  expect(beforeProduction).not.toMatch(/CONVEX_DEPLOY_KEY|deployments: write/);
+  const evidence = beforeProduction.split("\n  evidence:")[1];
+  expect(evidence).not.toMatch(/secrets\.|GH_TOKEN|environment:/);
+  expect(evidence).toContain("--verify-only");
+  for (const job of [evidence, production]) {
+    expect(job).toContain(
+      `PILOT_REVIEW_MODEL: \${{ needs.hosted.outputs.review_model }}`,
+    );
+    for (const name of [
+      "hosted-evidence",
+      "prior-release",
+      "transition-evidence",
+      "prompt-evidence",
+    ]) {
+      expect(job).toContain(`name: ${name}-\${{ github.run_attempt }}`);
+      expect(job).toContain(`$RUNNER_TEMP/${name}/${name}.json`);
+    }
+  }
+  expect(production).toContain("needs: [hosted, evidence]");
+  expect(production).toContain(
+    "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.COACH_JACK_AUTOMATIC_PRODUCTION == 'true'",
+  );
+  expect(production).toContain("environment: production");
+  expect(production).toMatch(
+    /group: coach-jack-production\s+cancel-in-progress: false/,
+  );
+  expect(production).toContain("deployments: write");
+  for (const workflow of [release, legacy]) {
+    expect(workflow).toMatch(
+      /group: hosted-acceptance\s+queue: max\s+cancel-in-progress: false/,
+    );
+  }
+  expect(release).toMatch(
+    /if: github.event_name == 'push'[\s\S]+gh api[\s\S]+npm run acceptance:hosted/,
+  );
+  expect(release).toMatch(
+    /uses: actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\s+with:\s+name: hosted-evidence-\$\{\{ github.run_attempt \}\}\s+path: \$\{\{ runner.temp \}\}\/hosted-evidence.json\s+if-no-files-found: error/,
+  );
+});
+
 test("configuration preflight reports invalid and missing setting names without their values", () => {
   const result = spawnSync(
     process.execPath,
@@ -502,6 +583,60 @@ test("a successful browser process must pass every required case in the candidat
     await expect(run()).rejects.toThrow(/did not pass/);
     specs.shift();
     await expect(run()).rejects.toThrow(/did not pass/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("the hosted worker trial enforces one or two workers", async () => {
+  const { browserSmoke } = await import(runnerPath);
+  const directory = await mkdtemp(join(tmpdir(), "acceptance-workers-"));
+  try {
+    const executable = join(directory, "fake-playwright");
+    const invocation = join(directory, "invocation");
+    await writeFile(
+      executable,
+      '#!/bin/sh\nprintf "%s\\n" "$@" "$PILOT_BROWSER_WORKERS" > "$INVOCATION"\nprintf "%s" "$REPORT" > "$PLAYWRIGHT_JSON_OUTPUT_FILE"\n',
+      { mode: 0o700 },
+    );
+    await mkdir(join(directory, "e2e"));
+    await writeFile(join(directory, "e2e/required-cases.json"), '["fixture"]');
+    const suites = [
+      {
+        specs: [
+          { title: "fixture", tests: [{ results: [{ status: "passed" }] }] },
+        ],
+      },
+    ];
+    const env = { INVOCATION: invocation, REPORT: JSON.stringify({ suites }) };
+    expect(await browserSmoke(directory, env, executable)).toEqual([
+      "passed fixture",
+    ]);
+    expect(await readFile(invocation, "utf8")).toMatch(
+      /--workers(?:=|\n)1\n[\s\S]*1\n$/,
+    );
+    expect(
+      await browserSmoke(directory, env, executable, [], { workers: 2 }),
+    ).toEqual(["passed fixture"]);
+    expect(await readFile(invocation, "utf8")).toMatch(
+      /--workers(?:=|\n)2\n[\s\S]*2\n$/,
+    );
+    for (const workers of ["0", "3", "02", "two"]) {
+      const result = spawnSync(
+        process.execPath,
+        [
+          "scripts/run-hosted-acceptance.mjs",
+          "--check-config",
+          "--browser-workers",
+          workers,
+        ],
+        {
+          encoding: "utf8",
+        },
+      );
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(/Supply --browser-workers 1 or 2/);
+    }
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

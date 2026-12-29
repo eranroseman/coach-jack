@@ -19,6 +19,13 @@ const cloudUrl = `https://${target}.convex.cloud`;
 const scopedKey = `dev:${target}|fixture-private-key`;
 const defaultProd = "prod:woozy-spoonbill-852";
 let root: string;
+let head: string;
+
+function git(...args: string[]) {
+  const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  if (result.status !== 0) throw new Error("Fixture git command failed");
+  return result.stdout.trim();
+}
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "coach-deploy-test-"));
@@ -70,13 +77,31 @@ if (args[0] === "run") {
     join(root, "node_modules/.bin/static-hosting"),
     `#!/usr/bin/env node
 ${log}
-record({ kind: "deploy" });
+record({ kind: "deploy", releaseSha: process.env.COACH_JACK_RELEASE_SHA });
 if (process.env.TEST_DEPLOY_FAILURE) {
   console.error(process.env.CONVEX_DEPLOY_KEY);
   process.exitCode = 1;
 }`,
     { mode: 0o755 },
   );
+  writeFileSync(
+    join(root, ".gitignore"),
+    "calls\nnode_modules/\n/.local/\ndist/\n",
+  );
+  git("init", "--quiet");
+  git("add", ".gitignore", "scripts", "package.json");
+  git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "-qm",
+    "Fixture",
+  );
+  head = git("rev-parse", "HEAD");
 });
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -129,6 +154,7 @@ test("preflights and deploys the serving app with the same deployment key", () =
     },
     {
       kind: "deploy",
+      releaseSha: head,
       args: ["deploy", "--component", "staticHosting"],
       key: scopedKey,
       ambient: null,
@@ -194,4 +220,37 @@ test("uses the existing login with the exact deployment name and revokes its tem
     target,
   ]);
   expect(cleanup.key).toBeNull();
+});
+
+test("a deployment builds with the actual clean checkout SHA and allows ignored output", () => {
+  for (const directory of [".local", "dist"]) {
+    mkdirSync(join(root, directory));
+    writeFileSync(join(root, directory, "fixture.txt"), "ignored");
+  }
+  expect(deploy({ CONVEX_DEPLOY_KEY: scopedKey }).status).toBe(0);
+  expect(calls().at(-1).releaseSha).toBe(head);
+});
+
+test.each(["different requested SHA", "dirty tracked files"])(
+  "rejects %s before invoking Convex",
+  (reason) => {
+    const env: Record<string, string> = { CONVEX_DEPLOY_KEY: scopedKey };
+    if (reason === "different requested SHA") {
+      env.COACH_JACK_RELEASE_SHA = "a".repeat(40);
+    } else {
+      writeFileSync(join(root, "package.json"), "{}");
+    }
+    expect(deploy(env).status).toBe(1);
+    expect(calls()).toEqual([]);
+  },
+);
+
+test("rejects untracked Convex source before invoking Convex", () => {
+  mkdirSync(join(root, "convex"));
+  writeFileSync(
+    join(root, "convex", "untracked.ts"),
+    "export const fixture = true;",
+  );
+  expect(deploy({ CONVEX_DEPLOY_KEY: scopedKey }).status).toBe(1);
+  expect(calls()).toEqual([]);
 });

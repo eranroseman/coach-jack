@@ -13,6 +13,7 @@
     "verify:acceptance": "node scripts/run-hosted-acceptance.mjs --verify-staged",
     "verify:hosted": "node scripts/verify-hosted-candidate.mts",
     "e2e:pilot": "playwright test",
+    "acceptance:local": "node scripts/run-hosted-acceptance.mjs --smoke-local",
     "acceptance:hosted": "node scripts/run-hosted-acceptance.mjs",
     "format": "biome format --write .",
     "format:check": "biome format .",

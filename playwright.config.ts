@@ -2,6 +2,7 @@ import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./e2e",
+  testIgnore: "**/local/**",
   timeout: 180_000,
   expect: { timeout: 45_000 },
   workers: 1,

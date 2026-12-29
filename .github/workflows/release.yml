@@ -1,0 +1,235 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      prompt_evidence:
+        description: Require calibrated prompt evidence (blocked pending provider access)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/tests.yml
+
+  hosted:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      deployments: read
+    environment: hosted-acceptance
+    outputs:
+      transition: ${{ steps.prior.outputs.source }}
+      review_model: ${{ steps.prompt.outputs.review_model }}
+    concurrency:
+      group: hosted-acceptance
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Check hosted acceptance configuration
+        run: node scripts/run-hosted-acceptance.mjs --check-config
+        env:
+          PILOT_CONVEX_PROJECT: ${{ vars.PILOT_CONVEX_PROJECT }}
+          PILOT_CONVEX_ACCESS_TOKEN: ${{ secrets.PILOT_CONVEX_ACCESS_TOKEN }}
+          PILOT_KILO_API_KEY: ${{ secrets.PILOT_KILO_API_KEY }}
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Verify main still points to this revision
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::main advanced before hosted acceptance could provision fixtures."
+            exit 1
+          fi
+      - name: Snapshot the verified baseline
+        id: prior
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/promote-release.mts --snapshot "$RUNNER_TEMP/prior-release.json"
+      - name: Run hosted acceptance
+        if: inputs.prompt_evidence != true && (github.event_name != 'push' || vars.COACH_JACK_AUTOMATIC_PRODUCTION != 'true')
+        run: |
+          npm run acceptance:hosted -- --prompt-source "$GITHUB_SHA" \
+            --evidence-file "$RUNNER_TEMP/hosted-evidence.json"
+        env:
+          PILOT_CONVEX_PROJECT: ${{ vars.PILOT_CONVEX_PROJECT }}
+          PILOT_CONVEX_ACCESS_TOKEN: ${{ secrets.PILOT_CONVEX_ACCESS_TOKEN }}
+          PILOT_KILO_API_KEY: ${{ secrets.PILOT_KILO_API_KEY }}
+          PILOT_COACH_MODEL: ${{ vars.PILOT_COACH_MODEL }}
+      - name: Run hosted acceptance with calibrated prompt review
+        id: prompt
+        if: inputs.prompt_evidence == true || (github.event_name == 'push' && vars.COACH_JACK_AUTOMATIC_PRODUCTION == 'true')
+        run: |
+          node scripts/run-hosted-acceptance.mjs --prompt-source "$GITHUB_SHA" \
+            --evidence-file "$RUNNER_TEMP/hosted-evidence.json" \
+            --prompt-evidence-file "$RUNNER_TEMP/prompt-evidence.json"
+          printf 'review_model=%s\n' "$PILOT_REVIEW_MODEL" >> "$GITHUB_OUTPUT"
+        env:
+          PILOT_CONVEX_PROJECT: ${{ vars.PILOT_CONVEX_PROJECT }}
+          PILOT_CONVEX_ACCESS_TOKEN: ${{ secrets.PILOT_CONVEX_ACCESS_TOKEN }}
+          PILOT_KILO_API_KEY: ${{ secrets.PILOT_KILO_API_KEY }}
+          PILOT_COACH_MODEL: ${{ vars.PILOT_COACH_MODEL }}
+          PILOT_REVIEW_MODEL: ${{ vars.PILOT_REVIEW_MODEL }}
+          PILOT_REVIEW_API_KEY: ${{ secrets.PILOT_REVIEW_API_KEY }}
+      - name: Check candidate app with the previous approved prompt
+        if: steps.prior.outputs.source != ''
+        env:
+          PRIOR_SOURCE: ${{ steps.prior.outputs.source }}
+          PILOT_COACH_MODEL: ${{ steps.prior.outputs.model }}
+          PILOT_CONVEX_PROJECT: ${{ vars.PILOT_CONVEX_PROJECT }}
+          PILOT_CONVEX_ACCESS_TOKEN: ${{ secrets.PILOT_CONVEX_ACCESS_TOKEN }}
+          PILOT_KILO_API_KEY: ${{ secrets.PILOT_KILO_API_KEY }}
+        run: |
+          node scripts/run-hosted-acceptance.mjs --prompt-source "$PRIOR_SOURCE" \
+            --evidence-file "$RUNNER_TEMP/transition-evidence.json"
+      - name: Upload verified baseline
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: prior-release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/prior-release.json
+          if-no-files-found: error
+      - name: Upload transition evidence
+        if: steps.prior.outputs.source != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: transition-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transition-evidence.json
+          if-no-files-found: error
+      - name: Upload hosted evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: hosted-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/hosted-evidence.json
+          if-no-files-found: error
+      - name: Upload prompt evidence
+        if: inputs.prompt_evidence == true || (github.event_name == 'push' && vars.COACH_JACK_AUTOMATIC_PRODUCTION == 'true')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: prompt-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/prompt-evidence.json
+          if-no-files-found: error
+
+  evidence:
+    needs: hosted
+    if: inputs.prompt_evidence == true || (github.event_name == 'push' && vars.COACH_JACK_AUTOMATIC_PRODUCTION == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: hosted-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/hosted-evidence
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: prior-release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/prior-release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: prompt-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/prompt-evidence
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.hosted.outputs.transition != ''
+        with:
+          name: transition-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transition-evidence
+      - name: Verify current attempt
+        env:
+          PILOT_REVIEW_MODEL: ${{ needs.hosted.outputs.review_model }}
+          TRANSITION: ${{ needs.hosted.outputs.transition }}
+        run: |
+          args=()
+          if [[ -n "$TRANSITION" ]]; then
+            args+=(--transition "$RUNNER_TEMP/transition-evidence/transition-evidence.json")
+          fi
+          node scripts/promote-release.mts \
+            --hosted "$RUNNER_TEMP/hosted-evidence/hosted-evidence.json" \
+            --prompt "$RUNNER_TEMP/prompt-evidence/prompt-evidence.json" \
+            --prior "$RUNNER_TEMP/prior-release/prior-release.json" "${args[@]}" --verify-only
+
+  production:
+    needs: [hosted, evidence]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.COACH_JACK_AUTOMATIC_PRODUCTION == 'true'
+    permissions:
+      contents: read
+      deployments: write
+    environment: production
+    concurrency:
+      group: coach-jack-production
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: hosted-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/hosted-evidence
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: prior-release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/prior-release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: prompt-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/prompt-evidence
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.hosted.outputs.transition != ''
+        with:
+          name: transition-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transition-evidence
+      - name: Recheck and promote
+        env:
+          PILOT_REVIEW_MODEL: ${{ needs.hosted.outputs.review_model }}
+          TRANSITION: ${{ needs.hosted.outputs.transition }}
+          GH_TOKEN: ${{ github.token }}
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+          COACH_JACK_AUTOMATIC_PRODUCTION: ${{ vars.COACH_JACK_AUTOMATIC_PRODUCTION }}
+        run: |
+          args=()
+          if [[ -n "$TRANSITION" ]]; then
+            args+=(--transition "$RUNNER_TEMP/transition-evidence/transition-evidence.json")
+          fi
+          node scripts/promote-release.mts \
+            --hosted "$RUNNER_TEMP/hosted-evidence/hosted-evidence.json" \
+            --prompt "$RUNNER_TEMP/prompt-evidence/prompt-evidence.json" \
+            --prior "$RUNNER_TEMP/prior-release/prior-release.json" "${args[@]}"

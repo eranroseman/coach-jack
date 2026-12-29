@@ -4,16 +4,25 @@ Run hosted acceptance on a dedicated Convex cloud development deployment with fi
 
 ## Verify locally
 
-From the repository root, run:
+From the repository root, run the same commands as the PR checks:
 
 ```sh
 npm ci
 npm run verify
-npm run verify:acceptance
-npm run e2e:pilot -- --list
+npx playwright install --with-deps chromium
+npm run acceptance:local
 ```
 
-The first verification covers the deterministic Convex and web tests, TypeScript, and the frontend build. `verify:acceptance` generates Convex bindings against an anonymous local backend, then type-checks and builds the same staged app used by hosted acceptance. Its first run may download the local Convex backend. Playwright listing discovers the hosted cases without a browser or hosted settings.
+`verify` covers the deterministic Convex and web tests, TypeScript, and the frontend build. `acceptance:local` starts a fresh loopback-only Convex backend, stages the app, and runs both Chromium smoke paths without hosted settings. Its first run may download the local Convex backend. To troubleshoot only staging, run `npm run verify:acceptance`.
+
+Run `acceptance:local` on Linux or macOS; the disposable backend uses loopback ports. The PR workflow runs it on Ubuntu.
+
+After the first PR run of this workflow completes, record its duration and build a baseline from 25 completed PR runs containing both `web` and `browser-smoke`. Start with recent candidates, then use `gh run view` to confirm each includes both jobs and use the run's `createdAt` and `updatedAt` for event-to-completion duration. Compute nearest-rank p95 as the sorted duration at index `ceil(0.95 × n) - 1` (for 25 runs, index 23). Keep the browser check enabled and investigate browser installation, Convex download, or runner startup if p95 is 120 seconds or more.
+
+```sh
+gh run list --workflow tests.yml --event pull_request --limit 100
+gh run view <run-id> --json jobs,createdAt,updatedAt
+```
 
 For a local UI and callback routing check, use a fresh checkout and start `npx convex dev` in anonymous local mode. Select the local, account-free option if prompted. Set the local deployment's required `AUTH_GOOGLE_CLIENT_ID` and `AUTH_GOOGLE_CLIENT_SECRET` to fictional placeholders via `npx convex env set` and let the watcher push again. Run `npm run dev` in another terminal and open Vite's URL. The sign-in page should offer **Continue with Google**. A request to the local HTTP Actions URL (typically `http://127.0.0.1:3211`) at `/oauth/google/callback` with no parameters should return the callback error instead of the static page. Placeholders suffice for route checks.
 
@@ -28,13 +37,33 @@ In GitHub, open **Settings → Environments → hosted-acceptance** and create t
 
 ## Run hosted acceptance
 
-Before the run, confirm the gateway, configured model, potential inference providers and relevant retention policies. Coach Jack defaults to `openai/gpt-6-luna` through Kilo AI Gateway and sends preferences allowing Amazon Bedrock, Azure or Google Vertex, with `data_collection: "deny"` and fallbacks disabled. Inspect any `PILOT_COACH_MODEL` override and compare the allowed routes and retention with the hosted consent and privacy information. Use the available request metadata to confirm the route exercised by the run. If route or retention information is missing, mark the affected check blocked. Include provider policy links in the result. [Kilo privacy policy](https://kilo.ai/privacy) · [Kilo provider policies](https://kilo.ai/providers) · [Kilo API provider preferences](https://kilo.ai/docs/gateway/api-reference)
+Coach Jack defaults to `openai/gpt-6-luna` through Kilo AI Gateway and sends preferences allowing Amazon Bedrock, Azure, or Google Vertex, with `data_collection: "deny"` and fallbacks disabled. Inspect any `PILOT_COACH_MODEL` override when reviewing candidate routes against the hosted consent and privacy information. [Kilo API provider preferences](https://kilo.ai/docs/gateway/api-reference)
+
+The provider capability probe is blocked. Kilo's team dashboard shows the serving provider in **Request Logs**. The published Analytics OpenAPI describes aggregate endpoints, and the documented chat response exposes a request ID without a serving-provider field or a supported join to request logs. A supported machine-readable source and a test-organization-scoped reader are unavailable, so the two-request check could not run. The collector returns `ROUTE_EVIDENCE_UNAVAILABLE` and production stays unarmed. [Request Logs](https://kilo.ai/docs/collaborate/teams/analytics#request-logs) · [Analytics OpenAPI](https://app.kilo.ai/api/openapi.json)
+
+When Kilo provides supported request-level access, provision a read-only test-organization routing identity and store its credential as `PILOT_KILO_ROUTE_READ_TOKEN` in the `hosted-acceptance` environment secrets. Scope it to the trusted collector and keep it outside candidate subprocesses. Make two fictional inference requests in the same minute. Confirm each documented response ID joins to one completed serving record with the same inference identity, model, and request time. Keep only the capability result and matched count from this probe.
+
+The release check requires dated approvals in `scripts/prompt-retention-policy.json` for Kilo and each observed upstream provider. The registry starts empty pending review against the deployed privacy policy. These references are inputs to that review. [Kilo privacy policy](https://kilo.ai/privacy) · [Amazon Bedrock data protection](https://docs.aws.amazon.com/bedrock/latest/userguide/data-protection.html) · [Azure OpenAI data privacy](https://learn.microsoft.com/en-us/azure/foundry/responsible-ai/openai/data-privacy) · [Google Vertex AI zero data retention](https://docs.cloud.google.com/gemini/platform/resources/zero-data-retention)
 
 ```sh
 npm ci
 npx playwright install chromium
 npm run acceptance:hosted
 ```
+
+### Automatic main shadow run
+
+Each push to `main` starts **Release**. Its `checks` job calls **Tests** for the exact pushed SHA and runs both offline verification and the secret-free Chromium smoke check. After the checks pass, `hosted` uses the `hosted-acceptance` environment to test the app and prompt from that SHA. Automatic runs that reach hosted acceptance after a newer push fail before provisioning. The **Release** workflow also accepts a manual dispatch from `main` for diagnostics. With automatic production disabled and the manual `prompt_evidence` input left off, both triggers run disposable acceptance and skip the `evidence` and `production` jobs. The hosted jobs share the gateway queue with the reviewed-branch workflow.
+
+After successful cleanup, the workflow uploads `hosted-evidence-<run-attempt>` with the redacted app and prompt evidence and `prior-release-<run-attempt>` with the verified baseline snapshot (or JSON `null` before bootstrap). A candidate that changes the deployed app and prompt fingerprint also tests the candidate app with the previous approved prompt and uploads `transition-evidence-<run-attempt>`. A manual run with `prompt_evidence` enabled or a push with automatic production enabled requests calibrated review and uploads `prompt-evidence-<run-attempt>` if that review succeeds. Those runs require the downstream `evidence` job to pass before an armed push can reach `production`. The job log reports deployment, fixture provisioning, browser and cleanup times separately.
+
+### Shadow rollout rehearsal
+
+The GitHub rehearsal is pending an isolated repository with default branch `main` and a `hosted-acceptance` environment authorized for a disposable Convex project and Kilo account. Use the settings above, then push a passing fixture revision to that repository's `main`. Find the **Release** run by the pushed SHA and push event. Watch it through completion and confirm both reusable checks pass before `hosted` runs. Download `hosted-evidence-<run-attempt>` into ignored `.local/` storage. Check that it contains exactly `hosted-evidence.json` and that `appCommit`, `sourceCommit`, `runId` and `runAttempt` match the GitHub run. Download `prior-release-<run-attempt>` and confirm `prior-release.json` matches the verified baseline or contains JSON `null` before bootstrap. If the fixture changes both the deployed app and prompt fingerprint against an existing baseline, verify that `transition-evidence-<run-attempt>` binds the candidate app to the previous approved prompt. Confirm that `evidence` and `production` are skipped and that the default shadow run uploads no prompt-review artifact.
+
+Push a second fixture revision with an intentionally failing offline check. Confirm the push starts **Release**, the check fails, and that `hosted`, `evidence` and `production` are skipped without uploading release artifacts. Record both run links and redacted outcomes before relying on the shadow rollout.
+
+### Reviewed-branch diagnostic
 
 For a reviewed release candidate, push its branch to this repository and dispatch the workflow from `main` with the branch and full commit SHA.
 
@@ -73,7 +102,43 @@ Include the affected [short cases](evals.md#short-cases) when the coaching guida
 
 Record each required check as passed, failed or blocked, with the tested revision and the cause of any blocker. Include route, timings, counts, and observed results. The shared-week report includes counts for the visible activity log confirmation and matching rows in both sessions, captured before record cleanup. Keep prompts, replies, addresses, session data, credentials and provider payloads out of review artifacts. Use the local checks above when hosted prerequisites are unavailable.
 
+## Benchmark hosted browser workers
+
+Hosted acceptance defaults to one Chromium worker. The trusted `main` diagnostic accepts `-f browser_workers=1` or `-f browser_workers=2`. For a local invocation of the hosted runner, use `npm run acceptance:hosted -- --browser-workers 2`. The two-worker diagnostic schedules cases independently with the same required-case manifest and zero retries. Plan decisions and the 45-minute week use separate disposable accounts.
+
+Once the diagnostic is installed on trusted `main`, pin a reviewed candidate that includes the parallel case configuration. Run five matched pairs on fresh deployments. Alternate which worker count runs first in each pair and wait for each run to finish before dispatching the next. Keep the commit, prompt fingerprint, model, provider set, dedicated test gateway account and runner class fixed. Measure queue wait from the GitHub Actions workflow run's creation timestamp to the acceptance job's start timestamp. Use the job step timestamps for checkout, preflight, dependency installation and Chromium setup. The runner emits a `Hosted phase timing` line with `setupMs` for revision selection, staging and hosted preparation through the visibility check, `browserMs` for browser acceptance through Playwright teardown, and `cleanupMs` for invite removal and staged directory removal. The backfill rehearsal and its fixture purge are part of setup. The runner emits a redacted `Hosted worker benchmark` row after successful acceptance and runner cleanup. A failed run or missing row blocks promotion. For context, plan decisions took 59.48 seconds and the 45-minute week took 77.49 seconds in the [4m48s hosted acceptance run](https://github.com/eranroseman/coach-jack/actions/runs/52582419578).
+
+A benchmark row starts with `gateway429: null`. Replace it with a count only when request-status evidence covers the dedicated account and exact run window, including all gateway attempts that could have been retried. Client-visible HTTP statuses cannot establish internal upstream statuses. Aggregate Kilo analytics cannot establish complete counts for these windows. Keep the field null when this evidence is missing, including when every browser case passes. [Kilo request logs](https://kilo.ai/docs/collaborate/teams/analytics#request-logs)
+
+Save only the redacted rows in a JSON array with five `{ "serial": row, "parallel": row }` entries under `.local/`. Run `node scripts/compare-hosted-workers.mts .local/hosted-worker-pairs.json`. Record the matched run links, runner class, phase timings, status counts and comparator result in the rollout PR. The comparator requires ten distinct disposable deployment identities. Promote only with at least 20% lower median browser wall time and complete case, cleanup and zero-429 evidence across all runs. Run the full hosted gate again on the reviewed change to the worker default before committing that change.
+
+The worker default remains one. The installed trusted workflow lacks this diagnostic, and the hosted credentials are scoped to the GitHub environment. The five-pair trial is pending installation of the diagnostic and access to complete, run-scoped gateway status evidence.
+
 ## Release after hosted acceptance
+
+### Automatic rollout and baseline
+
+Keep the repository variable `COACH_JACK_AUTOMATIC_PRODUCTION` unset or false. The ordinary `Release` push checks run in shadow mode. A `main` dispatch with `prompt_evidence` enabled exercises the strict gate. Dispatches cannot promote. Automatic delivery remains blocked pending all of the following.
+
+1. Prove request-correlated provider attribution, approve the dated retention registry and calibrate an independent reviewer. The provider source is still unavailable.
+2. Rehearse with a separately bound disposable target, its own scoped key, fictional data and fake receipts. Exercise a mixed deployment, supersession, failed postcheck, same-run retry and cleanup. The offline adapter tests cover the decisions. The actual hosted rehearsal and GitHub deployment readback remain outstanding. The live command always resolves production.
+3. Obtain existing release authorization covering both app and prompt and any outstanding legacy decline migration. Restrict the GitHub `production` environment to `main` and store only its matching deployment-scoped `CONVEX_DEPLOY_KEY` there. Keep hosted credentials in `hosted-acceptance`. Resolve the binding with `node --input-type=module -e 'import {liveConvexTarget} from "./scripts/convex-target.mjs"; console.log(liveConvexTarget())'`. Confirm the exact name against `npm run prompt -- status --live` and the site and cloud URLs in Convex. Never substitute the default project deployment.
+4. With automation disarmed and drained, establish the first verified baseline. Identify the exact known-good deployed SHA and approved activation from release records. Compare the active source commit, Git blob SHA-256, revision, model and providers to the approval. If the app predates the marker, obtain explicit approval for a compatible, verified baseline redeploy after rehearsal. Stop if provenance cannot be established. Run both live checks and record the baseline as described below. The workflow treats a missing baseline as ineligible.
+5. Confirm the strict gate against the baseline, then set the repository variable to `true` only after all prerequisites pass. A push must produce new hosted and prompt evidence. Only a diff consisting solely of `prompts/coach-system.md` keeps the deployed app SHA. Mixed changes also require a second hosted run of the candidate with the prior prompt and selection. The job repeats validation under `coach-jack-production` and checks remote main before writing. Until the receipt contains migration proof, an app change runs the paged migration after deployment. The verified status links to the run summary with counts and the original proof run.
+
+### Recovery and verified receipts
+
+Disarm and drain all queued and running production jobs before any manual operation, including independent prompt publication. Keep one authorized writer throughout recovery. GitHub and Convex cannot commit a deployment, activation and receipt atomically. Compare the latest successful `production-verified` deployment for task `coach-jack-release` with the live `/release.json`, shell, activation history and rejected candidate. A stale marker can coexist with a partially updated backend. Stop on unexplained drift or incompatible schema changes. If prompt publication returns mismatched metadata or live prompt verification fails, use the production job summary to find the fixed failure reason and the previous and observed activation and revision IDs.
+
+Before app deployment the workflow writes the candidate SHA, run identity and exact prior receipt to a separate `production-app-attempt` deployment with task `coach-jack-app-attempt`. It confirms the entry by reading it back. Check `readAppAttempt(api, target)` against the last verified receipt’s `resolvedAppAttemptId`. A newer entry blocks every different SHA, including prompt-only changes, even when the old marker still serves. A successful migration creates a second entry with the dry run, apply and zero-insert replay counts. That checkpoint and the run summary preserve the original counts across failed postchecks. If the checkpoint write was uncertain, reconcile it with the original summary before retrying.
+
+After reconciling the live state and pending entry, obtain fresh authorization before rearming for a retry. Confirm the original push SHA is still main, rearm only for the authorized retry and rerun **all jobs** of that push. A job-only rerun lacks current-attempt artifacts. An old marker permits retrying the same compatible app upload. A matching new marker skips upload. An advanced prompt must match the tested source, fingerprint, selection, prior revision and `gh-run-RUNID-ATTEMPT` from this run. A matching published success is reverified without replacing its rollback pointer. Investigate unresolved receipt writes before any manual POST.
+
+For rollback keep automation disarmed. Select the last green receipt, or its `previous` pair if the rejected release was already recorded. Use the rollback command below with `--live`, the retained approved revision, its approval and the observed activation for `--expect`. Restore the app from a clean checkout of the recorded deployed SHA with `npm run deploy:live` only if schema and prompt compatibility allow it. For a mixed release restore the previous compatible prompt first. Escalate destructive or incompatible recovery for separate authorization.
+
+For baseline or recovery, verify the bound app using `verifyStaticRelease({siteUrl, appCommit})` from `scripts/live-release-health.mts` and run `npm run prompt -- verify-live --live --expect "$activation"` for the actual activation. From the authorized operator run, use `readVerifiedRelease(githubDeploymentApi(repository), target)` in `scripts/release-receipt.mts` to recheck the prior success. Only after both checks pass, call `recordVerifiedRelease(api, receiptSchema.parse(receipt))` with version 1, run ID and attempt, target, tested and deployed commits, actual prompt identity and selection, and the prior verified deployed commit and prompt in `previous` (null only for bootstrap). Retain existing verified backfill proof. Carry forward `resolvedAppAttemptId` on prompt-only releases. Only an authorized recovery that confirms the backend and static app as well as the active prompt may resolve a different pending SHA. Include the latest reconciled app attempt ID as `resolvedAppAttemptId` and preserve its verified migration proof when recording that recovery. Read back the matching success before rearming.
+
+### Authorized manual deployment
 
 Confirm the live deployment’s Google callback, origin, provider settings and invitations before a release. Run `npm run deploy:live` from a clean checkout of the accepted commit. The command verifies the hosting site and backend URLs before deploying. It uses the existing Convex login or a matching deployment key supplied through the secret environment. Use `--live` for prompt status, staging, publishing, rollback and verification. All of these commands resolve the same live deployment.
 
@@ -140,6 +205,24 @@ only the deployment, activation ID, revision ID and fingerprint.
 Keep test accounts, Google redirect and callback checks, and signed-in Coach
 turns on the disposable hosted suite. The live check creates no session or
 record and sends no history or tool definitions. On a new live deployment, stage and activate the revision that passed hosted acceptance, then run live verification before serving Coach.
+
+The release workflow uses the same prompt commands through the live operator
+adapter. Under the production lock, it reads status and checks the verified
+prior activation and revision against the live head. The configured model
+and provider set must match the approved selection. When the active bytes and
+selection already match, it verifies that activation directly. Otherwise it
+stages the exact approved source commit, checks the fingerprint and publishes
+with the prior activation as the compare-and-set expectation. The review,
+target, expected activation and staged revision determine a stable request ID
+for the same submission.
+
+Live verification must return the exact deployment, activation, revision and
+fingerprint before a release records the new activation. If verification
+fails after publish, the prior verified receipt remains the rollback
+reference. Recheck live status and reconcile the observed activation against
+that receipt before taking another action. Use the prior compatible approval
+for rollback, pass the observed current activation as `--expect`, and run
+`verify-live` with the activation ID returned by rollback.
 
 For a rollback, select an earlier activation with approval for the same revision
 and current model selection. If fresh evidence is required, evaluate the

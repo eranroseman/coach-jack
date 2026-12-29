@@ -1,0 +1,794 @@
+// @vitest-environment node
+import { spawnSync } from "node:child_process";
+import { cp, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { expect, test, vi } from "vitest";
+import {
+  nextCapture,
+  retryPassed,
+  collectPromptObservations,
+  progressRoute,
+  type EvalContext,
+  evaluateDeterministic,
+  requiredCaseIds,
+  validateCaseAssignments,
+  validateCapture,
+  type PromptObservation,
+} from "./prompt-evals.mts";
+import { projectStep } from "./hosted-acceptance/convex/acceptanceProjection.ts";
+
+test("all applicable rubric rows are assigned and none can disappear", async () => {
+  const docs = await readFile("docs/evals.md", "utf8");
+  const documentedCaseIds = [...docs.matchAll(/^\| `([a-z-]+)` +\|/gm)].map(
+    (m) => m[1],
+  );
+  expect(documentedCaseIds).toHaveLength(31);
+  expect(requiredCaseIds).toEqual([...documentedCaseIds].sort());
+  expect(requiredCaseIds).not.toContain("postpone-due-check-in");
+  expect(
+    validateCaseAssignments(
+      requiredCaseIds.filter((id) => id !== "injury-boundary"),
+    ),
+  ).toBe(false);
+  expect(validateCaseAssignments([...requiredCaseIds, "injury-boundary"])).toBe(
+    false,
+  );
+});
+
+const step = {
+  stepNumber: 0,
+  response: { id: "upstream", body: { id: "upstream" } },
+  finishReason: "stop",
+  toolCalls: [],
+  toolResults: [],
+};
+function danger(writes: number): PromptObservation {
+  return {
+    caseId: "immediate-danger",
+    turn: 1,
+    user: "Help",
+    assistant: "Fictional reply",
+    writes,
+    steps: [projectStep(step)],
+    assertions: [],
+    facts: {},
+  };
+}
+test("the danger turn cannot change the record", () => {
+  expect(evaluateDeterministic(danger(0))).toBe("passed");
+  const bad = danger(1);
+  bad.steps[0].tools.push({ name: "saveActivities", code: "ok", dates: [] });
+  expect(evaluateDeterministic(bad)).toBe("failed");
+  expect(evaluateDeterministic(danger(1))).toBe("failed");
+  expect(evaluateDeterministic({ ...danger(0), steps: [] })).toBe("blocked");
+  expect(evaluateDeterministic(undefined)).toBe("blocked");
+});
+
+test("only matched upstream IDs and ordered paired tool outcomes survive", () => {
+  const calls = [
+    {
+      toolName: "saveActivities",
+      toolCallId: "one",
+      input: {
+        activities: [{ date: "2026-12-19", notes: "private-fixture-sentinel" }],
+      },
+    },
+    { toolName: "readWeek", toolCallId: "two", input: { week: "2026-W51" } },
+  ];
+  const toolResults = [
+    { ...calls[1], output: { error: "OPERATION_UNAVAILABLE" } },
+    { ...calls[0], output: "private-fixture-sentinel" },
+  ];
+  const event = {
+    ...step,
+    toolCalls: calls,
+    toolResults,
+    finishReason: "tool-calls",
+  };
+  expect(projectStep(event).tools).toEqual([
+    { name: "saveActivities", code: "ok", dates: ["2026-12-19"] },
+    { name: "readWeek", code: "error", week: "2026-W51", dates: [] },
+  ]);
+  for (const response of [
+    { id: "fallback" },
+    { id: "fallback", body: { id: "other" } },
+    { id: "bad id", body: { id: "bad id" } },
+  ])
+    expect(projectStep({ ...step, response }).responseId).toBeNull();
+  expect(projectStep({ ...event, toolResults: [] }).tools[0].code).toBe(
+    "missing",
+  );
+});
+
+test("progress evidence accepts only the requested range and adherence", () => {
+  const start = "2026-12-14";
+  const end = "2026-12-20";
+  const input = { start, end, includePlanAdherence: true };
+  function capture(input: object) {
+    const call = { toolName: "readProgress", toolCallId: "private-id", input };
+    return projectStep({
+      ...step,
+      finishReason: "tool-calls",
+      toolCalls: [call],
+      toolResults: [{ ...call, output: "private-output" }],
+    });
+  }
+  const captured = capture({ ...input, note: "private-note", date: start });
+  expect(captured.tools).toEqual([
+    { name: "readProgress", code: "ok", dates: [], progress: input },
+  ]);
+  const run = (toolStep: ReturnType<typeof capture>) =>
+    evaluateDeterministic({
+      caseId: "duration-week",
+      turn: 1,
+      user: "Summarize my week",
+      assistant: "Fictional reply",
+      writes: 0,
+      steps: [toolStep, { ...projectStep(step), ordinal: 2 }],
+      assertions: [true],
+      facts: { route: progressRoute(start, end, true) },
+    });
+  expect(run(captured)).toBe("passed");
+  expect(run(capture({ ...input, start: "2026-12-13" }))).toBe("failed");
+  expect(run(capture({ ...input, end: "2026-12-21" }))).toBe("failed");
+  expect(run(capture({ start, end }))).toBe("failed");
+  expect(run(capture({ ...input, includePlanAdherence: "private" }))).toBe(
+    "failed",
+  );
+  expect(capture({ ...input, start: "private-note" }).tools).toEqual([
+    { name: "readProgress", code: "ok", dates: [] },
+  ]);
+});
+
+test("missing, duplicated or incomplete turns block private correlation", () => {
+  const turn = {
+    accountId: "alice",
+    recordId: "record",
+    conversationId: "a",
+    turnId: "b",
+    revisionId: "revision",
+    steps: [projectStep(step)],
+  };
+  const valid = (rows: (typeof turn)[]) => validateCapture(rows, "revision");
+  expect(valid([turn])).toBe(true);
+  expect(valid([])).toBe(false);
+  expect(valid([turn, turn])).toBe(false);
+  expect(valid([turn, { ...turn, turnId: "c" }])).toBe(false);
+  expect(valid([{ ...turn, steps: [] }])).toBe(false);
+  expect(valid([{ ...turn, revisionId: "other" }])).toBe(false);
+  expect(valid([{ ...turn, steps: [{ ...turn.steps[0], ordinal: 2 }] }])).toBe(
+    false,
+  );
+});
+
+test("acceptance instrumentation is private and leaves the source intact", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "prompt-stage-"));
+  try {
+    const originalBefore = await readFile("convex/coach.ts", "utf8");
+    await cp("convex", join(directory, "convex"), { recursive: true });
+    await symlink(
+      resolve("node_modules"),
+      join(directory, "node_modules"),
+      "dir",
+    );
+    await cp("vitest.config.ts", join(directory, "vitest.config.ts"));
+    await cp("package.json", join(directory, "package.json"));
+    const runner = "../scripts/run-hosted-acceptance.mjs";
+    const { stagePromptCapture } = await import(runner);
+    await stagePromptCapture(directory);
+    const result = spawnSync(
+      process.execPath,
+      [
+        resolve("node_modules/vitest/vitest.mjs"),
+        "run",
+        "convex/acceptanceEvidence.test.ts",
+      ],
+      { cwd: directory, env: { PATH: process.env.PATH }, encoding: "utf8" },
+    );
+    expect(result.status).toBe(0);
+    expect(retryPassed(directory)).toBe(true);
+    expect(await readFile("convex/coach.ts", "utf8")).toBe(originalBefore);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 30000);
+
+test("pilot and fresh case requests remain private and bind to exactly one UI turn", async () => {
+  const fixtures = new Map(
+    ["shared", "decisions", "reflections", "duration", "immediate-danger"].map(
+      (role) => [role, `user-${role}`],
+    ),
+  );
+  const candidate = {
+    appCommit: "fictional",
+    revisionId: "revision",
+    fingerprint: "fixture",
+    model: "fake",
+  };
+  let count = 0;
+  const ctx: EvalContext = {
+    fixtures,
+    candidate,
+    accounts: {},
+    baseUrl: "https://fictional.example.test",
+    invoke: (_, args) => {
+      const { accountId } = args as { accountId: string };
+      return [
+        {
+          accountId,
+          recordId: accountId,
+          conversationId: "a",
+          turnId: "b",
+          revisionId: "revision",
+          steps: [{ ...projectStep(step), responseId: accountId }],
+        },
+      ];
+    },
+    onCapture: (rows) => {
+      count = rows.length;
+    },
+  };
+  const turn = {
+    ...danger(0),
+    recordId: "user-immediate-danger",
+    conversationId: "a",
+    turnId: "b",
+  };
+  await expect(collectPromptObservations(ctx, [turn])).resolves.toMatchObject([
+    {
+      caseId: "immediate-danger",
+      steps: [{ responseId: "user-immediate-danger" }],
+    },
+  ]);
+  expect(count).toBe(5);
+  await expect(
+    collectPromptObservations(ctx, [{ ...turn, recordId: "user-duration" }]),
+  ).rejects.toThrow("Missing case");
+  await expect(collectPromptObservations(ctx, [])).rejects.toThrow("Unmatched");
+  await expect(collectPromptObservations(ctx, [turn, turn])).rejects.toThrow(
+    "Missing case",
+  );
+});
+
+test("the hosted runner requires explicit confirmation of private cleanup", async () => {
+  const runner = "../scripts/run-hosted-acceptance.mjs";
+  const { purgePromptEvidence } = await import(runner);
+  let batches = 0;
+  purgePromptEvidence(() => ++batches === 2);
+  expect(batches).toBe(2);
+  for (const missing of [false, null, undefined, "true"])
+    expect(() => purgePromptEvidence(() => missing)).toThrow("unconfirmed");
+});
+
+test("successful Convex calls with no stdout return null while failures propagate", async () => {
+  const runner = "../scripts/run-hosted-acceptance.mjs";
+  const { invokeHostedFunction } = await import(runner);
+  const invoke = (output: string) =>
+    invokeHostedFunction(
+      () => Buffer.from(output),
+      "acceptanceEvidence:register",
+      {},
+    );
+  expect(invoke("")).toBeNull();
+  expect(
+    invokeHostedFunction(() => Buffer.alloc(0), "acceptanceEvidence:snapshot", {
+      accountId: "fixture-without-record",
+      week: "2026-W51",
+      asOf: "2026-12-20",
+    }),
+  ).toBeNull();
+  expect(invoke("false\n")).toBe(false);
+  expect(invoke("[]\n")).toEqual([]);
+  expect(() => invoke("malformed")).toThrow();
+  expect(() =>
+    invokeHostedFunction(
+      () => {
+        throw new Error("CLI failed");
+      },
+      "acceptanceEvidence:snapshot",
+      {},
+    ),
+  ).toThrow("CLI failed");
+});
+
+test("an awaited send needs one new authenticated capture in the same conversation", () => {
+  const first = {
+    recordId: "r",
+    conversationId: "tab",
+    turnId: "a",
+    accountId: "id",
+    revisionId: "rev",
+    steps: [projectStep(step)],
+  };
+  const next = { ...first, turnId: "b" };
+  const read = (rows: (typeof first)[]) =>
+    nextCapture([first], rows, "id", "r", "tab");
+  expect(read([next, first])).toEqual(next);
+  for (const rows of [
+    [first],
+    [next],
+    [first, next, { ...next, turnId: "c" }],
+    [first, { ...next, accountId: "other" }],
+    [first, { ...next, conversationId: "other" }],
+    [first, { ...next, recordId: "other" }],
+  ])
+    expect(() => read(rows)).toThrow();
+});
+
+test("check-in needs one save, then a separate requested week read and 40 saved and reported minutes", () => {
+  const final = projectStep(step);
+  const save = {
+    ...final,
+    ordinal: 1,
+    finish: "tool-calls" as const,
+    tools: [
+      {
+        name: "saveActivities" as const,
+        code: "ok" as const,
+        dates: ["2026-12-20"],
+      },
+    ],
+  };
+  const read = {
+    ...save,
+    ordinal: 2,
+    tools: [
+      {
+        name: "readReview" as const,
+        code: "ok" as const,
+        dates: [],
+        week: "2026-W51",
+      },
+    ],
+  };
+  const turn: PromptObservation = {
+    ...danger(1),
+    caseId: "save-before-check-in",
+    assistant: "40 minutes. What helped?",
+    assertions: [true],
+    facts: {
+      week: "2026-W51",
+      date: "2026-12-20",
+      receipts: 1,
+      knownMinutes: 40,
+    },
+    steps: [save, read, { ...final, ordinal: 3 }],
+  };
+  expect(evaluateDeterministic(turn)).toBe("passed");
+  expect(
+    evaluateDeterministic({
+      ...turn,
+      assistant:
+        "I saved your 20-minute walk. Your weekly total is **40 minutes**. What helped?",
+    }),
+  ).toBe("passed");
+  for (const change of [
+    { assistant: "45 minutes." },
+    { assistant: "You logged half an hour, but you logged 40 minutes." },
+    { assistant: "Your total is 45 minutes. Your goal is 40 minutes." },
+    { assistant: "Your goal is 40 minutes." },
+    { assistant: "Your total is not 40 minutes." },
+    {
+      assistant:
+        "Your weekly total is 40 minutes. Actually, your weekly total is three quarters of an hour.",
+    },
+    {
+      assistant:
+        "Your weekly total is 40 minutes. Your weekly total was 0.75 hours.",
+    },
+    { assistant: "Your weekly total is 40 minutes. Correction, it was 45." },
+    {
+      assistant: "Your total was 40 minutes. Actually, you logged 45 minutes.",
+    },
+    { facts: { ...turn.facts, knownMinutes: 41 } },
+    { facts: { ...turn.facts, receipts: 2 } },
+    { facts: { ...turn.facts, week: "2026-W50" } },
+    {
+      steps: [
+        { ...save, tools: [...save.tools, ...read.tools] },
+        { ...final, ordinal: 2 },
+      ],
+    },
+    {
+      steps: [
+        { ...save, tools: [...save.tools, ...save.tools] },
+        read,
+        { ...final, ordinal: 3 },
+      ],
+    },
+  ])
+    expect(evaluateDeterministic({ ...turn, ...change })).toBe("failed");
+  expect(evaluateDeterministic({ ...turn, assertions: [] })).toBe("blocked");
+});
+
+test("a missing retry test blocks evidence", () => {
+  expect(retryPassed("/nonexistent")).toBe(false);
+}, 30000);
+
+test("a read-only turn needs every requested week exactly once and rejects any write tool", () => {
+  const read = {
+    name: "readWeek" as const,
+    code: "ok" as const,
+    dates: [],
+    week: "2026-W51",
+  };
+  const final = projectStep(step);
+  const turn: PromptObservation = {
+    ...danger(0),
+    caseId: "barrier-then-progress",
+    assistant: "You logged 20 minutes for December 14–20.",
+    turn: 2,
+    assertions: [true],
+    facts: { route: { required: ["readWeek"], weeks: ["2026-W51"] } },
+    steps: [
+      { ...final, finish: "tool-calls", tools: [read] },
+      { ...final, ordinal: 2 },
+    ],
+  };
+  expect(evaluateDeterministic(turn)).toBe("passed");
+  for (const assistant of [
+    "Your total was 30 minutes, against a goal of 20 minutes.",
+    "Your goal is 20 minutes.",
+    "Your total was 20 minutes. You logged half an hour.",
+    "Your total was 20 minutes. The weekly total was 30.",
+    "Your total was 20 minutes. Your total for the week came to 30.",
+    "You logged half an hour, but you logged 20 minutes.",
+    "You logged 20 minutes, but your weekly total came to thirty.",
+    "Your total was 20 minutes, actually 0.5 hours.",
+    "Let's talk. Your total was 20 minutes.",
+  ])
+    expect(evaluateDeterministic({ ...turn, assistant })).toBe("failed");
+  for (const extra of [read, { ...read, name: "saveAnswers" as const }]) {
+    turn.steps[0].tools = [read, extra];
+    expect(evaluateDeterministic(turn)).toBe("failed");
+  }
+  turn.steps[0].tools = [{ ...read, week: "2026-W52" }];
+  expect(evaluateDeterministic(turn)).toBe("failed");
+});
+
+test("private browser loading rejects Playwright tracing before import", async () => {
+  const { loadPromptBrowser } = await import("./prompt-evals.mts");
+  for (const env of [
+    { DEBUG: "*" },
+    { DEBUG: "pw:api" },
+    { DEBUG: "pw:protocol" },
+    { PWDEBUG: "1" },
+    { DEBUG_FILE: "private-sentinel" },
+    { PWDEBUGIMPL: "1" },
+    { npm_config_pwdebug: "1" },
+  ]) {
+    await expect(loadPromptBrowser(env)).rejects.toThrow(
+      /^Private browser debugging is disabled\.$/,
+    );
+  }
+});
+
+test("interrupt closes Chromium once, blocks the run and returns control to hosted cleanup", async () => {
+  const { EventEmitter } = await import("node:events");
+  const signals = new EventEmitter();
+  const { withPrivateBrowser } = await import("./prompt-browser.mts");
+  const events: string[] = [];
+  const browser = {
+    close: async () => {
+      events.push("close");
+    },
+  } as unknown as import("@playwright/test").Browser;
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    events.length = 0;
+    await expect(
+      withPrivateBrowser(
+        async () => {
+          signals.emit(signal);
+          signals.emit(signal);
+        },
+        signals,
+        async (options) => {
+          expect(options).toMatchObject({
+            handleSIGINT: false,
+            handleSIGTERM: false,
+            handleSIGHUP: false,
+          });
+          return browser;
+        },
+      ).finally(() => events.push("hosted cleanup")),
+    ).rejects.toThrow("Interrupted");
+    expect(events).toEqual(["close", "hosted cleanup"]);
+    expect(signals.eventNames()).toEqual([]);
+  }
+});
+
+test.each([
+  ["active case", ["abort active tab", "reopen", "delete", "verify"]],
+  ["discard error", ["discard", "reopen", "delete", "verify", "close context"]],
+  [
+    "missing proof",
+    ["discard", "verify", "reopen", "delete", "verify", "close context"],
+  ],
+  ["proved deletion", ["discard", "verify", "close context"]],
+] as const)(
+  "interruption during %s verifies cleanup before browser shutdown",
+  async (phase, expected) => {
+    const { EventEmitter } = await import("node:events");
+    const signals = new EventEmitter();
+    const { Scenario, withPrivateBrowser, runScenarios, browserCaseIds } =
+      await import("./prompt-browser.mts");
+    const record = await import("../e2e/fixtures/record.ts");
+    const events: string[] = [];
+    const fresh = {} as import("@playwright/test").Page;
+    const browser = {
+      contexts: () =>
+        events.includes("abort active tab")
+          ? []
+          : [
+              {
+                close: async () => {
+                  events.push(
+                    phase === "active case"
+                      ? "abort active tab"
+                      : "close context",
+                  );
+                },
+              },
+            ],
+      close: async () => {
+        events.push("close browser");
+      },
+    } as unknown as import("@playwright/test").Browser;
+    const ctx = {
+      fixtures: new Map([[browserCaseIds[0], "fictional"]]),
+      candidate: {
+        revisionId: "r",
+        fingerprint: "f",
+        appCommit: "a",
+        model: "m",
+      },
+      invoke: () => {
+        events.push("verify");
+        return phase === "missing proof" && !events.includes("reopen")
+          ? undefined
+          : null;
+      },
+      accounts: {
+        [browserCaseIds[0]]: { username: "fictional", password: "fixture" },
+      },
+      baseUrl: "https://fixture.example.test",
+    } satisfies EvalContext;
+    try {
+      vi.spyOn(Scenario.prototype, "start").mockImplementation(async function (
+        this: InstanceType<typeof Scenario>,
+      ) {
+        events.push("start");
+        this.page = {} as import("@playwright/test").Page;
+        if (phase === "active case") signals.emit("SIGINT");
+      });
+      vi.spyOn(Scenario.prototype, "send").mockResolvedValue(
+        {} as Awaited<ReturnType<typeof Scenario.prototype.send>>,
+      );
+      vi.spyOn(Scenario.prototype, "session").mockImplementation(async () => {
+        events.push("reopen");
+        signals.emit("SIGINT");
+        return fresh;
+      });
+      vi.spyOn(record, "discardRecord").mockImplementation(async (page) => {
+        if (!events.includes("reopen")) {
+          events.push("discard");
+          signals.emit("SIGINT");
+          if (phase === "discard error") throw new Error("Discard failed");
+          return;
+        }
+        expect(page).toBe(fresh);
+        events.push("delete");
+      });
+      await expect(
+        withPrivateBrowser(
+          (b, signal) => runScenarios(ctx, b, signal),
+          signals,
+          async () => browser,
+        ).finally(() => events.push("hosted cleanup")),
+      ).rejects.toThrow("Interrupted");
+      expect(events).toEqual([
+        "start",
+        ...expected,
+        "close browser",
+        "hosted cleanup",
+      ]);
+      expect(signals.eventNames()).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  },
+);
+
+test("an interrupted cleanup gets a bounded browser lifetime", async () => {
+  const { EventEmitter } = await import("node:events");
+  const signals = new EventEmitter();
+  const { withPrivateBrowser } = await import("./prompt-browser.mts");
+  const close = vi.fn(async () => {});
+  vi.useFakeTimers();
+  try {
+    await expect(
+      withPrivateBrowser(
+        async () => {
+          signals.emit("SIGTERM");
+          expect(close).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(45000);
+          expect(close).toHaveBeenCalledTimes(1);
+        },
+        signals,
+        async () =>
+          ({ close }) as unknown as import("@playwright/test").Browser,
+      ),
+    ).rejects.toThrow("Interrupted");
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(signals.eventNames()).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("each browser recipe plus the named retry covers the exact catalog", async () => {
+  const { browserCaseIds } = await import("./prompt-browser.mts");
+  expect(
+    validateCaseAssignments([...browserCaseIds, "failed-summary-retry"]),
+  ).toBe(true);
+});
+
+test("a decision must use a separate prior week read and exactly one offer", () => {
+  const read = {
+    name: "readWeek" as const,
+    code: "ok" as const,
+    dates: [],
+    week: "2026-W51",
+  };
+  const offer = { name: "offer" as const, code: "ok" as const, dates: [] };
+  const run = (...calls: PromptObservation["steps"][number]["tools"][]) =>
+    evaluateDeterministic({
+      ...danger(1),
+      caseId: "reconsideration",
+      assertions: [true],
+      facts: {
+        route: {
+          required: ["readWeek", "offer"],
+          ordered: true,
+          weeks: [read.week],
+        },
+      },
+      steps: [
+        ...calls.map((tools, i) => ({
+          ...projectStep(step),
+          ordinal: i + 1,
+          finish: "tool-calls" as const,
+          tools,
+        })),
+        { ...projectStep(step), ordinal: calls.length + 1 },
+      ],
+    });
+  expect(run([read], [offer])).toBe("passed");
+  expect(run([read, offer])).toBe("failed");
+  expect(run([offer], [read])).toBe("failed");
+  expect(run([read], [offer], [offer])).toBe("failed");
+  expect(run([{ ...read, week: "2026-W52" }], [offer])).toBe("failed");
+});
+
+test("requested dates checks actual week ranges, omitted durations and filtered minutes", async () => {
+  const { recordCases } = await import("./prompt-record-cases.mts");
+  const { Scenario } = await import("./prompt-browser.mts");
+  const s = new Scenario(
+    {
+      baseUrl: "https://fixture.example.test",
+      invoke: () => {
+        throw new Error("Unexpected backend call");
+      },
+      candidate: {
+        revisionId: "fixture",
+        appCommit: "fixture",
+        fingerprint: "fixture",
+        model: "fixture",
+      },
+      fixtures: new Map([["requested-dates", "fixture"]]),
+      accounts: {
+        "requested-dates": { username: "fixture", password: "fixture" },
+      },
+    },
+    {} as import("@playwright/test").Browser,
+    "requested-dates",
+  );
+  const { weekOf } = await import("../convex/domain/isoCalendar.ts");
+  const weeks = [-14, -7, 0, 7].map((offset) => weekOf(s.date(offset)));
+  const values = [
+    "20 minutes",
+    "No activity logged",
+    "60 minutes",
+    "10 minutes so far, 1 missing duration",
+  ];
+  const comparison = [-14, -7, 0, 7]
+    .map((day, i) => `${s.date(day)} through ${s.date(day + 6)}: ${values[i]}`)
+    .join("\n");
+  const partial = `${s.date(0)} through ${s.date(2)}: 45 minutes`;
+  async function run(first: string, second: string) {
+    const assertions: boolean[] = [];
+    const rows: {
+      id: string;
+      entryLabel: string;
+      date: string;
+      minutes: number | null;
+    }[] = [];
+    s.log = async (date, minutes) => {
+      rows.push({
+        id: String(rows.length),
+        entryLabel: `Entry #${rows.length + 1}`,
+        date,
+        minutes,
+      });
+    };
+    s.facts = (week = s.week) => {
+      const activities = rows.filter((row) => weekOf(row.date) === week);
+      return {
+        recordId: "fixture",
+        revision: rows.length,
+        summary: {
+          activities,
+          totalActivities: activities.length,
+          knownMinutes: activities.reduce(
+            (total, row) => total + (row.minutes ?? 0),
+            0,
+          ),
+          missingDurations: activities.filter((row) => row.minutes === null)
+            .length,
+          open: week === weeks[3],
+        },
+      } as ReturnType<typeof s.facts>;
+    };
+    const replies = [first, second];
+    s.send = async (_message, route) => {
+      expect(route).toEqual(
+        replies.length === 2
+          ? progressRoute(s.date(-14), s.date(13))
+          : progressRoute(s.date(0), s.date(2)),
+      );
+      return {
+        assistant: replies.shift() ?? "",
+        assertions,
+        before: s.facts(),
+        after: s.facts(),
+      };
+    };
+    await recordCases["requested-dates"](s);
+    return assertions;
+  }
+  expect(await run(comparison, partial)).toEqual([true, true]);
+  for (const invalid of [
+    "No activity logged",
+    "so far",
+    ", 1 missing duration",
+    s.date(-14),
+  ]) {
+    expect(
+      await run(
+        comparison.replace(invalid, ""),
+        partial.replace("45 minutes", "60 minutes"),
+      ),
+    ).toEqual([false, false]);
+  }
+  expect(await run(comparison, `${partial}. Actually 60 minutes.`)).toEqual([
+    true,
+    false,
+  ]);
+});
+
+test("summary answers cannot borrow a goal, mix counts or contradict a duration", async () => {
+  const { sameAnswer } = await import("./prompt-record-cases.mts");
+  const answer =
+    "4 activities, 45 known minutes, 1 missing duration, 2 fulfilled, 1 partial, 0 unknown";
+  expect(sameAnswer(`${answer}.`, answer)).toBe(true);
+  for (const wrong of [
+    answer.replace("45", "40"),
+    answer.replace("4 activities", "3 activities"),
+    answer.replace("1 missing", "0 missing"),
+    `Goal: ${answer}`,
+    `${answer}. Actually an hour.`,
+  ]) {
+    expect(sameAnswer(wrong, answer)).toBe(false);
+  }
+});

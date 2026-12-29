@@ -1,0 +1,348 @@
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
+import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+import { preview } from "vite";
+import { requiredBrowserCasesPassed } from "./hosted-acceptance-report.mts";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const failure = "Local acceptance did not pass.";
+const personas = { alice: "alice", bob: "bob", uninvited: "uninvited" };
+type Account = { username: string; password: string };
+type Stop = () => Promise<void>;
+type RegisterStop = (stop: Stop) => void;
+
+export function localConvexTarget(envFile: string): {
+  deployment: string;
+  cloudUrl: string;
+} {
+  const invalid = "Local acceptance requires an anonymous loopback deployment.";
+  const { CONVEX_DEPLOYMENT: deployment, VITE_CONVEX_URL: cloudUrl } =
+    parseEnv(envFile);
+  const portText = /^http:\/\/127\.0\.0\.1:(\d+)\/?$/.exec(cloudUrl ?? "")?.[1];
+  const port = Number(portText);
+  if (
+    !deployment ||
+    !/^anonymous:anonymous-[a-z0-9-]+$/.test(deployment) ||
+    !cloudUrl ||
+    !(port > 0 && port <= 65535)
+  ) {
+    throw new Error(invalid);
+  }
+  return { deployment, cloudUrl: cloudUrl.replace(/\/$/, "") };
+}
+
+export async function withLocalServices<T>(
+  start: (register: RegisterStop) => Promise<T>,
+): Promise<T> {
+  const stops: Stop[] = [];
+  let completed = false;
+  try {
+    const result = await start((stop) => stops.push(stop));
+    completed = true;
+    return result;
+  } finally {
+    let cleanupFailed = false;
+    for (const stop of stops.reverse()) {
+      try {
+        await stop();
+      } catch {
+        cleanupFailed = true;
+      }
+    }
+    if (completed && cleanupFailed) {
+      // biome-ignore lint/correctness/noUnsafeFinally: A successful smoke requires successful cleanup.
+      throw new Error(failure);
+    }
+  }
+}
+
+// Convex 1.52 starts the backend without an interface option, whose default is
+// 0.0.0.0. Scope the loopback override to the backend launched by the local CLI.
+const loopbackPreload = `
+  import childProcess from "node:child_process";
+  import { basename } from "node:path";
+  import { syncBuiltinESMExports } from "node:module";
+
+  const spawn = childProcess.spawn;
+  childProcess.spawn = function (executable, args, options) {
+    if (basename(executable) === "convex-local-backend") {
+      args = ["--interface", "127.0.0.1", ...args];
+    }
+    return spawn.call(this, executable, args, options);
+  };
+  syncBuiltinESMExports();
+`;
+
+function startChild(
+  command: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+) {
+  const child = spawn(command, args, {
+    cwd,
+    env,
+    detached: true,
+    stdio: "ignore",
+  });
+  let running = true;
+  const exitCode = new Promise<number | null>((resolve) => {
+    child.once("error", () => resolve(null));
+    child.once("close", resolve);
+  }).finally(() => {
+    running = false;
+  });
+
+  function signalGroup(signal: NodeJS.Signals) {
+    if (!child.pid) return;
+    try {
+      process.kill(-child.pid, signal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+  }
+
+  return {
+    exitCode,
+    running: () => running,
+    async stop() {
+      signalGroup("SIGTERM");
+      await Promise.race([exitCode, delay(1000, undefined, { ref: false })]);
+      signalGroup("SIGKILL");
+      await exitCode;
+    },
+  };
+}
+
+async function runChild(
+  command: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  abort: AbortSignal,
+) {
+  await withLocalServices(async (register) => {
+    abort.throwIfAborted();
+    const child = startChild(command, args, cwd, env);
+    register(child.stop);
+    const deadline = AbortSignal.any([abort, AbortSignal.timeout(60_000)]);
+    let onAbort: () => void = () => {};
+    const timeout = new Promise<null>((resolve) => {
+      onAbort = () => resolve(null);
+      deadline.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      if ((await Promise.race([child.exitCode, timeout])) !== 0) {
+        throw new Error(failure);
+      }
+    } finally {
+      deadline.removeEventListener("abort", onAbort);
+    }
+  });
+}
+
+async function waitForViewer(
+  cloudUrl: string,
+  running: () => boolean,
+  abort: AbortSignal,
+) {
+  const deadline = AbortSignal.any([abort, AbortSignal.timeout(30_000)]);
+  const client = new ConvexHttpClient(cloudUrl, {
+    logger: false,
+    fetch: (input, options) =>
+      fetch(input, {
+        ...options,
+        redirect: "error",
+        signal: AbortSignal.any([deadline, AbortSignal.timeout(1000)]),
+      }),
+  });
+  while (!deadline.aborted && running()) {
+    const viewer = await client
+      .query(
+        makeFunctionReference<
+          "query",
+          Record<string, never>,
+          { status: string }
+        >("pilot:viewer"),
+        {},
+      )
+      .catch(() => null);
+    if (viewer?.status === "signedOut") return;
+    await delay(200, undefined, { signal: deadline });
+  }
+  throw new Error(failure);
+}
+
+export async function runLocalAcceptance({
+  directory,
+  provisionAccounts,
+  requiredCases,
+}: {
+  directory: string;
+  provisionAccounts: (
+    cloudUrl: string,
+    bindProfile: (userId: string, username: string) => Promise<void>,
+    roles: typeof personas,
+    request: typeof fetch,
+  ) => Promise<Record<keyof typeof personas, Account>>;
+  requiredCases: readonly string[];
+}): Promise<void> {
+  if (process.platform === "win32") {
+    throw new Error(failure);
+  }
+  const controller = new AbortController();
+  const interrupt = () => controller.abort();
+  const { signal } = controller;
+  process.once("SIGINT", interrupt);
+  process.once("SIGTERM", interrupt);
+  try {
+    await withLocalServices(async (register) => {
+      const cliHome = join(directory, "cli-home");
+      const cache = join(cliHome, ".cache", "convex");
+      await mkdir(cache, { recursive: true });
+      const binaryCache = join(homedir(), ".cache", "convex", "binaries");
+      if (existsSync(binaryCache)) {
+        await symlink(binaryCache, join(cache, "binaries"), "dir");
+      }
+      const toolEnv = {
+        PATH: process.env.PATH,
+        HOME: cliHome,
+        TMPDIR: process.env.TMPDIR,
+        CI: process.env.CI,
+      };
+      const convexEnv = {
+        ...toolEnv,
+        CONVEX_AGENT_MODE: "anonymous",
+        DISABLE_BEACON: "1",
+      };
+      const convex = join(root, "node_modules/convex/bin/main.js");
+      const convexArgs = [
+        "--import",
+        `data:text/javascript,${encodeURIComponent(loopbackPreload)}`,
+        convex,
+      ];
+      const runConvex = (...args: string[]) =>
+        runChild(
+          process.execPath,
+          [...convexArgs, ...args],
+          directory,
+          convexEnv,
+          signal,
+        );
+
+      await runConvex("init");
+      const { cloudUrl } = localConvexTarget(
+        await readFile(join(directory, ".env.local"), "utf8"),
+      );
+      const settings = join(directory, "convex.env");
+      await writeFile(
+        settings,
+        [
+          "AUTH_GOOGLE_CLIENT_ID=000000000000-acceptance.apps.googleusercontent.com",
+          "AUTH_GOOGLE_CLIENT_SECRET=fictional-acceptance-client",
+        ].join("\n"),
+      );
+      await runConvex("env", "set", "--from-file", settings);
+      signal.throwIfAborted();
+      const backend = startChild(
+        process.execPath,
+        [
+          ...convexArgs,
+          "dev",
+          "--typecheck",
+          "enable",
+          "--tail-logs",
+          "disable",
+        ],
+        directory,
+        convexEnv,
+      );
+      register(backend.stop);
+      await waitForViewer(cloudUrl, backend.running, signal);
+      const accounts = await provisionAccounts(
+        cloudUrl,
+        (userId, username) =>
+          runConvex(
+            "run",
+            "acceptanceAuth:setFixtureEmail",
+            JSON.stringify({ userId, username }),
+          ),
+        personas,
+        (input, options) =>
+          fetch(input, {
+            ...options,
+            redirect: "error",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+          }),
+      );
+      for (const { username } of [accounts.alice, accounts.bob]) {
+        await runConvex(
+          "run",
+          "pilot:setInvite",
+          JSON.stringify({ email: `${username}@example.test`, enabled: true }),
+        );
+      }
+
+      await runChild(
+        "npm",
+        ["run", "build"],
+        directory,
+        {
+          ...toolEnv,
+          VITE_CONVEX_URL: cloudUrl,
+        },
+        signal,
+      );
+      signal.throwIfAborted();
+      const app = await preview({
+        root: directory,
+        logLevel: "silent",
+        preview: { host: "127.0.0.1", port: 0 },
+      });
+      register(() => app.close());
+      const address = app.httpServer.address();
+      if (!address || typeof address === "string") throw new Error(failure);
+
+      const report = join(directory, "report.json");
+      await runChild(
+        join(root, "node_modules/.bin/playwright"),
+        [
+          "test",
+          "--config",
+          "playwright.local.config.ts",
+          "--reporter=json",
+          `--output=${join(directory, "test-results")}`,
+        ],
+        root,
+        {
+          ...toolEnv,
+          HOME: homedir(),
+          TMPDIR: directory,
+          XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+          PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
+          PLAYWRIGHT_JSON_OUTPUT_FILE: report,
+          LOCAL_ACCEPTANCE_BASE_URL: `http://127.0.0.1:${address.port}`,
+          LOCAL_ACCEPTANCE_ACCOUNTS: JSON.stringify(accounts),
+        },
+        signal,
+      );
+      const { suites } = JSON.parse(await readFile(report, "utf8"));
+      if (!requiredBrowserCasesPassed(suites, requiredCases))
+        throw new Error(failure);
+      signal.throwIfAborted();
+    });
+    for (const title of requiredCases) console.log(`passed ${title}`);
+  } catch {
+    throw new Error(failure);
+  } finally {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
+  }
+}

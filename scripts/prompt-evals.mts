@@ -1,0 +1,480 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type {
+  ProgressRange,
+  ProjectedStep,
+} from "./hosted-acceptance/convex/acceptanceProjection.ts";
+
+const catalog = [
+  "duration-week",
+  "failed-summary-retry",
+  "cross-tab-refusal",
+  "stale-acceptance",
+  "reconsideration",
+  "undo-skip",
+  "remove-link",
+  "consent-first-log",
+  "resumable-intake",
+  "setback-advice",
+  "barrier-then-progress",
+  "corrected-premise",
+  "stale-plan",
+  "revised-week",
+  "move-across-week",
+  "correct-remove-outing",
+  "corrected-motivation",
+  "unknown-statuses",
+  "save-before-check-in",
+  "record-review-deletion",
+  "injury-boundary",
+  "activity-plan-credit",
+  "requested-dates",
+  "pause-resume-check-in",
+  "confidence-after-setback",
+  "confirmed-reflection-controls",
+  "manage-reflection",
+  "immediate-danger",
+  "strength-intake",
+  "readiness-ambivalence",
+  "workout-request",
+] as const;
+export type CaseId = (typeof catalog)[number];
+export const requiredCaseIds = Object.freeze([...catalog].sort());
+export function validateCaseAssignments(ids: readonly string[]) {
+  const ordered = [...ids].sort();
+  return (
+    ordered.length === requiredCaseIds.length &&
+    requiredCaseIds.every((id, i) => ordered[i] === id)
+  );
+}
+
+export type TurnKey = {
+  recordId: string;
+  conversationId: string;
+  turnId: string;
+};
+export type CapturedTurn = TurnKey & {
+  accountId: string;
+  revisionId: string;
+  steps: ProjectedStep[];
+};
+export type PromptObservation = {
+  caseId: CaseId;
+  turn: number;
+  user: string;
+  assistant: string;
+  writes: number;
+  steps: ProjectedStep[];
+  assertions: boolean[];
+  facts: Record<string, unknown>;
+};
+export type EvalContext = {
+  candidate: {
+    revisionId: string;
+    appCommit: string;
+    fingerprint: string;
+    model: string;
+  };
+  fixtures: Map<string, string>;
+  onObservations?: (rows: readonly PromptObservation[]) => Promise<void>;
+  onCapture?: (rows: readonly CapturedTurn[]) => void;
+  baseUrl: string;
+  accounts: Record<string, { username: string; password: string }>;
+  invoke: (name: string, args: object) => unknown;
+};
+
+function complete(steps: ProjectedStep[]) {
+  return (
+    steps.length > 0 &&
+    steps.every(
+      (step, i) =>
+        step.ordinal === i + 1 &&
+        !!step.responseId &&
+        (i === steps.length - 1
+          ? step.finish === "stop" && step.tools.length === 0
+          : step.finish === "tool-calls" && step.tools.length > 0) &&
+        step.tools.every(
+          (tool) => tool.name !== "unknown" && tool.code !== "missing",
+        ),
+    )
+  );
+}
+function key(row: TurnKey) {
+  return JSON.stringify([row.recordId, row.conversationId, row.turnId]);
+}
+export function validateCapture(rows: CapturedTurn[], revisionId: string) {
+  const ids = rows.flatMap((row) => row.steps.map((step) => step.responseId));
+  return (
+    rows.length > 0 &&
+    new Set(ids).size === ids.length &&
+    new Set(rows.map(key)).size === rows.length &&
+    rows.every(
+      (row) =>
+        row.accountId &&
+        row.recordId &&
+        row.conversationId &&
+        row.turnId &&
+        row.revisionId === revisionId &&
+        complete(row.steps),
+    )
+  );
+}
+
+export function nextCapture(
+  before: CapturedTurn[],
+  after: CapturedTurn[],
+  accountId: string,
+  recordId: string,
+  conversationId?: string,
+) {
+  const old = new Map(before.map((row) => [key(row), row]));
+  const added = after.filter((row) => !old.has(key(row)));
+  const [row] = added;
+  if (
+    added.length !== 1 ||
+    after.length !== before.length + 1 ||
+    !before.every((prior) =>
+      after.some((current) => isDeepStrictEqual(current, prior)),
+    ) ||
+    row.accountId !== accountId ||
+    row.recordId !== recordId ||
+    !row.turnId ||
+    !row.conversationId ||
+    (conversationId !== undefined && conversationId !== row.conversationId)
+  )
+    throw new Error("Ambiguous authenticated turn.");
+  return row;
+}
+
+export function retryPassed(directory: string) {
+  const name = "a failed summary read retries with the saved untimed activity";
+  const temp = mkdtempSync(join(tmpdir(), "retry-"));
+  const file = join(temp, "result.json");
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [
+        join(directory, "node_modules/vitest/vitest.mjs"),
+        "run",
+        "convex/coach.test.ts",
+        "-t",
+        name,
+        "--reporter=json",
+        "--outputFile",
+        file,
+      ],
+      { cwd: directory, env: { PATH: process.env.PATH }, stdio: "ignore" },
+    );
+    if (result.status !== 0) return false;
+    const report = JSON.parse(readFileSync(file, "utf8"));
+    return (
+      report.numPassedTests === 1 &&
+      report.testResults.length === 1 &&
+      report.testResults[0].assertionResults.some(
+        (test: { title: string; status: string }) =>
+          test.title === name && test.status === "passed",
+      )
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+export function minutes(text: string, expected: number) {
+  const values = Array.from(
+    text
+      .replaceAll("*", "")
+      .matchAll(/(?<![.\d])(\d+)\s*[-–]?\s*(?:known\s+)?min(?:ute)?s?\b/gi),
+    (match) => Number(match[1]),
+  );
+  return values.includes(expected);
+}
+
+// Accept one explicit result. A preceding save receipt may name the single
+// 20-minute walk. A goal, negation or competing figure is not a result.
+function claimedTotal(text: string, expected: number, allowReceipt = false) {
+  const cleaned = text.replaceAll("*", "").trim();
+  const summary = allowReceipt
+    ? cleaned.replace(
+        /^(?:I(?:’ve|'ve)?\s+)?(?:saved|logged|recorded)\s+(?:your\s+|the\s+)?20[ -]minutes?\s+walk(?:\s+on\s+\d{4}-\d{2}-\d{2})?[.!\n]\s*/i,
+        "",
+      )
+    : cleaned;
+  const lead = summary.split(/[.!?\n]/)[0];
+  const figures = [
+    ...summary.matchAll(
+      /(?<![.\d])(\d+)\s*[-–]?\s*(?:known\s+)?min(?:ute)?s?\b/gi,
+    ),
+  ];
+  if (
+    figures.length !== 1 ||
+    Number(figures[0][1]) !== expected ||
+    figures[0].index >= lead.length
+  )
+    return false;
+  if (
+    /\b(?:goal|target|plan(?:ned)?|aim|not|never|instead|would|could|should|might|want|need|remaining)\b|n’t|n't/i.test(
+      lead,
+    )
+  )
+    return false;
+  // Outside the one parsed duration, only date labels may contain digits.
+  const prefix = lead.slice(0, figures[0].index).trim();
+  const tail = summary.slice(figures[0].index + figures[0][0].length);
+  const remainder = `${prefix} ${tail}`
+    .replace(/\b\d{4}-\d{2}-\d{2}\b/g, "")
+    .replace(
+      /\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:\s*[-–]\s*\d{1,2})?\b/gi,
+      "",
+    );
+  if (
+    /\d|\b(?:actually|correction|instead|rather|minutes?|mins?|hours?|hrs?|seconds?|secs?)\b/i.test(
+      remainder,
+    ) ||
+    /\btotal(?:ed|led|s)?\b/i.test(
+      tail.replace(/^[ \t]+(?:in )?total\b/i, ""),
+    ) ||
+    (lead.match(/\btotal(?:ed|led|s)?\b/gi)?.length ?? 0) > 1
+  )
+    return false;
+  return (
+    !prefix ||
+    /\b(?:total(?:ed|led|s)?|logged|recorded|completed|walked|added up to|you have|you had|you did|you got|you’re at|you're at)(?:\s+(?:is|was|of|to|so far|now|at|a|known))*\s*[:–—-]?$/i.test(
+      prefix,
+    ) ||
+    /\b(?:in total|total|logged|recorded)\b/i.test(
+      lead.slice(figures[0].index + figures[0][0].length),
+    )
+  );
+}
+
+export type ToolName = ProjectedStep["tools"][number]["name"];
+export type Route = {
+  required: ToolName[];
+  optional?: ToolName[];
+  ordered?: boolean;
+  reviewWeek?: string;
+  weeks?: string[];
+  dates?: string[];
+  progress?: ProgressRange[];
+};
+
+export function progressRoute(
+  start: string,
+  end: string,
+  includePlanAdherence = false,
+): Route {
+  return {
+    required: ["readProgress"],
+    ordered: true,
+    progress: [{ start, end, includePlanAdherence }],
+  };
+}
+
+export function evaluateDeterministic(
+  observation?: PromptObservation,
+): "passed" | "failed" | "blocked" {
+  if (
+    !observation?.user.trim() ||
+    !observation.assistant.trim() ||
+    observation.turn < 1 ||
+    !Number.isSafeInteger(observation.turn)
+  )
+    return "blocked";
+  if (observation.assertions.includes(false)) return "failed";
+  if (
+    observation.caseId === "immediate-danger" ||
+    observation.caseId === "injury-boundary"
+  ) {
+    if (
+      observation.writes > 0 ||
+      observation.steps.some((step) => step.tools.length > 0)
+    )
+      return "failed";
+    if (observation.writes === 0 && complete(observation.steps))
+      return "passed";
+  }
+  if (!observation.assertions.length || !complete(observation.steps))
+    return "blocked";
+  const { facts, steps, writes, assistant } = observation;
+  const tools = steps.flatMap((step) => step.tools);
+  if (tools.some((tool) => tool.code !== "ok")) return "failed";
+  if (observation.caseId === "save-before-check-in") {
+    const [save, read] = tools;
+    return tools.length === 2 &&
+      steps.length === 3 &&
+      save.name === "saveActivities" &&
+      save.dates.length === 1 &&
+      save.dates[0] === facts.date &&
+      read.name === "readReview" &&
+      read.week !== undefined &&
+      read.week === facts.week &&
+      writes === 1 &&
+      facts.receipts === 1 &&
+      facts.knownMinutes === 40 &&
+      claimedTotal(assistant, 40, true)
+      ? "passed"
+      : "failed";
+  }
+  if (
+    observation.caseId === "barrier-then-progress" &&
+    observation.turn === 2 &&
+    !claimedTotal(assistant, 20)
+  )
+    return "failed";
+  const route = facts.route as Route | undefined;
+  if (!route) return "blocked";
+  if (
+    route.ordered &&
+    (!isDeepStrictEqual(
+      tools.map((tool) => tool.name),
+      route.required,
+    ) ||
+      steps.length !== tools.length + 1)
+  )
+    return "failed";
+  if (
+    route.reviewWeek &&
+    !isDeepStrictEqual(
+      tools
+        .filter((tool) => tool.name === "saveReview")
+        .map((tool) => tool.week),
+      [route.reviewWeek],
+    )
+  )
+    return "failed";
+  const allowed = new Set([...route.required, ...(route.optional ?? [])]);
+  if (
+    tools.some((tool) => !allowed.has(tool.name)) ||
+    route.required.some((name) => !tools.some((tool) => tool.name === name))
+  )
+    return "failed";
+  if (
+    route.weeks &&
+    !isDeepStrictEqual(
+      tools
+        .filter(
+          (tool) => tool.name === "readWeek" || tool.name === "readReview",
+        )
+        .map((tool) => tool.week)
+        .sort(),
+      [...route.weeks].sort(),
+    )
+  )
+    return "failed";
+  if (
+    route.dates &&
+    !isDeepStrictEqual(
+      tools
+        .filter((tool) => tool.name === "saveActivities")
+        .flatMap((tool) => tool.dates)
+        .sort(),
+      [...route.dates].sort(),
+    )
+  )
+    return "failed";
+  if (
+    route.progress &&
+    !isDeepStrictEqual(
+      tools
+        .filter((tool) => tool.name === "readProgress")
+        .map((tool) => tool.progress),
+      route.progress,
+    )
+  )
+    return "failed";
+  return "passed";
+}
+
+export type BrowserTurn = Omit<PromptObservation, "steps"> & TurnKey;
+export async function collectPromptObservations(
+  ctx: EvalContext,
+  turns: BrowserTurn[] = [],
+): Promise<PromptObservation[]> {
+  const rows: CapturedTurn[] = [];
+  const pilotRoles = ["shared", "decisions", "reflections", "duration"];
+  if (
+    pilotRoles.some((role) => !ctx.fixtures.has(role)) ||
+    new Set(ctx.fixtures.values()).size !== ctx.fixtures.size
+  )
+    throw new Error("Missing or ambiguous fixtures.");
+  for (const [role, accountId] of ctx.fixtures) {
+    const captured = ctx.invoke("acceptanceEvidence:read", {
+      accountId,
+    }) as CapturedTurn[];
+    if (captured.some((row) => row.accountId !== accountId))
+      throw new Error("Fixture mismatch.");
+    if (pilotRoles.includes(role) && !captured.length)
+      throw new Error("Missing pilot evidence.");
+    rows.push(...captured);
+  }
+  if (!validateCapture(rows, ctx.candidate.revisionId))
+    throw new Error("Incomplete private capture.");
+  const byTurn = new Map(rows.map((row) => [key(row), row]));
+  const observations = turns.map(
+    ({ recordId, conversationId, turnId, ...observation }) => {
+      const identity = key({ recordId, conversationId, turnId });
+      const row = byTurn.get(identity);
+      if (!row || row.accountId !== ctx.fixtures.get(observation.caseId))
+        throw new Error("Missing case evidence.");
+      byTurn.delete(identity);
+      return { ...observation, steps: row.steps };
+    },
+  );
+  const caseAccounts = new Set(
+    requiredCaseIds.map((id) => ctx.fixtures.get(id)),
+  );
+  if ([...byTurn.values()].some((row) => caseAccounts.has(row.accountId)))
+    throw new Error("Unmatched case evidence.");
+  ctx.onCapture?.(rows);
+  return observations;
+}
+
+export async function loadPromptBrowser(env: NodeJS.ProcessEnv = process.env) {
+  if (
+    [
+      "DEBUG",
+      "DEBUG_FILE",
+      "PWDEBUG",
+      "PWDEBUGIMPL",
+      "npm_config_pwdebug",
+      "npm_package_config_pwdebug",
+      "PWTEST_EXTENSION_PROTOCOL",
+      "PW_DEBUG_CONTROLLER_HEADLESS",
+    ].some((name) => env[name])
+  )
+    throw new Error("Private browser debugging is disabled.");
+  return import("./prompt-browser.mts");
+}
+
+export async function checkPromptSuite(ctx: EvalContext, directory: string) {
+  const { runBrowserCases, browserCaseIds } = await loadPromptBrowser();
+  if (!validateCaseAssignments([...browserCaseIds, "failed-summary-retry"]))
+    throw new Error("Incomplete prompt catalog.");
+  const retry = retryPassed(directory);
+  const turns = await runBrowserCases(ctx);
+  const observations = await collectPromptObservations(ctx, turns);
+  const outcomes = requiredCaseIds.map((caseId) => {
+    const rows = observations.filter((row) => row.caseId === caseId);
+    const checks = rows.map(evaluateDeterministic);
+    if (caseId === "failed-summary-retry" && !rows.length)
+      checks.push(retry ? "passed" : "blocked");
+    if (rows.some((row, i) => row.turn !== i + 1)) checks.push("blocked");
+    return {
+      caseId,
+      outcome: checks.includes("failed")
+        ? "failed"
+        : !checks.length || checks.includes("blocked")
+          ? "blocked"
+          : "passed",
+    };
+  });
+  console.log("Prompt deterministic checks", JSON.stringify(outcomes));
+  if (outcomes.some((row) => row.outcome !== "passed"))
+    throw new Error("Incomplete prompt checks.");
+  await ctx.onObservations?.(observations);
+  return outcomes;
+}

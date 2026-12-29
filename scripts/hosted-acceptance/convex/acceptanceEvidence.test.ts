@@ -1,0 +1,123 @@
+import { test, vi, expect } from "vitest";
+import { api, internal } from "./_generated/api";
+import { newPilot, startFixtureRecord } from "./test.setup";
+
+test("real SDK preserves replies and privately projects registered calls only", async () => {
+  const { t, alice, bob, aliceId } = await newPilot();
+  const aliceRecord = await startFixtureRecord(alice);
+  const bobRecord = await startFixtureRecord(bob);
+  const evidence = internal.acceptanceEvidence;
+  await t.mutation(evidence.register, { accountId: aliceId });
+  vi.stubEnv("KILO_API_KEY", "fictional");
+  let count = 0;
+  vi.stubGlobal("fetch", async () => {
+    const read = count++ % 2 === 0;
+    return Response.json({
+      id: `upstream-${count}`,
+      model: "fake",
+      created: 0,
+      object: "chat.completion",
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: "assistant",
+            ...(read
+              ? {
+                  content: null,
+                  tool_calls: [
+                    {
+                      type: "function",
+                      id: "call",
+                      function: {
+                        name: "readWeek",
+                        arguments: JSON.stringify({ week: "2026-W51" }),
+                      },
+                    },
+                  ],
+                }
+              : { content: "private-fixture-sentinel" }),
+          },
+          finish_reason: read ? "tool_calls" : "stop",
+        },
+      ],
+    });
+  });
+  const args = {
+    conversationId: "tab",
+    turnId: "first",
+    sequence: 1,
+    consentVersion: 1,
+    messages: [{ role: "user" as const, content: "private-fixture-sentinel" }],
+  };
+  const before = await bob.action(api.coach.sendTurn, {
+    ...args,
+    recordId: bobRecord,
+  });
+  const after = await alice.action(api.coach.sendTurn, {
+    ...args,
+    recordId: aliceRecord,
+  });
+  expect(after).toEqual(before);
+  expect(after.text).toBe("private-fixture-sentinel");
+  const rows = await t.query(evidence.read, { accountId: aliceId });
+  expect(rows).toMatchObject([
+    {
+      recordId: aliceRecord,
+      steps: [
+        {
+          ordinal: 1,
+          responseId: "upstream-3",
+          tools: [{ name: "readWeek", code: "ok", week: "2026-W51" }],
+        },
+        { ordinal: 2, responseId: "upstream-4", tools: [] },
+      ],
+    },
+  ]);
+  expect(JSON.stringify(rows)).not.toContain("private-fixture-sentinel");
+  const bobId = await t.run(
+    async ({ db }) => (await db.get("records", bobRecord))!.accountId,
+  );
+  expect(await t.query(evidence.read, { accountId: bobId })).toEqual([]);
+  const snapshot = { accountId: aliceId, week: "2026-W51", asOf: "2026-12-20" };
+  expect(await t.query(evidence.snapshot, snapshot)).toMatchObject({
+    recordId: aliceRecord,
+    summary: { totalActivities: 0 },
+  });
+  await expect(
+    t.query(evidence.snapshot, { ...snapshot, accountId: bobId }),
+  ).rejects.toThrow("Unknown fixture");
+  const target = { accountId: aliceId, recordId: aliceRecord };
+  await expect(
+    t.query(evidence.removed, { ...target, recordId: bobRecord }),
+  ).rejects.toThrow("Unknown record");
+  expect(await t.query(evidence.removed, target)).toBe(false);
+  await alice.mutation(api.activities.log, {
+    recordId: aliceRecord,
+    submissionId: "walk",
+    activity: { type: "Walk", start: "12:00", date: "2026-12-16", minutes: 30 },
+  });
+  await alice.mutation(api.reminders.update, {
+    recordId: aliceRecord,
+    weekly: { enabled: true },
+  });
+  expect(await t.query(evidence.snapshot, snapshot)).toMatchObject({
+    weeklyReminder: true,
+    starts: ["12:00"],
+    revision: 2,
+  });
+  vi.useFakeTimers();
+  try {
+    await alice.mutation(api.records.confirmDeletion, {
+      recordId: aliceRecord,
+      revision: 2,
+    });
+    expect(await t.query(evidence.removed, target)).toBe(false);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await t.query(evidence.removed, target)).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(await t.mutation(evidence.purge, {})).toBe(true);
+  expect(await t.query(evidence.read, { accountId: aliceId })).toEqual([]);
+});
