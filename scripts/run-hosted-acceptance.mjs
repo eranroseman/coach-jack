@@ -316,14 +316,15 @@ async function checkVisibility(cloudUrl, account) {
     client.setAuth(accessToken);
     const viewer = await client.query(ref("pilot:viewer"), {});
     if (viewer.status !== "admitted") throw new Error();
-    for (const name of [
-      "coachPrompts:prepareStage",
-      "coachPrompts:stage",
-      "coachPrompts:status",
-      "coachPrompts:activate",
-      "acceptancePrompt:activateCandidate",
+    for (const [method, name] of [
+      ["mutation", "coachPrompts:prepareStage"],
+      ["mutation", "coachPrompts:stage"],
+      ["query", "coachPrompts:status"],
+      ["mutation", "coachPrompts:activate"],
+      ["mutation", "acceptancePrompt:activateCandidate"],
+      ["query", "coachPrompts:liveVerificationTarget"],
+      ["action", "coach:verifyLivePrompt"],
     ]) {
-      const method = name === "coachPrompts:status" ? "query" : "mutation";
       try {
         await client[method](ref(name), {});
       } catch (error) {
