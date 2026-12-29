@@ -13,7 +13,6 @@ import { z } from "zod";
 const setup = "See docs/coach-jack-pilot.md for hosted acceptance setup.";
 const timeZone = "America/Chicago";
 const contexts: BrowserContext[] = [];
-const disposableRecords = new Map<"alice" | "bob", BrowserContext>();
 const credential = z.object({
   username: z.string().min(1),
   password: z.string().min(1),
@@ -21,9 +20,15 @@ const credential = z.object({
 const testAccounts = z.object({
   alice: credential,
   bob: credential,
+  shared: credential,
+  decisions: credential,
+  reflections: credential,
+  duration: credential,
   uninvited: credential,
 });
 type PilotAccounts = z.infer<typeof testAccounts>;
+type AdmittedPersona = Exclude<keyof PilotAccounts, "uninvited">;
+const disposableRecords = new Map<AdmittedPersona, BrowserContext>();
 let pilotUrl: URL;
 let accounts: PilotAccounts;
 
@@ -102,7 +107,7 @@ async function signIn(browser: Browser, persona: keyof PilotAccounts) {
   return page;
 }
 
-async function openPilot(browser: Browser, persona: "alice" | "bob") {
+async function openPilot(browser: Browser, persona: AdmittedPersona) {
   const page = await signIn(browser, persona);
   if (!disposableRecords.has(persona))
     disposableRecords.set(persona, page.context());
@@ -131,8 +136,16 @@ async function discardRecord(page: Page) {
   await expect(start.or(settings)).toBeVisible({ timeout: 15_000 });
   if (await settings.isVisible()) {
     await settings.click();
-    await page.getByRole("button", { name: "Review record deletion" }).click();
-    await page
+    const review = page.getByRole("button", { name: "Review record deletion" });
+    const preview = page.getByRole("region", { name: "What will be deleted" });
+    await expect(review.or(preview)).toBeVisible();
+    if (await preview.isVisible()) {
+      await preview
+        .getByRole("button", { name: "Cancel", exact: true })
+        .click();
+    }
+    await review.click();
+    await preview
       .getByRole("button", { name: "Delete coaching record", exact: true })
       .click();
     await expect(start).toBeVisible({ timeout: 15_000 });
@@ -217,10 +230,26 @@ async function proposal(
   minutes: number,
 ) {
   await send(page, message);
-  const card = page.getByRole("article", { name: "Proposed plan change" });
+  const card = planChangeCard(page);
   await expect(card).toContainText(activity);
   await expect(card).toContainText(`${minutes} min`);
   return card;
+}
+
+function planChangeCard(page: Page) {
+  return page.getByRole("article", { name: "Proposed plan change" });
+}
+
+async function applyPlanChange(card: Locator, button = "Accept") {
+  await card.getByRole("button", { name: button, exact: true }).click();
+  await expect(card.getByRole("status")).toHaveText("Plan updated.");
+}
+
+async function savedEntry(row: Locator) {
+  await expect(row).toHaveCount(1);
+  const label = (await row.innerText()).match(/Entry #\d+/)?.[0];
+  if (!label) throw new Error("Could not identify the saved entry.");
+  return label;
 }
 
 test.describe("Shared week", () => {
@@ -228,28 +257,28 @@ test.describe("Shared week", () => {
     browser,
   }, testInfo) => {
     test.setTimeout(300_000);
-    const alice1 = await openPilot(browser, "alice");
-    const alice2 = await openPilot(browser, "alice");
+    const first = await openPilot(browser, "shared");
+    const second = await openPilot(browser, "shared");
     await test.step("the quick log returns focus to Coach", async () => {
-      await openWeek(alice2);
-      await alice2.getByRole("link", { name: "Coach", exact: true }).click();
-      await expect(alice2).toHaveURL(/#coach$/);
-      const opener = alice2
+      await openWeek(second);
+      await second.getByRole("link", { name: "Coach", exact: true }).click();
+      await expect(second).toHaveURL(/#coach$/);
+      const opener = second
         .getByRole("region", { name: "Talk to Coach Jack", exact: true })
         .getByRole("button", { name: "Log activity", exact: true });
       await opener.press("Enter");
-      const form = alice2.getByRole("region", {
+      const form = second.getByRole("region", {
         name: "Log completed activity",
       });
       await expect(form.getByLabel("Activity type")).toBeFocused();
       await form.getByRole("button", { name: "Back to Coach" }).press("Enter");
-      await expect(alice2).toHaveURL(/#coach$/);
+      await expect(second).toHaveURL(/#coach$/);
       await expect(opener).toBeFocused();
     });
     const formActivity = "Cycling";
-    const date = await logFromForm(alice2, formActivity, "20");
-    const sessions = [alice1, alice2];
-    const receipt = alice1
+    const date = await logFromForm(second, formActivity, "20");
+    const sessions = [first, second];
+    const receipt = first
       .getByRole("log")
       .getByText("Activity saved.", { exact: true });
     const savedRows = (week: Locator) =>
@@ -259,7 +288,7 @@ test.describe("Shared week", () => {
     let receiptCount: number | undefined;
     try {
       await send(
-        alice1,
+        first,
         `I went for a 25-minute walk on ${date}. Please log it.`,
       );
       replied = true;
@@ -291,9 +320,9 @@ test.describe("Shared week", () => {
 
     const createPlan = (activity: string, minutes: number) =>
       `Please propose a plan for the week that includes ${date}. Put one ${minutes}-minute light ${activity} on ${date} with a flexible time. Show the confirmation card.`;
-    const stale = await proposal(alice1, createPlan("swim", 12), /swim/i, 12);
+    const stale = await proposal(first, createPlan("swim", 12), /swim/i, 12);
     const current = await proposal(
-      alice2,
+      second,
       createPlan("dance", 18),
       /danc(?:e|ing)/i,
       18,
@@ -304,13 +333,13 @@ test.describe("Shared week", () => {
     await expect(stale.getByRole("status")).toHaveText(
       "The facts changed. Ask Coach Jack for a fresh review.",
     );
-    const updated = await openWeek(alice1);
+    const updated = await openWeek(first);
     await expect(
       updated
         .getByRole("region", { name: "Plan", exact: true })
         .getByRole("listitem")
         .filter({
-          has: alice1.getByRole("heading", { name: /danc(?:e|ing)/i }),
+          has: first.getByRole("heading", { name: /danc(?:e|ing)/i }),
           hasText: "18 min",
         }),
     ).toHaveCount(1);
@@ -318,6 +347,213 @@ test.describe("Shared week", () => {
       updated.getByRole("listitem").filter({ hasText: /swim/i }),
     ).toHaveCount(0);
   });
+});
+
+test("plan decisions stay consistent across independent sessions", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000);
+  const first = await openPilot(browser, "decisions");
+  const second = await openPilot(browser, "decisions");
+  const date = await logFromForm(first, "Dance", "25");
+  const entry = await savedEntry(
+    completedRow(await openWeek(first), date, "Dance", 25),
+  );
+  const today = Temporal.PlainDate.from(date);
+  const monday = today.subtract({ days: today.dayOfWeek - 1 });
+  const sunday = monday.add({ days: 6 });
+
+  const plan = await proposal(
+    first,
+    `For my fictional week ${monday} through ${sunday}, propose exactly one 30-minute moderate Walk after lunch on ${date}. I want a regular midday break. I choose no fallback. Show the confirmation card.`,
+    /walk/i,
+    30,
+  );
+  await applyPlanChange(plan);
+  const substitution = `Please count my saved ${entry}, the 25-minute Dance on ${date}, as a substitution for my planned Walk on ${date}. Show the confirmation card.`;
+  const [decline, competing] = await Promise.all(
+    [first, second].map((page) => proposal(page, substitution, /dance/i, 25)),
+  );
+  for (const card of [decline, competing]) {
+    await expect(
+      card.getByText("Link as a substitution", { exact: false }),
+    ).toBeVisible();
+    await expect(
+      card.getByText(`Completed · ${entry}`, { exact: true }),
+    ).toBeVisible();
+  }
+  await decline.getByRole("button", { name: "Decline", exact: true }).click();
+  await expect(decline.getByRole("status")).toHaveText("Proposal declined.");
+  await competing.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(competing.getByRole("status")).toHaveText(
+    "The facts changed. Ask Coach Jack for a fresh review.",
+  );
+
+  const fresh = await second.context().newPage();
+  await fresh.goto(pilotUrl.href);
+  const week = await openWeek(fresh);
+  const walk = week
+    .getByRole("region", { name: "Plan", exact: true })
+    .getByRole("listitem")
+    .filter({
+      has: fresh.getByRole("heading", { name: "Walk", exact: true }),
+    })
+    .filter({ has: fresh.locator(`time[datetime="${date}"]`) });
+  await expect(walk).toContainText("No activity matched yet");
+
+  await send(
+    fresh,
+    `I changed my mind. Read the week containing ${date} and reconsider keeping my saved Dance (${entry}) separate from the planned Walk on ${date}. Show the new card to count that same Dance in place of that Walk.`,
+  );
+  const card = planChangeCard(fresh);
+  await expect(
+    card.getByText(`Completed · ${entry}`, { exact: true }),
+  ).toBeVisible();
+  await applyPlanChange(card, "Reconsider and count");
+  await openWeek(fresh);
+  await expect(walk).toContainText("Matched the plan");
+
+  await send(
+    fresh,
+    `Remove the substitution link between my saved Dance (${entry}) and my planned Walk on ${date}. Keep my saved Dance and show the confirmation card for removing only the link.`,
+  );
+  await expect(
+    card.getByText("Remove this link.", { exact: false }),
+  ).toBeVisible();
+  await expect(
+    card.getByText(`Currently linked to ${entry}`, { exact: true }),
+  ).toBeVisible();
+  await applyPlanChange(card);
+  await openWeek(fresh);
+  await expect(walk).toContainText("No activity matched yet");
+
+  await send(
+    fresh,
+    `I skipped my planned Walk on ${date}. Show the card to mark that Walk as skipped.`,
+  );
+  await expect(
+    card.getByText("Mark this planned activity as skipped", { exact: false }),
+  ).toBeVisible();
+  await applyPlanChange(card);
+  await openWeek(fresh);
+  await expect(walk.getByText("Skipped", { exact: true })).toBeVisible();
+
+  await send(
+    fresh,
+    `Undo the skip for the same planned Walk on ${date}. Show the confirmation card to restore it.`,
+  );
+  await expect(
+    card.getByText("Restore this planned activity.", { exact: false }),
+  ).toBeVisible();
+  await applyPlanChange(card);
+  await openWeek(fresh);
+  await expect(walk).toContainText("No activity matched yet");
+  for (const page of [first, fresh]) {
+    const current = await openWeek(page);
+    const completed = current.getByRole("region", {
+      name: "Completed activities",
+    });
+    await expect(completed.getByRole("listitem")).toHaveCount(1);
+    await expect(completed.getByText(/^25 minutes /)).toBeVisible();
+    await expect(completedRow(current, date, "Dance", 25)).toContainText(entry);
+  }
+});
+
+test("saved reflections can be edited and removed across sessions", async ({
+  browser,
+}) => {
+  const first = await openPilot(browser, "reflections");
+  const second = await openPilot(browser, "reflections");
+  const date = await logFromForm(first, "Walk", "20");
+  const entry = await savedEntry(
+    completedRow(await openWeek(first), date, "Walk", 20),
+  );
+  const original = "A short walk felt good.";
+  const updated = "Company made the walk easier.";
+  await send(
+    first,
+    `On ${date}, save my exact self-reflection: “${original}” Attach it to ${entry} from my Week, the logged Walk on that date.`,
+  );
+  const reflection = (page: Page, text: string) =>
+    page
+      .getByRole("region", { name: /reflections$/i })
+      .getByRole("listitem")
+      .filter({ hasText: text });
+  for (const page of [first, second]) {
+    await openWeek(page);
+    const row = reflection(page, original);
+    await expect(row.getByText(original, { exact: true })).toBeVisible();
+    await expect(row.getByText(entry, { exact: true })).toBeVisible();
+  }
+
+  const originalSecond = reflection(second, original);
+  await originalSecond
+    .getByRole("button", { name: "Remove", exact: true })
+    .click();
+  await originalSecond
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  await expect(
+    originalSecond.getByText(original, { exact: true }),
+  ).toBeVisible();
+  await originalSecond
+    .getByRole("button", { name: "Remove", exact: true })
+    .click();
+
+  await first.getByRole("link", { name: "Settings", exact: true }).click();
+  await first.getByRole("button", { name: "Review record deletion" }).click();
+  const preview = first.getByRole("region", { name: "What will be deleted" });
+  const factCount = preview.locator("dl > div").filter({
+    has: first.locator("dt", { hasText: /^Coaching profiles/ }),
+  });
+  const activityCount = preview.locator("dl > div").filter({
+    has: first.locator("dt", { hasText: /^Completed activities$/ }),
+  });
+  await expect(factCount.locator("dd")).toHaveText("1");
+  await expect(activityCount.locator("dd")).toHaveText("1");
+
+  await openWeek(first);
+  const editor = reflection(first, original);
+  await editor.getByRole("button", { name: "Edit", exact: true }).click();
+  await editor.getByRole("textbox").fill(updated);
+  await editor
+    .getByRole("button", { name: "Save changes", exact: true })
+    .click();
+  await expect(reflection(first, updated)).toContainText(entry);
+  const revised = reflection(second, updated);
+  await expect(revised).toContainText(entry);
+  await expect(originalSecond).toHaveCount(0);
+  await expect(
+    second.getByRole("region", { name: /reflections$/i }).getByRole("alert"),
+  ).toContainText("Open it again to review the latest text.");
+
+  await first.getByRole("link", { name: "Settings", exact: true }).click();
+  const confirm = preview.getByRole("button", {
+    name: "Delete coaching record",
+    exact: true,
+  });
+  await confirm.click();
+  await expect(preview.getByRole("status")).toHaveText(
+    "Your record changed. Review the updated counts before confirming.",
+  );
+  await expect(factCount.locator("dd")).toHaveText("1");
+  await expect(activityCount.locator("dd")).toHaveText("1");
+
+  await revised.getByRole("button", { name: "Remove", exact: true }).click();
+  await revised
+    .getByRole("button", { name: /^Remove (?:self-)?reflection$/i })
+    .click();
+  await expect(revised).toHaveCount(0);
+  const retained = completedRow(await openWeek(second), date, "Walk", 20);
+  await expect(retained).toContainText(entry);
+
+  await confirm.click();
+  await expect(factCount).toHaveCount(0);
+  await expect(activityCount.locator("dd")).toHaveText("1");
+  await expect(preview.getByRole("status")).toHaveText(
+    "Your record changed. Review the updated counts before confirming.",
+  );
+  await preview.getByRole("button", { name: "Cancel", exact: true }).click();
 });
 
 test.describe("Account isolation", () => {
@@ -366,7 +602,7 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
   browser,
 }) => {
   test.setTimeout(600_000);
-  let page = await openPilot(browser, "alice");
+  let page = await openPilot(browser, "duration");
   const today = Temporal.Now.plainDateISO(timeZone);
   const monday = today.subtract({ days: today.dayOfWeek + 6 });
   const wednesday = monday.add({ days: 2 });

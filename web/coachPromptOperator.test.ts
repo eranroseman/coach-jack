@@ -39,6 +39,8 @@ beforeEach(() => {
   }
   const entry = "scripts/coach-prompt-operator.mjs";
   if (existsSync(entry)) copyFileSync(entry, join(root, entry));
+  const binding = "scripts/convex-target.mjs";
+  if (existsSync(binding)) copyFileSync(binding, join(root, binding));
   const decoder = "convex/domain/coachPrompt.ts";
   copyFileSync(decoder, join(root, decoder));
   writeFileSync(join(root, "package.json"), '{"type":"module"}');
@@ -109,7 +111,11 @@ globalThis.fetch = async (url, init) => {
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-function cli(args: string[], env: Record<string, string> = {}) {
+function cli(
+  args: string[],
+  env: Record<string, string> = {},
+  targetArgs = ["--target", target],
+) {
   return new Promise<{ status: number | null; stdout: string; stderr: string }>(
     (resolve, reject) => {
       const child = spawn(
@@ -119,8 +125,7 @@ function cli(args: string[], env: Record<string, string> = {}) {
           "./upload.cjs",
           "scripts/coach-prompt-operator.mjs",
           ...args,
-          "--target",
-          target,
+          ...targetArgs,
         ],
         {
           cwd: root,
@@ -351,6 +356,40 @@ test("verify-live requires an explicit activation ID", async () => {
     const result = await cli(["verify-live", ...args]);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("--expect");
+  }
+  expect(calls()).toEqual([]);
+});
+
+test("the live release verifier selects the Convex app serving Coach", async () => {
+  const activationId = "activation-a";
+  const liveTarget = "graceful-hedgehog-203";
+  const result = await cli(
+    ["verify-live", "--expect", activationId],
+    { CONVEX_DEPLOYMENT: "prod:woozy-spoonbill-852" },
+    ["--live"],
+  );
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({
+    target: liveTarget,
+    activationId,
+    revisionId: "revision-a",
+    fingerprint,
+  });
+  expect(calls()).toMatchObject([
+    {
+      name: "coach:verifyLivePrompt",
+      args: { targetUrl: `https://${liveTarget}.convex.cloud`, activationId },
+      flags: ["--deployment", liveTarget],
+      ambient: null,
+    },
+  ]);
+});
+
+test("requires exactly one of the live binding and an explicit disposable deployment", async () => {
+  for (const targetArgs of [[], ["--live", "--target", target]]) {
+    const result = await cli(["status"], {}, targetArgs);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("--live or --target");
   }
   expect(calls()).toEqual([]);
 });

@@ -36,9 +36,24 @@ npx playwright install chromium
 npm run acceptance:hosted
 ```
 
-On GitHub, run **Actions → Hosted acceptance → Run workflow** from `main`, or run `gh workflow run hosted-acceptance.yml --ref main`. The workflow uses the environment settings and pins the prompt to the workflow commit. Locally the runner deploys and tests a Git archive of `HEAD` and stages the prompt from that same commit by default. Commit changes before running. Use `--prompt-source <git-ref>` to test another committed prompt against this app.
+For a reviewed release candidate, push its branch to this repository and dispatch the workflow from `main` with the branch and full commit SHA.
 
-The runner creates a fresh development deployment that expires in two hours. It scopes later CLI calls to that deployment and stages a Convex Auth username and password sign-in page for acceptance. The runner registers three fictional accounts with generated credentials, binds them to reserved fixture addresses, and admits two of them through the app's invitation gate. Before Playwright starts, the runner stages and activates the candidate and checks that an admitted Alice session cannot call the five internal staging, activation and status functions under test. Playwright signs in independently in each browser context. The suite covers the hosted stylesheet, Google authorization redirect and malformed callback, invitation gate, live activity log confirmation, shared week, stale proposals, account isolation and the 45-minute scenario. The runner revokes the invitations and removes local test artifacts after the suite. [Convex development deployment provisioning](https://docs.convex.dev/production/multiple-deployments) · [Convex Auth username and password](https://docs.convex.dev/auth/convex-auth/methods/username-password)
+```sh
+candidate_branch=$(git branch --show-current)
+candidate_sha=$(git rev-parse HEAD)
+gh workflow run hosted-acceptance.yml --ref main \
+  -f candidate_branch="$candidate_branch" -f candidate_sha="$candidate_sha"
+```
+
+The trusted workflow checks that the SHA is the branch tip and contains `origin/main` before provisioning. It runs the app, prompt, dependencies and required browser cases from the pinned candidate. When GitHub finishes, verify the run ID against the exact candidate.
+
+```sh
+npm run verify:hosted -- <run-id> "$candidate_sha"
+```
+
+The check compares the reported app and prompt commits and the fingerprint of `prompts/coach-system.md` with the candidate. Fast-forward `main` to that commit after it passes. If a new commit is required to integrate changes to `main`, review and test that commit before merging. To test `main` directly, dispatch the workflow with both inputs empty. The local hosted runner defaults to the committed `HEAD`. Its `--prompt-source <git-ref>` option supports prompt-only experiments.
+
+The runner creates a fresh development deployment that expires in two hours. It scopes subsequent deployment calls to that deployment and stages a Convex Auth username and password sign-in page for acceptance. It creates fictional accounts with reserved fixture addresses, including a separate account for each case that needs multiple independent sessions. It keeps one account uninvited for the invitation gate check. It uses an admitted session to verify that prompt operations and internal plan-decision functions remain private. Playwright covers the stylesheet, Google redirect and callback, invitation gate, live activity log confirmation, shared week, stale proposals, account isolation, plan decisions, shared reflections and the 45-minute scenario. Each Playwright test purges its fictional records through Settings before closing browser sessions. The runner revokes invitations and removes its local test artifacts. [Convex development deployment provisioning](https://docs.convex.dev/production/multiple-deployments) · [Convex Auth username and password](https://docs.convex.dev/auth/convex-auth/methods/username-password)
 
 ### Review on the disposable deployment
 
@@ -46,9 +61,9 @@ The runner creates a fresh development deployment that expires in two hours. It 
 npm run acceptance:hosted -- --prompt-source HEAD --review-minutes 45
 ```
 
-For local review choose 1–60 minutes. After the six browser cases pass, the runner keeps the invitations open and prints the path to a mode `0600` file in `.local/`. Open its `baseUrl` at `/acceptance-sign-in` in isolated browser contexts and use the fictional Alice and Bob credentials there. Follow the [evaluation cases](evals.md) with fresh records, resetting each through Settings and waiting for deletion. Finish before the timer expires and close the sessions. The runner deletes the file, revokes invitations and checks the closing activation and model selection. If interrupted, treat the run as incomplete and check for a leftover private file.
+For local review choose 1–60 minutes. After the required browser cases pass, the runner keeps the invitations open and prints the path to a mode `0600` file in `.local/`. Open its `baseUrl` at `/acceptance-sign-in` in isolated browser contexts and use the fictional Alice and Bob credentials there. Follow the [evaluation cases](evals.md) with fresh records, resetting each through Settings and waiting for deletion. Finish before the timer expires and close the sessions. The runner deletes the file, revokes invitations and checks the closing activation and model selection. If interrupted, treat the run as incomplete and check for a leftover private file.
 
-Use the final `Hosted evidence` JSON for the run window, deployment, app and prompt commits, staged fingerprint, revision and activation IDs, configured model and allowed providers, visibility result and case timings. A skipped or missing required case, nonzero Playwright exit, changed activation or changed selection leaves the evidence incomplete. A successful run still requires a [release review](evals.md#recommended-release-checks).
+Use the final `Hosted evidence` JSON for the run window, deployment, app and prompt commits, staged fingerprint, revision and activation IDs, configured model and allowed providers, visibility result, backfill counts and case timings. A skipped or missing required case, nonzero Playwright exit, changed activation or changed selection leaves the evidence incomplete. A successful run still requires a [release review](evals.md#recommended-release-checks).
 
 Hosted reminder delivery is deferred while reminders are out of use. [Reminder acceptance issue](https://github.com/eranroseman/coach-jack/issues/6)
 
@@ -60,13 +75,13 @@ Record each required check as passed, failed or blocked, with the tested revisio
 
 ## Release after hosted acceptance
 
-Configure the authorized production deployment with its own Google callback URI, frontend origin, provider settings and invitations. Confirm provider and retention disclosures for production as well. On the selected project run `npx @convex-dev/static-hosting deploy` to build against production, deploy Convex and publish assets. Verify the production app and invitation gate.
+Confirm the live deployment’s Google callback, origin, provider settings and invitations before a release. Run `npm run deploy:live` from a clean checkout of the accepted commit. The command verifies the hosting site and backend URLs before deploying. It uses the existing Convex login or a matching deployment key supplied through the secret environment. Use `--live` for prompt status, staging, publishing, rollback and verification. All of these commands resolve the same live deployment.
 
 ### Carry forward historical substitution declines
 
-Rehearse on the authorized disposable hosted-acceptance deployment with fictional
-accounts and records. Set `decision_deployment` to that deployment's exact name
-and run a dry pass first.
+Hosted acceptance seeds one fictional record with a historical decline. It checks that the dry run finds it, the migration inserts it once and the replay leaves it unchanged. The runner records aggregate counts and confirms the fixture was purged. Local proposal tests verify how the migration handles a wider range of historical records.
+
+Run a live pass only under the existing app and prompt release authorization. Deploy the compatible app commit first. Set `decision_deployment` to the `target` reported by `npm run prompt -- status --live`. Start with a dry pass.
 
 ```sh
 npx convex run planDeclines:backfill '{"paginationOpts":{"numItems":25,"cursor":null},"dryRun":true}' --deployment "$decision_deployment"
@@ -77,25 +92,16 @@ While `isDone` is false, pass the returned `continueCursor` as
 counts before restarting at `cursor: null` with `dryRun: false` and paging until
 `isDone` is true. Dry-run counts are per page, so the same pair can appear in
 more than one dry-run count. Check the applied counts and replay from the
-beginning to verify there are zero further insertions. Record counts and the
-disposable deployment cleanup with the hosted acceptance evidence.
-
-Run a live pass only under the existing app and prompt release authorization.
-Resolve the exact live Convex deployment from the app's configured target.
-Deploy the compatible app commit before invoking the backfill there and repeat
-the dry run before applying. Pin the staged prompt's `--source` to the exact
-compatible app commit that passed hosted acceptance, and use the matching
-review and attestation to publish it.
+beginning to verify there are zero further insertions. Record the counts in the release evidence. Pin the staged prompt’s `--source` to the exact compatible app commit that passed hosted acceptance and publish using the matching review and attestation.
 
 ## Publish and roll back the coaching prompt
 
 Use Node.js 24 and the installed Convex CLI. Sign in to Convex as an operator
 with access to the deployment, or supply a scoped key in `CONVEX_DEPLOY_KEY`
-through your secret environment. Every command takes the deployment's exact
-cloud name. The examples use the fictional deployment `fictional-otter-123`
-and fixture IDs.
+through your secret environment. The examples use the fictional deployment `fictional-otter-123` and fixture IDs.
 
 ```sh
+npm run prompt -- status --live
 npm run prompt -- status --target fictional-otter-123
 npm run prompt -- stage --target fictional-otter-123 --source HEAD
 ```
