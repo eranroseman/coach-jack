@@ -11,6 +11,7 @@ import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import type { api } from "../convex/_generated/api";
 import { ConvexError } from "convex/values";
 import { useLocalToday } from "./useLocalToday";
+import { formatDate } from "./formatSchedule";
 import type { ActivityDraft } from "../convex/activities";
 import { ACTIVITY_TEXT_MAX_LENGTH } from "../convex/domain/activityLimits";
 
@@ -19,30 +20,36 @@ type LogActivity = (
   args: LogArgs,
 ) => Promise<FunctionReturnType<typeof api.activities.log>>;
 
+type DateRange = { earliestDate: string; latestDate: string };
+type Notice =
+  | { kind: "saved"; date: string }
+  | { kind: "removed" | "failed" | "stale" | "planUnavailable" };
+
 type ActivityFormProps = {
   timeZone: string;
   typeInput?: RefObject<HTMLInputElement | null>;
   focusOnOpen?: boolean;
+  disabled?: boolean;
   unavailable?: boolean;
 } & (
   | {
       recordId: LogArgs["recordId"];
       save: LogActivity;
-      planned?: {
+      planned?: DateRange & {
         id: NonNullable<LogArgs["plannedId"]>;
         type: string;
         date: string;
-        earliestDate: string;
-        latestDate: string;
       };
+      dateRange?: DateRange;
       cancel?: () => void;
+      cancelLabel?: string;
+      onInput?: () => void;
       onLogged?: () => void;
     }
   | {
       initial: ActivityDraft;
       correct: (activity: ActivityDraft) => Promise<void>;
       cancel: () => void;
-      disabled?: boolean;
     }
 );
 
@@ -51,20 +58,23 @@ export function ActivityForm(props: ActivityFormProps) {
   const typeErrorId = useId();
   const ownInput = useRef<HTMLInputElement>(null);
   const typeInput = props.typeInput ?? ownInput;
+  const dateInput = useRef<HTMLInputElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
   const saveStatus = useRef<HTMLParagraphElement>(null);
   const saving = useRef(false);
   const initial = "initial" in props ? props.initial : undefined;
   const planned = "planned" in props ? props.planned : undefined;
-  const disabled = "initial" in props && props.disabled;
+  const dateRange =
+    planned ?? ("dateRange" in props ? props.dateRange : undefined);
+  const disabled = props.disabled;
   const unavailable = props.unavailable;
   const today = useLocalToday(props.timeZone);
-  const [chosenDate, setChosenDate] = useState(initial?.date ?? planned?.date);
+  const defaultDate =
+    initial?.date ?? planned?.date ?? dateRange?.latestDate ?? today;
+  const [chosenDate, setChosenDate] = useState<string>();
   const [pending, setPending] = useState(false);
   const [invalidType, setInvalidType] = useState(false);
-  const [notice, setNotice] = useState<
-    "saved" | "removed" | "failed" | "stale" | "planUnavailable"
-  >();
+  const [notice, setNotice] = useState<Notice>();
   const retry = useRef<{ submissionId: string; payload: string } | undefined>(
     undefined,
   );
@@ -78,7 +88,7 @@ export function ActivityForm(props: ActivityFormProps) {
     if (pending || !button || document.activeElement !== button) return;
     if (invalidType) typeInput.current?.focus();
     // A new list entry can push the form and its result below the viewport.
-    else if (notice === "saved" || notice === "removed") {
+    else if (notice?.kind === "saved" || notice?.kind === "removed") {
       saveStatus.current?.scrollIntoView({ block: "nearest" });
     } else if (notice) button.scrollIntoView({ block: "nearest" });
   }, [invalidType, notice, pending, typeInput]);
@@ -88,6 +98,7 @@ export function ActivityForm(props: ActivityFormProps) {
     if (saving.current || disabled || unavailable) return;
 
     const form = event.currentTarget;
+    if (!form.reportValidity()) return;
     const fields = new FormData(form);
     const value = (name: string) => String(fields.get(name) ?? "").trim();
     const type = value("type");
@@ -98,10 +109,21 @@ export function ActivityForm(props: ActivityFormProps) {
       return;
     }
     setInvalidType(false);
+    const date = value("date");
+    if (
+      dateRange &&
+      (date < dateRange.earliestDate || date > dateRange.latestDate)
+    ) {
+      dateInput.current?.setCustomValidity(
+        `Choose a date from ${formatDate(dateRange.earliestDate)} to ${formatDate(dateRange.latestDate)}.`,
+      );
+      dateInput.current?.reportValidity();
+      return;
+    }
     const minutes = value("minutes");
     const activity: ActivityDraft = {
       type,
-      date: value("date"),
+      date,
       minutes: minutes === "" ? null : Number(minutes),
       start: value("start") || undefined,
       intensity: value("intensity") || undefined,
@@ -133,20 +155,25 @@ export function ActivityForm(props: ActivityFormProps) {
       retry.current = undefined;
       form.reset();
       setChosenDate(undefined);
-      setNotice(receipt.status);
+      setNotice(
+        receipt.status === "saved"
+          ? { kind: "saved", date: activity.date }
+          : { kind: "removed" },
+      );
       if (receipt.status === "saved") props.onLogged?.();
     } catch (error) {
       const code = error instanceof ConvexError ? error.data : undefined;
       if (code === "INVALID_ACTIVITY_TYPE") {
         setInvalidType(true);
       } else {
-        setNotice(
-          code === "STALE_ACTIVITY"
-            ? "stale"
-            : code === "PLAN_MATCH_UNAVAILABLE"
-              ? "planUnavailable"
-              : "failed",
-        );
+        setNotice({
+          kind:
+            code === "STALE_ACTIVITY"
+              ? "stale"
+              : code === "PLAN_MATCH_UNAVAILABLE"
+                ? "planUnavailable"
+                : "failed",
+        });
       }
     } finally {
       saving.current = false;
@@ -179,7 +206,17 @@ export function ActivityForm(props: ActivityFormProps) {
             : "This activity has moved or been removed. Close this draft to review the current week."}
         </p>
       )}
-      <form onSubmit={submit}>
+      <form
+        onSubmit={submit}
+        onInput={
+          "onInput" in props && props.onInput
+            ? () => {
+                setChosenDate((date) => date ?? defaultDate);
+                props.onInput?.();
+              }
+            : undefined
+        }
+      >
         <fieldset disabled={pending || disabled}>
           <label>
             Activity type{" "}
@@ -202,13 +239,17 @@ export function ActivityForm(props: ActivityFormProps) {
           <label>
             Date{" "}
             <input
+              ref={dateInput}
               name="date"
               type="date"
-              value={chosenDate ?? today}
-              min={planned?.earliestDate}
-              max={planned?.latestDate ?? today}
+              value={chosenDate ?? defaultDate}
+              min={dateRange?.earliestDate}
+              max={dateRange?.latestDate ?? today}
               required
-              onInput={(event) => setChosenDate(event.currentTarget.value)}
+              onInput={(event) => {
+                event.currentTarget.setCustomValidity("");
+                setChosenDate(event.currentTarget.value);
+              }}
             />
           </label>
           <label>
@@ -260,33 +301,41 @@ export function ActivityForm(props: ActivityFormProps) {
           </button>
           {props.cancel && (
             <button
+              className="activity-cancel"
               type="button"
               disabled={pending || disabled}
               onClick={props.cancel}
             >
-              Cancel
+              {"cancelLabel" in props
+                ? (props.cancelLabel ?? "Cancel")
+                : "Cancel"}
             </button>
           )}
         </div>
       </form>
       <p ref={saveStatus} className="action-status" role="status">
         {pending && "Saving activity…"}
-        {notice === "saved" && "Activity saved"}
-        {notice === "removed" && "This activity was already removed."}
+        {notice?.kind === "saved" && (
+          <>
+            Activity saved for{" "}
+            <time dateTime={notice.date}>{formatDate(notice.date)}</time>.
+          </>
+        )}
+        {notice?.kind === "removed" && "This activity was already removed."}
       </p>
-      {notice === "stale" && (
+      {notice?.kind === "stale" && (
         <p role="alert">
           This activity changed or was removed. Reopen the latest version from
           the list to review it before saving.
         </p>
       )}
-      {notice === "planUnavailable" && (
+      {notice?.kind === "planUnavailable" && (
         <p role="alert">
           This entry could not be matched to the plan. Check that the activity
           type and date match an open item. Your draft is still here.
         </p>
       )}
-      {notice === "failed" && (
+      {notice?.kind === "failed" && (
         <p role="alert">
           The activity save couldn’t be confirmed. Please try again.
         </p>

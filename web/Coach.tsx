@@ -28,7 +28,7 @@ const starters = [
 type Props = {
   recordId: RecordId;
   consentVersion: number | null;
-  onLogActivity?: () => void;
+  onLogActivity?: (button: HTMLButtonElement) => void;
   draftStarter?: { message: string };
   focusRequest?: object;
 };
@@ -48,7 +48,7 @@ function Conversation({
   const latestTurn = chat.transcript.at(-1);
   const heading = useRef<HTMLHeadingElement>(null);
   const handledFocus = useRef<Props["focusRequest"]>(undefined);
-  const latestMessage = useRef<HTMLParagraphElement>(null);
+  const latestResponse = useRef<HTMLElement>(null);
   const focusTurn = useRef<string | undefined>(undefined);
   const composer = useRef<HTMLTextAreaElement>(null);
   const proposalPosition = useRef<HTMLDivElement>(null);
@@ -116,7 +116,8 @@ function Conversation({
   useLayoutEffect(() => {
     if (!latestTurn || focusTurn.current !== latestTurn.id) return;
     focusTurn.current = undefined;
-    latestMessage.current?.focus();
+    const response = latestResponse.current;
+    if (response && !response.closest("[hidden]")) response.focus();
   }, [latestTurn]);
 
   if (chat.revoked)
@@ -131,13 +132,17 @@ function Conversation({
   const pendingProposal =
     chat.proposal?.state === "pending" && chat.proposal.id !== decidedProposal;
   const invalid = invalidVersion === consentVersion;
-  const status = chat.busy
-    ? "Waiting for Coach Jack’s reply…"
-    : chat.resume
-      ? "Waiting paused. Your message can still finish processing and save changes."
-      : latestTurn?.reply
-        ? "Coach Jack replied."
-        : "";
+  const waitingForReply =
+    latestTurn &&
+    latestTurn.reply === undefined &&
+    !chat.recovered &&
+    !chat.interrupted &&
+    !chat.retry;
+  const status = chat.resume
+    ? "Waiting paused. Your message can still finish processing and save changes."
+    : waitingForReply
+      ? "Waiting for Coach Jack’s reply…"
+      : "";
 
   return (
     <section id="coach" className="panel" aria-labelledby="coach-heading">
@@ -146,28 +151,23 @@ function Conversation({
           Talk to Coach Jack
         </h2>
         {onLogActivity && (
-          <button type="button" onClick={onLogActivity}>
+          <button
+            type="button"
+            onClick={(event) => onLogActivity(event.currentTarget)}
+          >
             Log activity
           </button>
         )}
       </div>
+      {!latestTurn && consentVersion !== null && (
+        <p className="coach-intro">
+          Tell me how you’d like to be more active or what’s getting in the way.
+        </p>
+      )}
       <p className="muted coach-data-note">
         Reloading or closing this tab clears this chat. Saved activities and
         coaching facts carry over to other devices.
       </p>
-      {!latestTurn && consentVersion !== null && (
-        <div className="coach-starters">
-          {starters.map(({ label, message }) => (
-            <button
-              type="button"
-              key={label}
-              onClick={() => offerStarter(message)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      )}
       <div className="conversation" role="log" aria-label="Conversation">
         {chat.transcript.map((entry, index) => {
           const previous = chat.transcript[index - 1];
@@ -177,15 +177,68 @@ function Conversation({
               {previous && previous.consentVersion !== entry.consentVersion && (
                 <ConversationBoundary />
               )}
-              <p
-                className="message"
-                data-author="user"
-                ref={latest ? latestMessage : undefined}
-                tabIndex={latest ? -1 : undefined}
-              >
+              <p className="message" data-author="user">
                 <strong>You</strong>
                 {entry.message}
               </p>
+              <article
+                className="chat-response"
+                ref={latest ? latestResponse : undefined}
+                tabIndex={latest ? -1 : undefined}
+                aria-label={
+                  latest ? "Coach Jack’s reply and status" : undefined
+                }
+              >
+                {entry.reply !== undefined && (
+                  <p className="message" data-author="assistant">
+                    <strong>Coach Jack</strong>
+                    {entry.reply}
+                  </p>
+                )}
+                {receiptsByTurn.get(entry.id)?.map(({ activityId, status }) => (
+                  <p className="chat-receipt" key={activityId}>
+                    {status === "saved"
+                      ? "Activity saved."
+                      : "Activity removed."}
+                  </p>
+                ))}
+                {latest && (
+                  <>
+                    {status && (
+                      <p role="status" className="chat-status">
+                        {status}
+                      </p>
+                    )}
+                    {chat.recovered && (
+                      <p role="status">
+                        The original reply was lost. Check the saved results
+                        here or in Week.
+                      </p>
+                    )}
+                    {chat.interrupted && (
+                      <p role="status">
+                        Chat settings changed. Your previous message won’t be
+                        sent again.
+                      </p>
+                    )}
+                    {chat.retry && (
+                      <div className="chat-recovery">
+                        <p role="alert">
+                          No reply received. Retry to check the same request.
+                        </p>
+                        <button type="button" onClick={chat.retry}>
+                          Retry
+                        </button>
+                      </div>
+                    )}
+                    {(chat.stop || chat.resume) && (
+                      <button type="button" onClick={chat.stop ?? chat.resume}>
+                        {chat.stop ? "Stop waiting" : "Resume waiting"}
+                      </button>
+                    )}
+                  </>
+                )}
+              </article>
               {latest && (entry.reply || chat.proposal) && (
                 <div className="chat-jumps">
                   {chat.proposal && (
@@ -201,22 +254,11 @@ function Conversation({
                       type="button"
                       onClick={() => composer.current?.focus()}
                     >
-                      Go to message
+                      Write a reply
                     </button>
                   )}
                 </div>
               )}
-              {entry.reply !== undefined && (
-                <p className="message" data-author="assistant">
-                  <strong>Coach Jack</strong>
-                  {entry.reply}
-                </p>
-              )}
-              {receiptsByTurn.get(entry.id)?.map(({ activityId, status }) => (
-                <p className="chat-receipt" key={activityId}>
-                  {status === "saved" ? "Activity saved." : "Activity removed."}
-                </p>
-              ))}
             </div>
           );
         })}
@@ -226,16 +268,6 @@ function Conversation({
             <ConversationBoundary />
           )}
       </div>
-      {chat.recovered && (
-        <p role="status">
-          The original reply was lost. Check the saved results here or in Week.
-        </p>
-      )}
-      {chat.interrupted && (
-        <p role="status">
-          Chat settings changed. Your previous message won’t be sent again.
-        </p>
-      )}
       {chat.proposal && (
         <div ref={proposalPosition} tabIndex={-1} className="chat-proposal">
           <Suspense fallback={<p role="status">Loading proposal…</p>}>
@@ -246,29 +278,6 @@ function Conversation({
             />
           </Suspense>
         </div>
-      )}
-      {chat.retry && (
-        <div className="chat-recovery">
-          <p role="alert">
-            No reply received. Retry to check the same request.
-          </p>
-          <button type="button" onClick={chat.retry}>
-            Retry
-          </button>
-        </div>
-      )}
-      <p
-        role="status"
-        className={
-          chat.busy || chat.resume ? "chat-status" : "chat-status-hidden"
-        }
-      >
-        {status}
-      </p>
-      {(chat.stop || chat.resume) && (
-        <button type="button" onClick={chat.stop ?? chat.resume}>
-          {chat.stop ? "Stop waiting" : "Resume waiting"}
-        </button>
       )}
       {consentVersion !== null && (
         <form
@@ -292,6 +301,19 @@ function Conversation({
             setSuggestion(undefined);
           }}
         >
+          {!latestTurn && (
+            <div className="coach-starters">
+              {starters.map(({ label, message }) => (
+                <button
+                  type="button"
+                  key={label}
+                  onClick={() => offerStarter(message)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
           <label>
             Message
             <textarea

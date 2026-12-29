@@ -154,6 +154,8 @@ test("keeps submit focused and announces an activity save through completion", a
     const type = form.querySelector<HTMLInputElement>('[name="type"]')!;
     const status = container.querySelector('[role="status"]')!;
     expect(status.textContent).toBe("");
+    const savedDate =
+      form.querySelector<HTMLInputElement>('[name="date"]')!.value;
     type.value = "Walk";
     type.focus();
     await act(async () => form.requestSubmit(button));
@@ -169,7 +171,8 @@ test("keeps submit focused and announces an activity save through completion", a
         status: "saved",
       }),
     );
-    expect(status.textContent).toBe("Activity saved");
+    expect(status.textContent).toMatch(/^Activity saved for .+\.$/);
+    expect(status.querySelector("time")?.dateTime).toBe(savedDate);
     expect(button.hasAttribute("aria-disabled")).toBe(false);
     expect(document.activeElement).toBe(button);
   } finally {

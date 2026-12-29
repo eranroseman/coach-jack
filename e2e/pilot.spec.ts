@@ -178,12 +178,15 @@ function completedRow(
 
 async function logFromForm(page: Page, type: string, minutes: string) {
   await openWeek(page);
+  await page.getByRole("button", { name: "Log activity", exact: true }).click();
   const form = page.getByRole("region", { name: "Log completed activity" });
   await form.getByLabel("Activity type").fill(type);
   await form.getByLabel("Minutes (optional)").fill(minutes);
   const date = await form.getByLabel("Date", { exact: true }).inputValue();
   await form.getByRole("button", { name: "Save activity" }).click();
-  await expect(form.getByRole("status")).toHaveText("Activity saved");
+  const receipt = form.getByRole("status");
+  await expect(receipt).toContainText("Activity saved for");
+  await expect(receipt.locator("time")).toHaveAttribute("datetime", date);
   return date;
 }
 
@@ -227,6 +230,22 @@ test.describe("Shared week", () => {
     test.setTimeout(300_000);
     const alice1 = await openPilot(browser, "alice");
     const alice2 = await openPilot(browser, "alice");
+    await test.step("the quick log returns focus to Coach", async () => {
+      await openWeek(alice2);
+      await alice2.getByRole("link", { name: "Coach", exact: true }).click();
+      await expect(alice2).toHaveURL(/#coach$/);
+      const opener = alice2
+        .getByRole("region", { name: "Talk to Coach Jack", exact: true })
+        .getByRole("button", { name: "Log activity", exact: true });
+      await opener.press("Enter");
+      const form = alice2.getByRole("region", {
+        name: "Log completed activity",
+      });
+      await expect(form.getByLabel("Activity type")).toBeFocused();
+      await form.getByRole("button", { name: "Back to Coach" }).press("Enter");
+      await expect(alice2).toHaveURL(/#coach$/);
+      await expect(opener).toBeFocused();
+    });
     const formActivity = "Cycling";
     const date = await logFromForm(alice2, formActivity, "20");
     const sessions = [alice1, alice2];

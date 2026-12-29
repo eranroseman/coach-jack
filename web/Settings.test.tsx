@@ -59,6 +59,27 @@ test("Settings keeps its editor and saves across a paused subscription", async (
     expect([...boxes].map((box) => box.checked)).toEqual([false, false]);
     expect(container.querySelector('[name="weekday"]')).toBeNull();
     expect(container.querySelector('[name="fallback"]')).toBeNull();
+    const form = container.querySelector("form")!;
+    const save = form.querySelector("button")!;
+    const status = form.querySelector('[role="status"]')!;
+    expect(status.textContent).toBe("");
+    expect(save.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => boxes[0].click());
+    expect(boxes[0].checked).toBe(true);
+    expect(boxes[0].getAttribute("aria-describedby")).toBe(
+      "weekly-reminder-draft",
+    );
+    expect(container.querySelector("#weekly-reminder-draft")?.textContent).toBe(
+      "Saved setting is off.",
+    );
+    expect(status.textContent).toBe("Unsaved changes.");
+    await act(async () => boxes[0].click());
+    expect(status.textContent).toBe("");
+    expect(boxes[0].hasAttribute("aria-describedby")).toBe(false);
+    expect(save.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => form.requestSubmit(save));
+    expect(update).not.toHaveBeenCalled();
+
     await act(async () => boxes[1].click());
     expect(container.querySelector('[name="fallback"]')).not.toBeNull();
     await show(false);
@@ -69,6 +90,10 @@ test("Settings keeps its editor and saves across a paused subscription", async (
     expect(container.querySelector('[name="daily"]')).toBe(boxes[1]);
     expect(boxes[1].checked).toBe(true);
     expect(container.querySelector('[name="fallback"]')).not.toBeNull();
+    expect(container.querySelector("#daily-reminder-draft")?.textContent).toBe(
+      "Saved setting is off.",
+    );
+    expect(status.textContent).toBe("Unsaved changes.");
     expect(update).not.toHaveBeenCalled();
     let finish!: (value: typeof saved) => void;
     update.mockReturnValueOnce(
@@ -76,10 +101,6 @@ test("Settings keeps its editor and saves across a paused subscription", async (
         finish = resolve;
       }),
     );
-    const form = container.querySelector("form")!;
-    const save = form.querySelector("button")!;
-    const status = form.querySelector('[role="status"]')!;
-    expect(status.textContent).toBe("");
     boxes[1].focus();
     await act(async () => form.requestSubmit(save));
     expect(save.disabled).toBe(false);
@@ -98,11 +119,12 @@ test("Settings keeps its editor and saves across a paused subscription", async (
     const updated = { ...saved, daily: { enabled: true } };
     await act(async () => finish(updated));
     expect(status.textContent).toBe("Settings saved.");
-    expect(save.hasAttribute("aria-disabled")).toBe(false);
+    expect(save.getAttribute("aria-disabled")).toBe("true");
     preferences.mockReturnValueOnce(undefined);
     await show(true);
     expect(status.textContent).toBe("Settings saved.");
     expect(boxes[1].checked).toBe(true);
+    expect(container.querySelector("#daily-reminder-draft")).toBeNull();
     expect(document.activeElement).toBe(otherTab);
   } finally {
     await act(async () => root.unmount());

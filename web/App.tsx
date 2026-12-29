@@ -96,7 +96,8 @@ function RecordWorkspace({
     return { page, visited: new Set([page]) };
   });
   const [draftStarter, setDraftStarter] = useState<{ message: string }>();
-  const [logRequest, setLogRequest] = useState<object>();
+  const [logRequest, setLogRequest] = useState<{ returnToCoach: () => void }>();
+  const returnFocus = useRef<HTMLButtonElement>(null);
   const [coachFocus, setCoachFocus] = useState(initialCoachFocus);
 
   const activate = useCallback((page: RecordPage) => {
@@ -118,6 +119,20 @@ function RecordWorkspace({
       window.removeEventListener("hashchange", syncPage);
     };
   }, [activate]);
+
+  useEffect(() => {
+    const button = returnFocus.current;
+    if (page !== "coach" || !button) return;
+    returnFocus.current = null;
+    // History traversal can give focus to the fragment after the route changes.
+    const frame = window.requestAnimationFrame(() => {
+      const focused = document.activeElement;
+      if (focused === document.body || focused === button.closest("#coach")) {
+        button.focus();
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [page]);
 
   function navigate(nextPage: RecordPage) {
     if (nextPage !== pageFromLocation()) {
@@ -180,8 +195,13 @@ function RecordWorkspace({
                   ? coachFocus
                   : undefined
               }
-              onLogActivity={() => {
-                setLogRequest({});
+              onLogActivity={(button) => {
+                setLogRequest({
+                  returnToCoach: () => {
+                    returnFocus.current = button;
+                    window.history.back();
+                  },
+                });
                 navigate("this-week");
               }}
             />
