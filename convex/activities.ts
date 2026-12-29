@@ -5,7 +5,7 @@ import { mutation, type MutationCtx } from "./_generated/server";
 import { assessOutcome, type PlannedId } from "./domain/outcomes";
 import { bumpWeeks, completedLink, plannedLink } from "./weekly";
 import { validateLocalDate, weekOf } from "./domain/calendar";
-import { requireActiveRecord, type RecordId } from "./records";
+import { recordChanged, requireActiveRecord, type RecordId } from "./records";
 import { activityFields } from "./schema";
 
 const activityValidator = v.object(activityFields);
@@ -63,8 +63,7 @@ export async function saveCompleted(
     return { activityId: receipt.activityId, status: "saved" };
   }
 
-  // The creation revision is unique within this record, even after corrections and removals.
-  const entryNumber = record.revision + 1;
+  const entryNumber = await recordChanged(ctx, record, { kind: "activityLogged" });
   const activityId = await ctx.db.insert("activities", { recordId, entryNumber, version: 1, ...normalized });
   const weeks = [weekOf(normalized.date)];
   if (plannedId) {
@@ -80,10 +79,6 @@ export async function saveCompleted(
   }
   await bumpWeeks(ctx, recordId, weeks);
   await ctx.db.insert("activityReceipts", { recordId, submissionId, activityId, status: "saved", digest });
-  await ctx.db.patch("records", recordId, {
-    revision: record.revision + 1,
-    completedActivityCount: (record.completedActivityCount ?? 0) + 1,
-  });
   if (plannedId) await recomputeDue(ctx, recordId, Date.now());
   return { activityId, status: "saved" };
 }
@@ -149,7 +144,7 @@ export const correct = mutation({
     }
     const version = expectedVersion + 1;
     await ctx.db.patch("activities", activityId, { ...normalized, version });
-    await ctx.db.patch("records", recordId, { revision: current.record.revision + 1 });
+    await recordChanged(ctx, current.record, { kind: "activityCorrected" });
     await recomputeDue(ctx, recordId, Date.now());
     return { activityId, version };
   },
@@ -168,10 +163,7 @@ export const remove = mutation({
     await activityChanged(ctx, recordId, activityId, activity.date);
     await ctx.db.delete("activities", activityId);
     await ctx.db.patch("activityReceipts", receipt._id, { status: "removed", digest: undefined });
-    await ctx.db.patch("records", recordId, {
-      revision: record.revision + 1,
-      completedActivityCount: (record.completedActivityCount ?? 0) - 1,
-    });
+    await recordChanged(ctx, record, { kind: "activityRemoved" });
     await recomputeDue(ctx, recordId, Date.now());
     return { activityId, status: "removed" };
   },

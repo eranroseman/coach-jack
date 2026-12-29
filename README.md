@@ -2,6 +2,10 @@
 
 Coach Jack is an invite-only web app for activity coaching. Talk with Coach Jack, log completed activities, review your weekly plan, and opt in to email reminders that arrive with the browser closed. Sign in with your invited Google account to access your private coaching record across devices.
 
+If the requested model or allowed providers change, chat pauses until you review the updated notice. You can still log activities in **This week** and manage your record in **Settings**. After you agree, each tab starts a fresh conversation. Earlier messages stay visible in their original tab.
+
+The [architecture design](docs/superpowers/specs/2026-12-28-coach-jack-architecture-design.md) describes how consent, weekly views, conversation recovery, proposals and deletion previews work together.
+
 ## Local development
 
 Use Node.js 24. Install dependencies and run the web verification suite from the repository root.

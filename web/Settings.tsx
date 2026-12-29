@@ -12,6 +12,7 @@ const countLabels: Record<string, string> = {
   activities: "Completed activities",
   weeklyPlans: "Weekly plans",
   plannedActivities: "Planned activities",
+  proposals: "Plan proposals",
 };
 
 export function Settings({ record }: { record: RecordInfo | null }) {

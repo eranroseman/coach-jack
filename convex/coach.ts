@@ -8,11 +8,12 @@ import { action, env, type ActionCtx } from "./_generated/server";
 import { receiptValidator, type ActivityReceipt } from "./activities";
 import { guidance } from "./coachGuidance";
 import { profileTopics, reviewTopics } from "./coachingFacts";
-import { proposalValidator } from "./coachTurns";
 import { weekOf } from "./domain/calendar";
 import type { PlannedId } from "./domain/outcomes";
-import type { PlanChange, ProposalView, Turn } from "./proposals";
+import { proposalValidator, type PlanChange, type ProposalView } from "./proposals";
+import { sameSelection, type ModelSelection } from "./records";
 import { turnFields } from "./schema";
+import type { Turn } from "./turnAccess";
 
 const text = z.string().trim().min(1);
 const minutes = z.number().int().positive();
@@ -105,43 +106,45 @@ Only confirm a postponement after success. Keep replies concise. Examples below 
 ${guidance}`;
 }
 
-type Reply = { pending?: true; text: string; receipts: ActivityReceipt[]; proposal?: ProposalView };
+type Reply = {
+  pending?: true; recovered?: true; interrupted?: true;
+  text: string; receipts: ActivityReceipt[]; proposal?: ProposalView;
+};
 
-const KILO_PROVIDER_PREFERENCES = {
-  only: ["amazon-bedrock", "azure", "google-vertex"],
-  data_collection: "deny",
-  allow_fallbacks: false,
-} as const;
-
-export function withKiloProviderPreferences(fetcher: typeof fetch): typeof fetch {
+function gatewayFetch(ctx: ActionCtx, turn: Turn, selection: ModelSelection): typeof fetch {
   return async (input, init) => {
     if (typeof init?.body !== "string") throw new Error("Invalid Kilo request body");
     const request = JSON.parse(init.body) as Record<string, unknown>;
-    return fetcher(input, {
-      ...init,
-      body: JSON.stringify({ ...request, provider: KILO_PROVIDER_PREFERENCES }),
-    });
+    // Check at the last possible moment, including the first request and every
+    // follow-up. Never switch a running conversation to a different model.
+    const current = await ctx.runQuery(internal.coachTurns.checkAccess, turn);
+    if (!sameSelection(selection, current) || request.model !== selection.model) {
+      throw new ConvexError("CONSENT_REQUIRED");
+    }
+    const provider = { only: current.providers, data_collection: "deny", allow_fallbacks: false };
+    return fetch(input, { ...init, body: JSON.stringify({ ...request, provider }) });
   };
 }
 
 export const sendTurn = action({
-  args: { ...turnFields, messages: v.array(v.object({
+  args: { ...turnFields, sequence: v.number(), consentVersion: v.number(), messages: v.array(v.object({
     role: v.union(v.literal("user"), v.literal("assistant")), content: v.string(),
   })) },
   returns: v.object({
-    pending: v.optional(v.literal(true)), text: v.string(),
+    pending: v.optional(v.literal(true)), recovered: v.optional(v.literal(true)),
+    interrupted: v.optional(v.literal(true)), text: v.string(),
     receipts: v.array(receiptValidator), proposal: v.optional(proposalValidator),
   }),
-  handler: async (ctx, { messages, ...turn }): Promise<Reply> => {
+  handler: async (ctx, { messages, sequence, consentVersion, ...turn }): Promise<Reply> => {
     const latest = messages.at(-1);
     if (latest?.role !== "user" || !latest.content.trim()) throw new ConvexError("MESSAGE_REQUIRED");
-    const reservation = await ctx.runMutation(internal.coachTurns.reserve, turn);
+    const reservation = await ctx.runMutation(internal.coachTurns.reserve, { ...turn, sequence, consentVersion });
     if (reservation.result) {
       if (reservation.state === "running") {
         return { pending: true, text: "This turn hasn’t finished.",
           receipts: reservation.result.receipts };
       }
-      return { text: "This turn already ended. Check the receipts below or This week.", ...reservation.result };
+      return { recovered: true, text: "This turn already ended. Check the receipts below or This week.", ...reservation.result };
     }
     let reply = "";
     try {
@@ -149,16 +152,12 @@ export const sendTurn = action({
       const kilo = createOpenAI({
         baseURL: "https://ai-gateway.kilo.ai/api/v1",
         apiKey: env.KILO_API_KEY,
-        fetch: withKiloProviderPreferences(fetch),
+        fetch: gatewayFetch(ctx, turn, reservation.selection),
       });
       const result = await generateText({
-        model: kilo.chat(env.COACH_MODEL?.trim() || "openai/gpt-6-luna"),
+        model: kilo.chat(reservation.selection.model),
         providerOptions: { openai: { parallelToolCalls: false, strictJsonSchema: false } },
         messages, system: instructions(reservation.today), tools: coachTools(ctx, turn, reservation.today),
-        prepareStep: async ({ stepNumber }) => {
-          if (stepNumber > 0) await ctx.runQuery(internal.coachTurns.checkAccess, turn);
-          return {};
-        },
         stopWhen: isStepCount(6), maxRetries: 0,
       });
       reply = result.text.trim();
@@ -166,6 +165,9 @@ export const sendTurn = action({
       // Never propagate SDK exceptions, which may include the entire prompt.
     }
     const saved = await ctx.runMutation(internal.coachTurns.finish, { ...turn, failed: !reply });
+    if (saved.interrupted) {
+      return { text: "Chat settings changed. Review consent before sending a new message.", ...saved };
+    }
     return { text: reply || "I couldn’t finish this reply. Check This week before reporting an activity again.", ...saved };
   },
 });

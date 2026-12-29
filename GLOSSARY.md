@@ -31,7 +31,10 @@ An activity the person intends to do as part of a weekly plan, such as a walk af
 _Avoid_: Commitment
 
 **Pending proposal**:
-A specific change to a weekly plan or activity goal that the person is considering, together with the reason for suggesting it. The existing plan or goal stands until the person agrees.
+A specific change to a weekly plan or activity goal that the person is
+considering, together with the reason for suggesting it. The proposal stays
+open if the coach's reply is interrupted, and the plan or goal stands until the
+person agrees.
 
 **FITT**:
 The frequency, intensity, time and type of an activity. Time means duration; the schedule describes when it happens.
@@ -48,6 +51,11 @@ An activity the person actually did, whether or not it was in the weekly plan.
 To save a completed activity to the coaching record, such as a walk the person just mentioned. A quick log is a request that ends once the activity is saved.
 _Avoid_: Record (as a verb)
 
+**Activity receipt**:
+Confirmation that a completed activity was logged or removed. The person can
+see the receipt as soon as the change is saved, even if they stop waiting for
+the coach's reply.
+
 **Outcome**:
 What became of a planned activity: fulfilled, partial, skipped or unknown.
 
@@ -55,7 +63,9 @@ What became of a planned activity: fulfilled, partial, skipped or unknown.
 An outcome in which the person did some of a planned activity without fulfilling it. The activity they did counts toward total physical activity.
 
 **Rescheduled activity**:
-A planned activity the person agreed to move to a different time. After a move into another week, it counts only toward that week.
+A planned activity whose latest agreed week, date, time of day or schedule
+differs from the original weekly plan. It counts only toward the latest agreed
+week, even when the day is still open.
 
 **Substitution**:
 A different activity that the person agrees fulfills a planned activity, such as counting a dance session in place of a walk.
@@ -74,6 +84,14 @@ How regularly the person is active over time, including how they return after in
 _Avoid_: Streak, consistency score
 
 ### Coaching conversations
+
+**Coaching conversation**:
+A sequence of coaching turns that share a conversation history. After renewed
+consent, the person starts a fresh conversation with the same coaching record.
+
+**Coaching turn**:
+One message from the person, the actions the coach takes in response and the
+reply, if any. Retrying an interrupted request belongs to the same turn.
 
 **Motivational interviewing**:
 A collaborative conversation that helps a person explore their own reasons for change and decide how to act on them.
@@ -102,8 +120,16 @@ _Avoid_: Chat history
 **First-save consent**:
 The person's agreement to start a coaching record after reviewing hosted storage and what the model gateway and inference provider receive. Starting again after deletion requires fresh, explicit agreement.
 
+**Renewed consent**:
+The person's agreement to continue chatting after a change to the requested
+model or the set of allowed inference providers. It covers the same coaching
+record across devices, and the person can still view the record and log
+completed activities directly while deciding.
+
 **Deletion preview**:
-A count of what the coaching record holds. The person reviews it before confirming deletion. Confirmation covers the record as it was at the time of the preview.
+A count of what the coaching record holds when the person reviews it for
+deletion. Changes to saved coaching information, preferences, consent or
+proposals invalidate the preview even if the counts stay the same.
 
 ### Coaching evaluations
 

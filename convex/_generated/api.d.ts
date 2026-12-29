@@ -24,6 +24,7 @@ import type * as records from "../records.js";
 import type * as reminderDelivery from "../reminderDelivery.js";
 import type * as reminderSchedule from "../reminderSchedule.js";
 import type * as reminders from "../reminders.js";
+import type * as turnAccess from "../turnAccess.js";
 import type * as weekFixtures from "../weekFixtures.js";
 import type * as weekly from "../weekly.js";
 
@@ -50,6 +51,7 @@ declare const fullApi: ApiFromModules<{
   reminderDelivery: typeof reminderDelivery;
   reminderSchedule: typeof reminderSchedule;
   reminders: typeof reminders;
+  turnAccess: typeof turnAccess;
   weekFixtures: typeof weekFixtures;
   weekly: typeof weekly;
 }>;

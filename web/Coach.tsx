@@ -1,99 +1,47 @@
-import { useAction, useQueries } from "convex/react";
-import type { FunctionArgs, FunctionReturnType } from "convex/server";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { api } from "../convex/_generated/api";
 import type { RecordId } from "../convex/records";
 import { ProposalCard } from "./ProposalCard";
+import { useConversation } from "./useConversation";
 
-type Request = FunctionArgs<typeof api.coach.sendTurn>;
-type Reply = FunctionReturnType<typeof api.coach.sendTurn>;
-const noQueries = {};
+type Props = { recordId: RecordId; consentVersion: number | null };
 
-export function Coach({ recordId }: { recordId: RecordId }) {
-  return <Conversation key={recordId} recordId={recordId} />;
+export function Coach(props: Props) {
+  return <Conversation key={props.recordId} {...props} />;
 }
 
-function Conversation({ recordId }: { recordId: RecordId }) {
-  const send = useAction(api.coach.sendTurn);
-  const [conversationId] = useState(() => crypto.randomUUID());
-  const [messages, setMessages] = useState<Request["messages"]>([]);
-  const [pending, setPending] = useState(false);
-  const [retry, setRetry] = useState<Request>();
-  const [reply, setReply] = useState<Reply>();
-  const [waiting, setWaiting] = useState<Request>();
-  // A reactive query can fail when access is revoked or the record is retired.
-  const receiptQueries = useMemo(() => waiting ? {
-    receipt: { query: api.coachTurns.receipt, args: { recordId, conversationId, turnId: waiting.turnId } },
-  } : noQueries, [recordId, conversationId, waiting]);
-  const { receipt } = useQueries(receiptQueries);
-
-  const submit = useCallback(async (request: Request) => {
-    setPending(true);
-    setRetry(undefined);
-    setWaiting(undefined);
-    try {
-      const response = await send(request);
-      if (response.pending) {
-        setWaiting(request);
-      } else {
-        setReply(response);
-        setMessages([...request.messages, { role: "assistant", content: response.text }]);
-      }
-    } catch {
-      setRetry(request);
-    } finally {
-      setPending(false);
-    }
-  }, [send]);
-
-  useEffect(() => {
-    if (!waiting || receipt === undefined || receipt?.state === "running") return;
-    if (!receipt || receipt instanceof Error) {
-      setWaiting(undefined);
-      setRetry(waiting);
-    } else {
-      // The terminal duplicate returns durable receipts and the current proposal without inference.
-      void submit(waiting);
-    }
-  }, [waiting, receipt, submit]);
-
-  const busy = pending || !!waiting;
+function Conversation({ recordId, consentVersion }: Props) {
+  const chat = useConversation(recordId, consentVersion);
+  if (chat.revoked) return <p role="alert">This coaching record is no longer available.</p>;
 
   return (
     <section id="coach" className="panel" aria-labelledby="coach-heading">
       <h2 id="coach-heading">Talk to Coach Jack</h2>
       <p className="muted">Chat stays in this tab. Saved activities and coaching facts carry over to other devices.</p>
       <div className="conversation" role="log">
-        {messages.map((message, index) => <p className="message" data-author={message.role} key={index}>
+        {chat.messages.map((message, index) => <p className="message" data-author={message.role} key={index}>
           <strong>{message.role === "user" ? "You" : "Coach Jack"}</strong> {message.content}
         </p>)}
-        {reply?.receipts.map(({ activityId, status }) =>
+        {chat.receipts.map(({ activityId, status }) =>
           <p className="chat-receipt" key={activityId}>{status === "saved" ? "Activity saved." : "Activity removed."}</p>)}
       </div>
-      {reply?.proposal && <ProposalCard recordId={recordId} proposal={reply.proposal} />}
-      <form onSubmit={async (event) => {
+      {chat.recovered && <p role="status">The original reply was lost. Check the saved results here or in This week.</p>}
+      {chat.interrupted && <p role="status">Chat settings changed. Your previous message won’t be sent again.</p>}
+      {chat.proposal && <ProposalCard recordId={recordId} proposal={chat.proposal} />}
+      {chat.retry && <>
+        <p role="alert">No reply received. Retry to check the same request.</p>
+        <button type="button" onClick={chat.retry}>Retry</button>
+      </>}
+      {chat.stop && <button type="button" onClick={chat.stop}>Stop waiting</button>}
+      {chat.resume && <button type="button" onClick={chat.resume}>Resume waiting</button>}
+      {consentVersion !== null && <form key={consentVersion} onSubmit={(event) => {
         event.preventDefault();
-        if (busy) return;
+        if (chat.busy) return;
         const form = event.currentTarget;
-        const content = String(new FormData(form).get("message") ?? "").trim();
-        if (!retry && !content) return;
-        const request: Request = retry ?? {
-          recordId, conversationId, turnId: crypto.randomUUID(), messages: [...messages, { role: "user", content }],
-        };
-        setMessages(request.messages);
-        setReply(undefined);
+        chat.send(String(new FormData(form).get("message") ?? ""));
         form.reset();
-        await submit(request);
       }}>
-        {retry && <p role="alert">No reply received. Retry to check the same request.</p>}
-        <label>Message<textarea name="message" required disabled={busy || !!retry} /></label>
-        <button type="submit" disabled={busy}>{waiting ? "Waiting for reply…" : pending ? "Sending…" : retry ? "Retry" : "Send"}</button>
-        {waiting && <button type="button" onClick={() => {
-          setRetry(waiting);
-          setWaiting(undefined);
-        }}>Stop waiting</button>}
-        {retry && <button type="button" onClick={() => setRetry(undefined)}>Continue without retrying</button>}
-      </form>
+        <label>Message<textarea name="message" required disabled={chat.busy} /></label>
+        <button type="submit" disabled={chat.busy}>{chat.busy ? "Waiting for reply…" : "Send"}</button>
+      </form>}
     </section>
   );
 }

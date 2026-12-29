@@ -50,6 +50,7 @@ export const planChange = v.union(
 );
 
 export const turnFields = { recordId: v.id("records"), conversationId: v.string(), turnId: v.string() };
+export const modelSelection = v.object({ model: v.string(), providers: v.array(v.string()) });
 export const closedState = v.union(
   v.literal("applied"), v.literal("declined"), v.literal("stale"), v.literal("retired"),
 );
@@ -90,6 +91,8 @@ export default defineSchema({
   coachTurns: defineTable({
     ...turnFields,
     current: v.boolean(),
+    consentVersion: v.optional(v.number()),
+    sequence: v.optional(v.number()),
     state: v.optional(turnState),
     activityIds: v.optional(v.array(v.id("activities"))),
     proposalId: v.optional(v.id("proposals")),
@@ -108,6 +111,7 @@ export default defineSchema({
     accountId: v.id("users"),
     state: v.union(v.literal("active"), v.literal("deleting")),
     revision: v.number(),
+    consent: v.optional(v.object({ selection: modelSelection, version: v.number() })),
     completedActivityCount: v.optional(v.number()),
     timeZone: v.string(),
     reminders: v.optional(v.object(reminderFields)),

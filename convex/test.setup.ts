@@ -26,16 +26,17 @@ export async function newPilot() {
   await t.mutation(internal.pilot.setInvite, { email: "bob@example.test", enabled: true });
 
   return {
-    t,
+    t, aliceId,
     alice: t.withIdentity({ subject: aliceId }),
     bob: t.withIdentity({ subject: bobId }),
     uninvited: t.withIdentity({ subject: uninvitedId }),
   };
 }
 
-export function startFixtureRecord(
+export async function startFixtureRecord(
   actor: Awaited<ReturnType<typeof newPilot>>["alice"],
   timeZone = "America/Chicago",
 ) {
-  return actor.mutation(api.records.start, { timeZone });
+  const { selection } = await actor.query(api.records.current);
+  return actor.mutation(api.records.start, { timeZone, selection });
 }

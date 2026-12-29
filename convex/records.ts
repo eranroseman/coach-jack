@@ -1,11 +1,78 @@
 import { Temporal } from "@js-temporal/polyfill";
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { env, internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { requirePilot } from "./pilot";
+import { modelSelection } from "./schema";
 
 export type RecordId = Id<"records">;
+export type ModelSelection = Infer<typeof modelSelection>;
+
+function requestedModel(): ModelSelection {
+  return {
+    model: env.COACH_MODEL?.trim() || "openai/gpt-6-luna",
+    providers: ["amazon-bedrock", "azure", "google-vertex"],
+  };
+}
+
+export function sameSelection(a: ModelSelection, b: ModelSelection) {
+  const left = new Set(a.providers);
+  const right = new Set(b.providers);
+  return a.model === b.model && left.size === right.size && [...left].every((p) => right.has(p));
+}
+
+function confirmSelection(shown: ModelSelection) {
+  const current = requestedModel();
+  if (!sameSelection(shown, current)) throw new ConvexError("CONSENT_REQUIRED");
+  return current;
+}
+
+export function acceptedVersion(record: Doc<"records"> | null, selection = requestedModel()) {
+  const agreed = record?.consent;
+  return agreed && sameSelection(agreed.selection, selection) ? agreed.version : null;
+}
+
+export function requireConsent(record: Doc<"records">, version: number | undefined): ModelSelection {
+  const selection = requestedModel();
+  if (acceptedVersion(record, selection) !== version) throw new ConvexError("CONSENT_REQUIRED");
+  return selection;
+}
+
+type RecordChange =
+  | { kind: "activityLogged" | "activityCorrected" | "activityRemoved" }
+  | { kind: "coachingFact"; added: boolean }
+  | { kind: "proposalOffered" }
+  | { kind: "proposalClosed"; weeklyPlans?: number; plannedActivities?: number }
+  | { kind: "preferences" | "postponement" | "consent" };
+
+// The writer has already compared the saved facts. Keep counters and the
+// revision in its transaction, including one entry number per new activity.
+export async function recordChanged(ctx: MutationCtx, record: Doc<"records">, change: RecordChange) {
+  const revision = record.revision + 1;
+  const patch: Partial<Doc<"records">> = { revision };
+  switch (change.kind) {
+    case "activityLogged":
+    case "activityRemoved":
+      patch.completedActivityCount = Math.max(0,
+        (record.completedActivityCount ?? 0) + (change.kind === "activityLogged" ? 1 : -1));
+      break;
+    case "coachingFact":
+      if (change.added) patch.coachingFactCount = (record.coachingFactCount ?? 0) + 1;
+      break;
+    case "proposalOffered":
+      patch.proposalCount = (record.proposalCount ?? 0) + 1;
+      break;
+    case "proposalClosed":
+      if (change.weeklyPlans) patch.weeklyPlanCount = (record.weeklyPlanCount ?? 0) + change.weeklyPlans;
+      if (change.plannedActivities) {
+        patch.plannedActivityCount = Math.max(0, (record.plannedActivityCount ?? 0) + change.plannedActivities);
+      }
+      break;
+  }
+  await ctx.db.patch("records", record._id, patch);
+  return revision;
+}
 
 function recordsByState(
   ctx: QueryCtx | MutationCtx,
@@ -32,11 +99,32 @@ export async function requireActiveRecord(
 
 export const current = query({
   args: {},
-  returns: v.union(v.null(), v.object({ recordId: v.id("records"), timeZone: v.string() })),
+  returns: v.object({
+    record: v.nullable(v.object({ recordId: v.id("records"), timeZone: v.string() })),
+    selection: modelSelection, consentVersion: v.nullable(v.number()),
+  }),
   handler: async (ctx) => {
     const { accountId } = await requirePilot(ctx);
     const record = await recordsByState(ctx, accountId, "active").unique();
-    return record ? { recordId: record._id, timeZone: record.timeZone } : null;
+    const selection = requestedModel();
+    return {
+      record: record ? { recordId: record._id, timeZone: record.timeZone } : null,
+      selection, consentVersion: acceptedVersion(record, selection),
+    };
+  },
+});
+
+export const renewConsent = mutation({
+  args: { recordId: v.id("records"), selection: modelSelection },
+  returns: v.null(),
+  handler: async (ctx, { recordId, selection }) => {
+    const record = await requireActiveRecord(ctx, recordId);
+    const current = confirmSelection(selection);
+    if (acceptedVersion(record, current) !== null) return;
+    await ctx.db.patch("records", recordId, {
+      consent: { selection: current, version: (record.consent?.version ?? 0) + 1 },
+    });
+    await recordChanged(ctx, record, { kind: "consent" });
   },
 });
 
@@ -56,10 +144,11 @@ export function validateTimeZone(timeZone: string) {
 }
 
 export const start = mutation({
-  args: { timeZone: v.string() },
+  args: { timeZone: v.string(), selection: modelSelection },
   returns: v.id("records"),
-  handler: async (ctx, { timeZone }): Promise<RecordId> => {
+  handler: async (ctx, { timeZone, selection }): Promise<RecordId> => {
     const { accountId } = await requirePilot(ctx);
+    const current = confirmSelection(selection);
     const existing = await recordsByState(ctx, accountId, "active").unique();
     if (existing) return existing._id;
 
@@ -67,6 +156,7 @@ export const start = mutation({
       accountId,
       state: "active",
       revision: 0,
+      consent: { selection: current, version: 1 },
       timeZone: validateTimeZone(timeZone),
     });
   },

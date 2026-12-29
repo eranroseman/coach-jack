@@ -1,12 +1,11 @@
 import { recomputeDue } from "./reminderSchedule";
 import { ConvexError, v } from "convex/values";
-import type { Doc } from "./_generated/dataModel";
-import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { running } from "./coachTurns";
+import { internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
+import { running } from "./turnAccess";
 import { validateLocalDate, weekBounds } from "./domain/calendar";
-import type { RecordId } from "./records";
+import { recordChanged, type RecordId } from "./records";
 import { answers, turnFields } from "./schema";
-import { readWeek } from "./weekly";
+import { checkInValidator, readCheckIn } from "./weekly";
 
 export const profileTopics = [
   "motivation", "background", "goal", "current_activity", "past_experiences", "limitations", "health",
@@ -20,11 +19,8 @@ function validate(input: Record<string, string | null>, topics: readonly string[
   }
 }
 
-async function changed(ctx: MutationCtx, record: Doc<"records">, added: boolean) {
-  await ctx.db.patch("records", record._id, {
-    revision: record.revision + 1,
-    coachingFactCount: (record.coachingFactCount ?? 0) + Number(added),
-  });
+function answersUnchanged(saved: Record<string, string | null>, patch: Record<string, string | null>) {
+  return Object.entries(patch).every(([topic, answer]) => saved[topic] === answer);
 }
 
 function profile(ctx: QueryCtx, recordId: RecordId) {
@@ -55,9 +51,10 @@ export const saveAnswers = internalMutation({
     validate(answers, profileTopics);
     if (!Object.keys(answers).length) throw new ConvexError("EMPTY_ANSWERS");
     const saved = await profile(ctx, record._id);
+    if (saved && answersUnchanged(saved.answers, answers)) return "saved" as const;
     if (saved) await ctx.db.patch("profiles", saved._id, { answers: { ...saved.answers, ...answers } });
     else await ctx.db.insert("profiles", { recordId: record._id, answers });
-    await changed(ctx, record, !saved);
+    await recordChanged(ctx, record, { kind: "coachingFact", added: !saved });
     return "saved" as const;
   },
 });
@@ -66,41 +63,16 @@ export const readReview = internalQuery({
   args: { ...turnFields, week: v.string(), asOf: v.string() },
   returns: v.object({
     started: v.boolean(), answers, complete: v.boolean(),
-    summary: v.object({
-      week: v.string(), start: v.string(), end: v.string(), open: v.boolean(),
-      totalActivities: v.number(), activeDays: v.number(), knownMinutes: v.number(), missingDurations: v.number(),
-      counts: v.object({ fulfilled: v.number(), partial: v.number(), skipped: v.number(), unknown: v.number() }),
-      planned: v.array(v.object({
-        type: v.string(), date: v.nullable(v.string()), schedule: v.string(), localTime: v.optional(v.string()),
-        originalTiming: v.optional(v.object({ schedule: v.string(), localTime: v.optional(v.string()) })),
-        outcome: v.object({
-          status: v.union(v.literal("fulfilled"), v.literal("partial"), v.literal("skipped"), v.literal("unknown")),
-          reason: v.optional(v.union(v.literal("no_link"), v.literal("untimed_attempt"), v.literal("incompatible_link"))),
-        }),
-      })),
-    }),
+    summary: checkInValidator,
   }),
   handler: async (ctx, { week, asOf, ...turn }) => {
     await running(ctx, turn);
     const [saved, summary] = await Promise.all([
       review(ctx, turn.recordId, week),
-      readWeek(ctx, turn.recordId, week, asOf),
+      readCheckIn(ctx, turn.recordId, week, asOf),
     ]);
-    const { start, end, open, totalActivities, activeDays, knownMinutes, missingDurations, counts, planned } = summary;
-    const plan = await Promise.all(planned.map(async ({ id, date, type, schedule, localTime, outcome: { status, reason } }) => {
-      const item = await ctx.db.get("plannedActivities", id);
-      const original = item?.original;
-      const originalTiming = original && (original.schedule !== schedule || original.localTime !== localTime)
-        ? { schedule: original.schedule, localTime: original.localTime }
-        : undefined;
-      return { date, type, schedule, localTime, originalTiming, outcome: { status, reason } };
-    }));
     return {
-      started: saved !== null, answers: saved?.answers ?? {}, complete: saved?.complete ?? false,
-      summary: {
-        week, start, end, open, totalActivities, activeDays, knownMinutes, missingDurations, counts,
-        planned: plan,
-      },
+      started: saved !== null, answers: saved?.answers ?? {}, complete: saved?.complete ?? false, summary,
     };
   },
 });
@@ -112,10 +84,11 @@ export const saveReview = internalMutation({
     const { record } = await running(ctx, turn);
     validate(answers, reviewTopics);
     const saved = await review(ctx, record._id, week);
+    if (saved?.complete === complete && answersUnchanged(saved.answers, answers)) return "saved" as const;
     if (saved) await ctx.db.patch("reviews", saved._id, { complete, answers: { ...saved.answers, ...answers } });
     else await ctx.db.insert("reviews", { recordId: record._id, week, answers, complete });
     await recomputeDue(ctx, record._id, Date.now());
-    await changed(ctx, record, !saved);
+    await recordChanged(ctx, record, { kind: "coachingFact", added: !saved });
     return "saved" as const;
   },
 });
@@ -131,7 +104,7 @@ export const saveReflection = internalMutation({
       throw new ConvexError("INVALID_ACTIVITY");
     }
     await ctx.db.insert("reflections", { recordId: record._id, text, date, activityId });
-    await changed(ctx, record, true);
+    await recordChanged(ctx, record, { kind: "coachingFact", added: true });
     return "saved" as const;
   },
 });

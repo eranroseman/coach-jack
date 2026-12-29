@@ -39,18 +39,20 @@ function SignIn() {
 }
 
 function CoachingRecord() {
-  const record = useQuery(api.records.current, {});
+  const current = useQuery(api.records.current, {});
   const start = useMutation(api.records.start);
+  const renew = useMutation(api.records.renewConsent);
   const save = useMutation(api.activities.log);
   const [page, setPage] = useState("Coach");
 
-  if (record === undefined) return <p role="status">Loading your coaching record…</p>;
+  if (!current) return <p role="status">Loading your coaching record…</p>;
+  const { record, selection, consentVersion } = current;
 
   return (
     <>
-      {record === null ? <Consent start={(timeZone) => {
+      {record === null ? <Consent selection={selection} start={(timeZone) => {
         setPage("Coach");
-        return start({ timeZone });
+        return start({ timeZone, selection });
       }} /> : (
         <>
           <nav className="record-nav" aria-label="Coaching record">
@@ -60,7 +62,11 @@ function CoachingRecord() {
               </button>
             ))}
           </nav>
-          <div hidden={page !== "Coach"}><Coach recordId={record.recordId} /></div>
+          <div hidden={page !== "Coach"}>
+            {consentVersion === null && <Consent selection={selection}
+              renew={() => renew({ recordId: record.recordId, selection })} />}
+            <Coach recordId={record.recordId} consentVersion={consentVersion} />
+          </div>
           <div key={record.recordId} className="week-layout" hidden={page !== "This week"}>
             {page === "This week" && <ThisWeek {...record} />}
             <ActivityForm {...record} save={save} />

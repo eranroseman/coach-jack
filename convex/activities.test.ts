@@ -2,6 +2,7 @@ import { expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { newPilot, startFixtureRecord } from "./test.setup";
 import { validateLocalDate, weekBounds, weekOf } from "./domain/calendar";
+import { seedWeek45 } from "./weekFixtures";
 
 const activity = { type: "Walk", date: "2026-12-20", minutes: null, notes: "Park" };
 
@@ -70,6 +71,61 @@ test("retries reuse the receipt without merging separate outings", async () => {
   expect(preview).toMatchObject({
     revision: 4, counts: { records: 1, activities: 1 },
   });
+});
+
+test("an invalid link on the second activity rolls back the batch and preserves the deletion preview", async () => {
+  const { t, alice, bob } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  const { fridayId } = await seedWeek45(t, await startFixtureRecord(bob));
+  const turn = { recordId, conversationId: "tab", turnId: "first" };
+  await alice.mutation(internal.coachTurns.reserve, { ...turn, consentVersion: 1, sequence: 1 });
+  const before = await alice.query(api.records.previewDeletion, { recordId });
+  // Both entries pass normalization. The second link is checked during the save.
+  await expect(alice.mutation(internal.coachTurns.saveActivities, {
+    ...turn, activities: [activity, { ...activity, plannedId: fridayId }],
+  })).rejects.toThrow("INVALID_PLANNED_ACTIVITY");
+  expect(await alice.query(api.records.previewDeletion, { recordId })).toEqual(before);
+  expect(await alice.query(api.coachTurns.receipt, turn)).toEqual({ state: "running", receipts: [] });
+  const summary = await alice.query(api.weekly.get, { week: weekOf(activity.date), asOf: activity.date });
+  expect(summary.activities).toEqual([]);
+});
+
+test("batch entry numbers survive a note edit that invalidates deletion and preserves a proposal", async () => {
+  const { alice } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  const turn = { recordId, conversationId: "tab", turnId: "first" };
+  await alice.mutation(internal.coachTurns.reserve, { ...turn, consentVersion: 1, sequence: 1 });
+  const week = weekOf(activity.date);
+  const batch = { ...turn, activities: [activity, activity] };
+  const receipts = await alice.mutation(internal.coachTurns.saveActivities, batch);
+  expect(new Set(receipts.map(({ activityId }) => activityId)).size).toBe(2);
+  const preview = () => alice.query(api.records.previewDeletion, { recordId });
+  const saved = await preview();
+  expect(saved.counts.activities).toBe(2);
+  expect(await alice.mutation(internal.coachTurns.saveActivities, batch)).toEqual(receipts);
+  expect(await preview()).toEqual(saved);
+  async function labels() {
+    const summary = await alice.query(api.weekly.get, { week, asOf: activity.date });
+    return new Map(summary.activities.map(({ id, entryLabel }) => [id, entryLabel]));
+  }
+  const original = await labels();
+  expect(new Set(original.values()).size).toBe(2);
+  for (const receipt of receipts) expect(original.get(receipt.activityId)).toMatch(/^Entry #\d+$/);
+
+  const plan = { type: "Walk", date: null, intensity: "easy", minutes: 20, schedule: "Morning" };
+  const proposal = await alice.mutation(internal.proposals.offer, {
+    ...turn, reason: "Plan ahead", change: { kind: "createWeek", week, activities: [plan] },
+  });
+  const beforeEdit = await preview();
+  await alice.mutation(api.activities.correct, {
+    recordId, activityId: receipts[0].activityId, expectedVersion: 1, activity: { ...activity, notes: "Edited" },
+  });
+  expect(await labels()).toEqual(original);
+  expect((await preview()).counts).toEqual(beforeEdit.counts);
+  await expect(alice.mutation(api.records.confirmDeletion, { recordId, revision: beforeEdit.revision }))
+    .resolves.toBe("stale");
+  await expect(alice.mutation(api.proposals.respond, { recordId, proposalId: proposal.id, decision: "accept" }))
+    .resolves.toMatchObject({ state: "applied" });
 });
 
 test("an obsolete record cannot replay a submission", async () => {

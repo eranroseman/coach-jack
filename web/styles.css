@@ -95,6 +95,8 @@ a {
 
 .access-panel { max-inline-size: 35rem; }
 .consent-panel { max-inline-size: 47rem; }
+.consent-panel + #coach { margin-block-start: 1rem; }
+.consent-panel strong { overflow-wrap: anywhere; }
 .access-panel > button { justify-self: start; }
 .muted, [role="status"] { color: var(--muted); }
 

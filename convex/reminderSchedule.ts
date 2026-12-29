@@ -4,7 +4,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { localDateAt, weekBounds, weekOf } from "./domain/calendar";
 import { needsFollowUp } from "./domain/outcomes";
 import type { RecordId } from "./records";
-import { readWeek } from "./weekly";
+import { readFollowUps } from "./weekly";
 
 export const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 export const defaults = {
@@ -68,7 +68,7 @@ export async function schedule(
 
   if (daily.enabled) {
     for (const week of weeks) {
-      const { planned } = await readWeek(ctx, recordId, week, today);
+      const planned = await readFollowUps(ctx, recordId, week);
       for (const item of planned) {
         const time = item.localTime ?? daily.fallbackTime;
         if (!item.date || !time || !needsFollowUp(item.outcome)) continue;

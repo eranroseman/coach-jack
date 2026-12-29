@@ -1,11 +1,143 @@
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
-import { assessOutcome, needsFollowUp, substitutionFingerprint, validatePlannedDraft } from "./domain/outcomes";
+import { assessOutcome, needsFollowUp, type PlannedDraft, validatePlannedDraft } from "./domain/outcomes";
+import type { PlanChange } from "./proposals";
 import { newPilot, startFixtureRecord } from "./test.setup";
 import { seedWeek45 } from "./weekFixtures";
+import { readFollowUps } from "./weekly";
 
 const asOf = "2026-12-20";
 const week = "2026-W51";
+
+async function plannedWeek(date: string | null = asOf) {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  vi.setSystemTime(new Date("2026-12-20T13:00:00Z"));
+  const { alice } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  const turn = { recordId, conversationId: "weekly", turnId: "" };
+  let sequence = 0;
+  async function accept(change: PlanChange) {
+    turn.turnId = String(++sequence);
+    await alice.mutation(internal.coachTurns.reserve, { ...turn, consentVersion: 1, sequence });
+    const { id } = await alice.mutation(internal.proposals.offer, { ...turn, reason: "Schedule", change });
+    const receipt = await alice.mutation(api.proposals.respond, { recordId, proposalId: id, decision: "accept" });
+    expect(receipt.state).toBe("applied");
+  }
+  const original = {
+    type: "Walk", minutes: 20, intensity: "moderate", date, schedule: "Morning", localTime: "09:00",
+    fallback: { condition: "rain", type: "Indoor walk", minutes: 10 },
+  };
+  await accept({ kind: "createWeek", week, activities: [original] });
+  const details = (which = week) => alice.query(api.weekly.get, { week: which, asOf });
+  const plannedId = (await details()).planned[0].id;
+  return {
+    alice, recordId, plannedId, original, accept, details,
+    revise: (patch: Partial<PlannedDraft>) => accept({ kind: "reviseActivity", plannedId, patch }),
+    summary: (which = week) => alice.query(internal.coachTurns.week, { ...turn, week: which, asOf }),
+    checkIn: async (which = week) =>
+      (await alice.query(internal.coachingFacts.readReview, { ...turn, week: which, asOf })).summary,
+    followUps: () => alice.query((ctx) => readFollowUps(ctx, recordId, week)),
+    enableDaily: () => alice.mutation(api.reminders.update, {
+      recordId, timeZone: "America/Chicago", daily: { enabled: true },
+      weekly: { enabled: false, weekday: 7, time: "18:00" },
+    }),
+    eligible: () => alice.query(internal.reminders.eligible, turn),
+  };
+}
+
+test("the four weekly views share outcomes and select just their own facts after a date change", async () => {
+  const { alice, recordId, plannedId, original, revise, details, summary, checkIn, followUps } = await plannedWeek();
+  const date = "2026-12-19";
+  await revise({ date });
+  const activity = { type: "Walk", minutes: 20, intensity: "moderate", date };
+  const extra = { notes: "Test note", start: "09:05" };
+  const { activityId } = await alice.mutation(api.activities.log, {
+    recordId, plannedId, activity: { ...activity, ...extra }, submissionId: "walk",
+  });
+  const totals = {
+    week, start: "2026-12-14", end: asOf, open: true, totalActivities: 1, activeDays: 1,
+    knownMinutes: 20, missingDurations: 0, counts: { fulfilled: 1, partial: 0, skipped: 0, unknown: 0 },
+  };
+  const planned = [{ ...original, date, id: plannedId, outcome: { status: "fulfilled", activityId } }];
+  const completed = { ...activity, id: activityId, entryLabel: expect.stringMatching(/^Entry #\d+$/) };
+  expect(await details()).toStrictEqual({
+    ...totals, planned, rescheduled: [], activities: [{ ...completed, ...extra, version: 1 }],
+  });
+  expect(await summary()).toStrictEqual({ ...totals, planned, rescheduled: 0, activities: [completed] });
+  const timing = { schedule: original.schedule, localTime: original.localTime };
+  expect(await checkIn()).toStrictEqual({
+    ...totals,
+    planned: [{
+      ...timing, type: original.type, date, outcome: { status: "fulfilled" },
+      originalTiming: { week, date: asOf, ...timing },
+    }],
+  });
+  expect(await followUps()).toStrictEqual([
+    { id: plannedId, date, localTime: original.localTime, outcome: { status: "fulfilled" } },
+  ]);
+
+  await alice.mutation(api.activities.correct, {
+    recordId, activityId, expectedVersion: 1, activity: { ...activity, date: "2026-12-21" },
+  });
+  for (const view of [details, summary, checkIn]) {
+    expect(await view()).toMatchObject({ knownMinutes: 0, totalActivities: 0, counts: { fulfilled: 1 } });
+    expect(await view("2026-W52")).toMatchObject({ knownMinutes: 20, totalActivities: 1, counts: { fulfilled: 0 } });
+  }
+});
+
+test("a check-in distinguishes time and schedule changes from a duration change", async () => {
+  const { revise, checkIn } = await plannedWeek();
+  const originalTiming = { week, date: asOf, localTime: "09:00", schedule: "Morning" };
+  await revise({ localTime: "10:00" });
+  expect((await checkIn()).planned[0]).toMatchObject({ localTime: "10:00", originalTiming });
+  await revise({ localTime: "09:00", schedule: "After breakfast" });
+  expect((await checkIn()).planned[0]).toMatchObject({ schedule: "After breakfast", originalTiming });
+  await revise({ schedule: "Morning", minutes: 40 });
+  expect((await checkIn()).planned[0]).not.toHaveProperty("originalTiming");
+});
+
+test("an open day stays in the latest agreed week and a full reversal clears the move", async () => {
+  const { plannedId, revise, details, summary, checkIn, enableDaily, eligible } = await plannedWeek(null);
+  const next = "2026-W52";
+  await enableDaily();
+  await revise({ date: "2026-12-21" });
+  vi.setSystemTime(new Date("2026-12-21T13:00:00Z"));
+  expect(await eligible()).toHaveLength(1);
+  await revise({ date: null });
+  expect(await eligible()).toEqual([]);
+  expect(await details()).toMatchObject({ planned: [], rescheduled: [plannedId] });
+  expect(await summary()).toMatchObject({ planned: [], rescheduled: 1 });
+  expect(await checkIn()).toMatchObject({ planned: [], counts: { unknown: 0 } });
+  expect(await checkIn(next)).toMatchObject({
+    planned: [{ date: null, originalTiming: { week, date: null } }], counts: { unknown: 1 },
+  });
+  await revise({ date: asOf });
+  await revise({ date: null });
+  expect(await details()).toMatchObject({ planned: [{ id: plannedId, date: null }], rescheduled: [] });
+  expect((await checkIn()).planned[0]).not.toHaveProperty("originalTiming");
+  expect((await checkIn(next)).planned).toEqual([]);
+});
+
+test("correcting a substitution reopens follow-up and an untimed attempt settles it", async () => {
+  const { alice, recordId, plannedId, accept, checkIn, enableDaily, eligible } = await plannedWeek();
+  await enableDaily();
+  const dance = { type: "Dance", minutes: 20, date: asOf };
+  const { activityId } = await alice.mutation(api.activities.log, { recordId, activity: dance, submissionId: "dance" });
+  await accept({ kind: "linkActivity", plannedId, activityId, basis: "substitution" });
+  expect(await eligible()).toEqual([]);
+  await alice.mutation(api.activities.correct, {
+    recordId, activityId, expectedVersion: 1, activity: { ...dance, minutes: 25 },
+  });
+  expect(await eligible()).toHaveLength(1);
+  expect((await checkIn()).planned[0].outcome).toEqual({ status: "unknown", reason: "incompatible_link" });
+  const walk = await alice.mutation(api.activities.log, {
+    recordId, activity: { type: "Walk", minutes: null, date: asOf }, submissionId: "walk",
+  });
+  await accept({ kind: "linkActivity", plannedId, activityId: walk.activityId, basis: "attempt" });
+  expect((await checkIn()).planned[0].outcome).toEqual({ status: "unknown", reason: "untimed_attempt" });
+  expect(await eligible()).toEqual([]);
+});
 
 test("a week's known minutes are independent of its plan outcomes", async () => {
   const { t, alice, bob } = await newPilot();
@@ -38,25 +170,10 @@ test("a week's known minutes are independent of its plan outcomes", async () => 
 });
 
 test("the same planned activity moves to a new week", async () => {
-  const { t, alice } = await newPilot();
-  const recordId = await startFixtureRecord(alice);
-  const plannedId = await t.run(async ({ db }) => {
-    const original = {
-      date: "2026-12-20", type: "Walk", intensity: "moderate", minutes: 30, schedule: "After lunch",
-    };
-    const effective = { ...original, date: "2026-12-21" };
-    const planId = await db.insert("weeklyPlans", { recordId, week });
-    const plannedId = await db.insert("plannedActivities", {
-      recordId, planId, original, originalWeek: week, effective, effectiveWeek: "2026-W52",
-      state: "active", version: 2,
-    });
-    await db.insert("planRevisions", {
-      recordId, plannedId, version: 2, effective, effectiveWeek: "2026-W52", state: "active",
-    });
-    return plannedId;
-  });
-  const origin = await alice.query(api.weekly.get, { week, asOf });
-  const destination = await alice.query(api.weekly.get, { week: "2026-W52", asOf });
+  const { plannedId, revise, details } = await plannedWeek();
+  await revise({ date: "2026-12-21" });
+  const origin = await details();
+  const destination = await details("2026-W52");
   expect(origin.rescheduled).toContain(plannedId);
   expect(origin.planned).toEqual([]);
   expect(destination.planned.map(({ id }) => id)).toEqual([plannedId]);
@@ -70,10 +187,13 @@ test("the weekly projection tracks substitutions through edits and removal", asy
   const summary = () => alice.query(api.weekly.get, { week, asOf });
   const initial = await summary();
   const { id, version, entryLabel, ...activity } = initial.activities.find((item) => item.id === danceId)!;
-  await t.run(({ db }) => db.insert("activityLinks", {
-    recordId, plannedId: fridayId, activityId: danceId,
-    decision: { basis: "substitution", fingerprint: substitutionFingerprint({ id, ...activity }) },
-  }));
+  const turn = { recordId, conversationId: "weekly", turnId: "link" };
+  await alice.mutation(internal.coachTurns.reserve, { ...turn, consentVersion: 1, sequence: 1 });
+  const proposal = await alice.mutation(internal.proposals.offer, {
+    ...turn, reason: "Alternative",
+    change: { kind: "linkActivity", plannedId: fridayId, activityId: danceId, basis: "substitution" },
+  });
+  await alice.mutation(api.proposals.respond, { recordId, proposalId: proposal.id, decision: "accept" });
   const inputs = { recordId, activityId: id, expectedVersion: version };
   await alice.mutation(api.activities.correct, { ...inputs, activity: { ...activity, notes: "New note" } });
   await expect(summary()).resolves.toMatchObject({ counts: { fulfilled: 2, partial: 1 }, knownMinutes: 45 });

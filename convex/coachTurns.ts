@@ -3,17 +3,14 @@ import type { Doc } from "./_generated/dataModel";
 import { internalMutation, internalQuery, query, type QueryCtx } from "./_generated/server";
 import { normalizeActivity, receiptValidator, saveCompleted, type ActivityReceipt } from "./activities";
 import { localDateAt } from "./domain/calendar";
-import { advance, findTurn, requireCurrentTurn, view, type Turn } from "./proposals";
-import { requireActiveRecord } from "./records";
-import { activityFields, closedState, planChange, turnFields, turnState } from "./schema";
-import { readWeek } from "./weekly";
+import { pendingProposal, proposalValidator, retire } from "./proposals";
+import { acceptedVersion, requireActiveRecord, requireConsent } from "./records";
+import { activityFields, modelSelection, turnFields, turnState } from "./schema";
+import { findTurn, requireRunningTurn, running } from "./turnAccess";
+import { coachWeekValidator, readCoachWeek } from "./weekly";
 
-export const proposalValidator = v.object({
-  id: v.id("proposals"), reason: v.string(), change: planChange, context: v.optional(v.array(v.string())),
-  state: v.union(v.literal("pending"), closedState),
-});
 const receipts = v.array(receiptValidator);
-const snapshot = v.object({ receipts, proposal: v.optional(proposalValidator) });
+const snapshot = { receipts, proposal: v.optional(proposalValidator) };
 
 async function recover(ctx: QueryCtx, turn: Doc<"coachTurns">): Promise<ActivityReceipt[]> {
   return Promise.all((turn.activityIds ?? []).map(async (activityId) => {
@@ -25,68 +22,85 @@ async function recover(ctx: QueryCtx, turn: Doc<"coachTurns">): Promise<Activity
 }
 
 async function result(ctx: QueryCtx, turn: Doc<"coachTurns">) {
-  const proposal = turn.proposalId && await ctx.db.get("proposals", turn.proposalId);
+  const terminal = turn.state === "complete" || turn.state === "failed";
+  const proposal = turn.current && terminal && await pendingProposal(ctx, turn);
   return {
     receipts: await recover(ctx, turn),
-    ...(proposal?.state === "pending" ? { proposal: view(proposal) } : {}),
+    ...(proposal ? { proposal } : {}),
   };
 }
 
 export const receipt = query({
   args: turnFields,
-  returns: v.union(v.null(), v.object({ state: turnState, receipts })),
+  returns: v.union(v.null(), v.object({ state: turnState, ...snapshot })),
   handler: async (ctx, turn) => {
     await requireActiveRecord(ctx, turn.recordId);
     const row = await findTurn(ctx, turn);
-    return row?.state ? { state: row.state, receipts: await recover(ctx, row) } : null;
+    return row?.state ? { state: row.state, ...await result(ctx, row) } : null;
   },
 });
 
 export const reserve = internalMutation({
-  args: turnFields,
-  returns: v.union(v.object({ today: v.string() }), v.object({ state: turnState, result: snapshot })),
-  handler: async (ctx, turn) => {
-    await advance(ctx, turn);
-    const { current, record } = await requireCurrentTurn(ctx, turn);
-    if (current.state) return { state: current.state, result: await result(ctx, current) };
-    await ctx.db.patch("coachTurns", current._id, { state: "running" });
-    return { today: localDateAt(Date.now(), record.timeZone) };
+  args: { ...turnFields, consentVersion: v.number(), sequence: v.number() },
+  returns: v.union(
+    v.object({ today: v.string(), selection: modelSelection }),
+    v.object({ state: turnState, result: v.object(snapshot) }),
+  ),
+  handler: async (ctx, { consentVersion, sequence, ...turn }) => {
+    const { recordId, conversationId, turnId } = turn;
+    const record = await requireActiveRecord(ctx, recordId);
+    if (!conversationId.trim() || !turnId.trim() || !Number.isSafeInteger(sequence) || sequence < 1) {
+      throw new ConvexError("INVALID_TURN");
+    }
+    const seen = await findTurn(ctx, turn);
+    if (seen) {
+      if (!seen.current) throw new ConvexError("STALE_TURN");
+      if (!seen.state) throw new ConvexError("TURN_CLOSED");
+      return { state: seen.state, result: await result(ctx, seen) };
+    }
+
+    const selection = requireConsent(record, consentVersion);
+    const previous = await ctx.db.query("coachTurns").withIndex("by_current", (q) =>
+      q.eq("recordId", recordId).eq("conversationId", conversationId).eq("current", true),
+    ).unique();
+    if (previous) {
+      // A stopped request can reach reservation after a later message in the same tab.
+      if (sequence <= (previous.sequence ?? 0)) throw new ConvexError("STALE_TURN");
+      await ctx.db.patch("coachTurns", previous._id, {
+        current: false, state: previous.state === "running" ? "failed" : previous.state,
+      });
+      await retire(ctx, record, previous);
+    }
+    await ctx.db.insert("coachTurns", { ...turn, consentVersion, sequence, current: true, state: "running" });
+    return { today: localDateAt(Date.now(), record.timeZone), selection };
   },
 });
 
-export async function running(ctx: QueryCtx, turn: Turn) {
-  const active = await requireCurrentTurn(ctx, turn);
-  if (active.current.state !== "running") throw new ConvexError("TURN_CLOSED");
-  return active;
-}
-
 export const checkAccess = internalQuery({
   args: turnFields,
-  returns: v.null(),
-  handler: async (ctx, turn) => { await running(ctx, turn); },
+  returns: modelSelection,
+  handler: async (ctx, turn) => (await running(ctx, turn)).selection,
 });
 
 export const finish = internalMutation({
   args: { ...turnFields, failed: v.boolean() },
-  returns: snapshot,
+  returns: v.object({ ...snapshot, interrupted: v.optional(v.literal(true)) }),
   handler: async (ctx, { failed, ...turn }) => {
-    const { current } = await running(ctx, turn);
-    await ctx.db.patch("coachTurns", current._id, { state: failed ? "failed" : "complete" });
-    return result(ctx, current);
+    const { record, current } = await requireRunningTurn(ctx, turn);
+    const interrupted = acceptedVersion(record) !== current.consentVersion;
+    const state = failed || interrupted ? "failed" : "complete";
+    await ctx.db.patch("coachTurns", current._id, { state });
+    const saved = await result(ctx, { ...current, state });
+    return { ...saved, ...(interrupted ? { interrupted: true as const } : {}) };
   },
 });
 
 export const week = internalQuery({
   args: { ...turnFields, week: v.string(), asOf: v.string() },
+  returns: coachWeekValidator,
   handler: async (ctx, { week, asOf, ...turn }) => {
     await running(ctx, turn);
-    const { activities, rescheduled, ...summary } = await readWeek(ctx, turn.recordId, week, asOf);
-    return {
-      ...summary,
-      rescheduled: rescheduled.length,
-      activities: activities.map(({ id, entryLabel, date, type, minutes, intensity }) =>
-        ({ id, entryLabel, date, type, minutes, intensity })),
-    };
+    return readCoachWeek(ctx, turn.recordId, week, asOf);
   },
 });
 

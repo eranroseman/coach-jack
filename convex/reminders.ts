@@ -2,10 +2,10 @@ import { Temporal } from "@js-temporal/polyfill";
 import { ConvexError, v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
 import { env, internalMutation, internalQuery, mutation, query } from "./_generated/server";
-import { running } from "./coachTurns";
+import { running } from "./turnAccess";
 import { localDateAt, weekOf } from "./domain/calendar";
 import { getPilotForUser } from "./pilot";
-import { requireActiveRecord, validateTimeZone } from "./records";
+import { recordChanged, requireActiveRecord, validateTimeZone } from "./records";
 import { message } from "./reminderDelivery";
 import { clock, defaults, instant, recomputeDue, schedule } from "./reminderSchedule";
 import { mailRequest, reminderFields, turnFields } from "./schema";
@@ -33,12 +33,19 @@ export const update = mutation({
         !clock.test(weekly.time) || (daily.fallbackTime !== undefined && !clock.test(daily.fallbackTime))) {
       throw new ConvexError("INVALID_SCHEDULE");
     }
+    const saved: Pick<ReminderPreferences, "weekly" | "daily"> = record.reminders ?? defaults;
+    if (timeZone === record.timeZone && weekly.enabled === saved.weekly.enabled &&
+        weekly.weekday === saved.weekly.weekday && weekly.time === saved.weekly.time &&
+        daily.enabled === saved.daily.enabled && daily.fallbackTime === saved.daily.fallbackTime) {
+      return { recordId, timeZone, weekly, daily };
+    }
     const now = Date.now();
     await ctx.db.patch("records", recordId, {
-      reminders: { weekly, daily }, timeZone, revision: record.revision + 1,
+      reminders: { weekly, daily }, timeZone,
       firstWeeklyWeek: weekly.enabled && !record.reminders?.weekly.enabled
         ? weekOf(localDateAt(now, timeZone)) : record.firstWeeklyWeek,
     });
+    await recordChanged(ctx, record, { kind: "preferences" });
     await recomputeDue(ctx, recordId, now);
     return { recordId, timeZone, weekly, daily };
   },
@@ -80,7 +87,7 @@ export const postpone = internalMutation({
     else await ctx.db.insert("reminderSlots", {
       recordId: record._id, occurrenceId, date: slot.date, plannedId: slot.plannedId, until, postponedEnd,
     });
-    await ctx.db.patch("records", record._id, { revision: record.revision + 1 });
+    await recordChanged(ctx, record, { kind: "postponement" });
     await recomputeDue(ctx, record._id, now);
   },
 });

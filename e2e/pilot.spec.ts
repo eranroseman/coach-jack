@@ -39,6 +39,9 @@ async function openPilot(browser: Browser, state: keyof typeof statePaths) {
     await start.click();
   }
   await expect(coach).toBeVisible();
+  const renew = page.getByRole("button", { name: "Agree and continue chatting" });
+  if (await renew.isVisible()) await renew.click();
+  await expect(renew).toBeHidden();
   return page;
 }
 

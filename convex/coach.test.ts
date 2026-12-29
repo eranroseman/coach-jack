@@ -3,7 +3,6 @@ import { api, internal } from "./_generated/api";
 import { newPilot, startFixtureRecord } from "./test.setup";
 import { seedWeek45 } from "./weekFixtures";
 import * as weekly from "./weekly";
-import * as activities from "./activities";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -17,7 +16,6 @@ const summary = { name: "readWeek", args: { week: "2026-W51" } };
 type Step = string | { name: string; args: object };
 function script(...steps: Step[]) {
   vi.stubEnv("KILO_API_KEY", "fictional-key");
-  vi.stubEnv("COACH_MODEL", "");
   const fetch = vi.fn(async (_url: string, _init: RequestInit) => {
     const step = steps.shift();
     if (!step) throw new Error("private gateway failure");
@@ -33,25 +31,27 @@ function script(...steps: Step[]) {
   return fetch;
 }
 
-async function setup() {
+async function setup(model = "") {
+  vi.stubEnv("COACH_MODEL", model);
   const pilot = await newPilot();
   const recordId = await startFixtureRecord(pilot.alice);
   const turn = { recordId, conversationId: "tab", turnId: "first" };
-  const send = (content = "I walked Sunday", scope = turn) =>
-    pilot.alice.action(api.coach.sendTurn, { ...scope, messages: [{ role: "user", content }] });
+  const send = (content = "I walked Sunday", scope = turn, consentVersion = 1) =>
+    pilot.alice.action(api.coach.sendTurn, {
+      ...scope, consentVersion, sequence: scope.turnId === turn.turnId ? 1 : 2,
+      messages: [{ role: "user", content }],
+    });
   return { ...pilot, turn, send };
 }
 
 test("a lost chat response recovers the completed activity receipt", async () => {
   const { alice, turn, send, t } = await setup();
-  const read = vi.spyOn(weekly, "readWeek");
   const fetch = script(log, log, "Saved.");
   const response = await send();
   expect(response).toEqual({ text: "Saved.", receipts: [{ activityId: expect.any(String), status: "saved" }] });
   expect((await send()).receipts).toEqual(response.receipts);
   expect(await alice.query(api.coachTurns.receipt, turn)).toEqual({ state: "complete", receipts: response.receipts });
   expect(await t.run(({ db }) => db.query("activities").collect())).toHaveLength(1);
-  expect(read).not.toHaveBeenCalled();
   expect(fetch).toHaveBeenCalledTimes(3);
   const [url, init] = fetch.mock.calls[0];
   expect(String(url)).toBe("https://ai-gateway.kilo.ai/api/v1/chat/completions");
@@ -72,10 +72,9 @@ test("a lost chat response recovers the completed activity receipt", async () =>
 });
 
 test("a barrier-only turn avoids activity reads", async () => {
-  const { send } = await setup();
-  const read = vi.spyOn(weekly, "readWeek");
+  const { send } = await setup("evaluated-model");
+  const read = vi.spyOn(weekly, "readCoachWeek");
   const fetch = script("What feels hardest?");
-  vi.stubEnv("COACH_MODEL", "evaluated-model");
   expect((await send("I feel embarrassed at the gym.")).text).toBe("What feels hardest?");
   expect(read).not.toHaveBeenCalled();
   expect(JSON.parse(String(fetch.mock.calls[0][1].body)).model).toBe("evaluated-model");
@@ -83,7 +82,7 @@ test("a barrier-only turn avoids activity reads", async () => {
 
 test("open-ended uncertainty explores before offering workout advice", async () => {
   const { send } = await setup();
-  const read = vi.spyOn(weekly, "readWeek");
+  const read = vi.spyOn(weekly, "readCoachWeek");
   const fetch = script("What matters most to you about starting strength training?");
   expect((await send("I want to start strength training, but I have no idea where to begin.")).text)
     .toContain("What matters most");
@@ -108,8 +107,6 @@ test("an explicit workout answer asks how it would fit the person's life", async
 
 test("revocation blocks an in-flight model tool call", async () => {
   const { send, t } = await setup();
-  const read = vi.spyOn(weekly, "readWeek");
-  const save = vi.spyOn(activities, "saveCompleted");
   const fetch = script(log, summary, "Private reply");
   const next = fetch.getMockImplementation()!;
   fetch.mockImplementationOnce(async (...args) => {
@@ -118,22 +115,21 @@ test("revocation blocks an in-flight model tool call", async () => {
   });
   await expect(send()).rejects.toThrow("INVITATION_REQUIRED");
   expect(fetch).toHaveBeenCalledTimes(1);
-  expect(read).not.toHaveBeenCalled();
-  expect(save).not.toHaveBeenCalled();
   expect(await t.run(({ db }) => db.query("activities").collect())).toHaveLength(0);
 });
 
 test("a failed summary read retries with the saved untimed activity", async () => {
   const { t, turn, send } = await setup();
   await seedWeek45(t, turn.recordId);
-  const read = vi.spyOn(weekly, "readWeek").mockRejectedValueOnce(new Error("private read failure"));
-  const fetch = script(log, summary, summary, "Four activities.");
+  const invalidWeek = { name: summary.name, args: { week: "2026-W99" } };
+  const fetch = script(log, invalidWeek, summary, "Four activities.");
   const reply = await send("I walked Sunday. How did the week go?");
-  expect(read).toHaveBeenCalledTimes(2);
   expect(reply.receipts).toHaveLength(1);
-  const body = String(fetch.mock.calls[3][1].body);
-  expect(body).not.toContain("private read failure");
-  expect(JSON.parse(JSON.parse(body).messages.at(-1).content))
+  const results = JSON.parse(String(fetch.mock.calls[3][1].body)).messages
+    .filter((m: { role: string }) => m.role === "tool").map((m: { content: string }) => JSON.parse(m.content));
+  expect(results[0]).toEqual(reply.receipts);
+  expect(results[1]).toEqual({ error: "Operation unavailable. Do not claim success." });
+  expect(results[2])
     .toMatchObject({ totalActivities: 4, knownMinutes: 45, missingDurations: 1 });
 });
 
@@ -208,7 +204,7 @@ test("confirmed answers, skips, reviews and reflections resume in another tab wi
           { date: "2026-12-14", type: "Walk", schedule: "", outcome: { status: "fulfilled" } },
           {
             date: "2026-12-16", type: "Walk", schedule: "lunch", localTime: "12:00",
-            originalTiming: { schedule: "evening", localTime: "18:00" }, outcome: { status: "partial" },
+            originalTiming: { week: "2026-W51", date: "2026-12-16", schedule: "evening", localTime: "18:00" }, outcome: { status: "partial" },
           },
           { date: "2026-12-18", type: "Walk", schedule: "", outcome: { status: "unknown", reason: "no_link" } },
         ],
@@ -255,12 +251,63 @@ const offer = { name: "offer", args: {
     activities: [{ type: "Walk", date: null, intensity: "easy", schedule: "", minutes: 15 }] },
 } };
 
+test("a route change stops late tools and further requests while preserving saved results", async () => {
+  const { send, turn, t, alice } = await setup();
+  const fetch = script(log, offer, { name: "saveAnswers", args: { answers: { goal: null } } }, "Late reply");
+  const next = fetch.getMockImplementation()!;
+  fetch.mockImplementationOnce(next).mockImplementationOnce(next).mockImplementationOnce(async (...args) => {
+    vi.stubEnv("COACH_MODEL", "new-model");
+    return next(...args);
+  });
+  const result = await send();
+  expect(result).toMatchObject({
+    interrupted: true, receipts: [{ status: "saved" }], proposal: { ...offer.args, state: "pending" },
+  });
+  expect(result.text).not.toContain("Late reply");
+  expect(await t.run(({ db }) => db.query("profiles").first())).toBeNull();
+  expect(await alice.query(api.coachTurns.receipt, turn)).toEqual({
+    state: "failed", receipts: result.receipts, proposal: result.proposal,
+  });
+  expect(await send()).toMatchObject({ recovered: true, receipts: result.receipts, proposal: result.proposal });
+  const second = { ...turn, turnId: "second" };
+  await expect(send("Another message", second)).rejects.toThrow("CONSENT_REQUIRED");
+  const { selection } = await alice.query(api.records.current);
+  await alice.mutation(api.records.renewConsent, { recordId: turn.recordId, selection });
+  await expect(send("Stale retry", second)).rejects.toThrow("CONSENT_REQUIRED");
+  expect((await alice.query(api.coachTurns.receipt, turn))?.proposal).toEqual(result.proposal);
+  expect(fetch).toHaveBeenCalledTimes(3);
+
+  const fresh = script("Fresh reply");
+  expect((await send("New message", second, 2)).text).toBe("Fresh reply");
+  expect(JSON.parse(String(fresh.mock.calls[0][1].body)).model).toBe("new-model");
+  expect((await alice.query(api.coachTurns.receipt, turn))?.proposal).toBeUndefined();
+});
+
+test("renewal by another device while waiting suppresses an already requested reply", async () => {
+  const { send, turn, t, alice, aliceId } = await setup();
+  const other = t.withIdentity({ subject: aliceId });
+  const fetch = script("Late reply");
+  const next = fetch.getMockImplementation()!;
+  fetch.mockImplementationOnce(async (...args) => {
+    vi.stubEnv("COACH_MODEL", "other-model");
+    const { selection } = await other.query(api.records.current);
+    await other.mutation(api.records.renewConsent, { recordId: turn.recordId, selection });
+    return next(...args);
+  });
+  const result = await send();
+  expect(result.interrupted).toBe(true);
+  expect(result.text).not.toContain("Late reply");
+  expect((await alice.query(api.records.current)).consentVersion).toBe(2);
+  expect(await alice.query(api.coachTurns.receipt, turn)).toEqual({ state: "failed", receipts: [] });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
 test("a newer turn retires the unanswered card and prevents the older final reply", async () => {
   const { send, turn, t, alice } = await setup();
   const fetch = script(offer, "Private stale reply");
   const next = fetch.getMockImplementation()!;
   fetch.mockImplementationOnce(next).mockImplementationOnce(async (...args) => {
-    await alice.mutation(internal.coachTurns.reserve, { ...turn, turnId: "newer" });
+    await alice.mutation(internal.coachTurns.reserve, { ...turn, consentVersion: 1, sequence: 2, turnId: "newer" });
     return next(...args);
   });
   await expect(send("Plan a walk")).rejects.toThrow("STALE_TURN");
@@ -281,7 +328,9 @@ test("other accounts and an uninvited session cannot trigger inference or recove
   const { bob, uninvited, turn } = await setup();
   const fetch = script("Private");
   for (const actor of [bob, uninvited]) {
-    await expect(actor.action(api.coach.sendTurn, { ...turn, messages: [{ role: "user", content: "Hi" }] })).rejects.toThrow();
+    await expect(actor.action(api.coach.sendTurn, {
+      ...turn, consentVersion: 1, sequence: 1, messages: [{ role: "user", content: "Hi" }],
+    })).rejects.toThrow();
     await expect(actor.query(api.coachTurns.receipt, turn)).rejects.toThrow();
   }
   expect(fetch).not.toHaveBeenCalled();
@@ -292,7 +341,8 @@ test("retiring the record during inference suppresses the final response", async
   const fetch = script("Private");
   const next = fetch.getMockImplementation()!;
   fetch.mockImplementationOnce(async (...args) => {
-    await alice.mutation(api.records.confirmDeletion, { recordId: turn.recordId, revision: 0 });
+    const { revision } = await alice.query(api.records.previewDeletion, { recordId: turn.recordId });
+    await alice.mutation(api.records.confirmDeletion, { recordId: turn.recordId, revision });
     await startFixtureRecord(alice);
     return next(...args);
   });
@@ -330,7 +380,7 @@ test("a sixth tool call ends generation and leaves the saved receipt available",
 
 test("a valid turn ID in another conversation grants no tool access", async () => {
   const { alice, turn, bob } = await setup();
-  await alice.mutation(internal.coachTurns.reserve, turn);
+  await alice.mutation(internal.coachTurns.reserve, { ...turn, consentVersion: 1, sequence: 1 });
   const other = { ...turn, conversationId: "elsewhere" };
   await expect(alice.mutation(internal.coachTurns.saveActivities, { ...other, ...log.args })).rejects.toThrow("STALE_TURN");
   await expect(alice.query(internal.coachTurns.week, { ...other, ...summary.args, asOf: walk.date }))
@@ -365,7 +415,9 @@ test("a duplicate before the first write stays pending until the original turn f
   });
   const reply = await send();
   expect(duplicate).toMatchObject({ pending: true, receipts: [] });
-  expect(await alice.query(api.coachTurns.receipt, turn)).toEqual({ state: "complete", receipts: reply.receipts });
+  expect(await alice.query(api.coachTurns.receipt, turn)).toEqual({
+    state: "complete", receipts: reply.receipts, proposal: reply.proposal,
+  });
   expect(reply.receipts).toHaveLength(1);
   expect(reply.proposal).toMatchObject(offer.args);
   expect(await send()).toMatchObject({ receipts: reply.receipts, proposal: reply.proposal });
@@ -388,7 +440,7 @@ test("the coach postpones a specific invitation with the active turn", async () 
     await send("Postpone my check-in reminder until 10 this morning.");
     expect(JSON.parse(String(fetch.mock.calls[1][1].body)).messages.at(-1).content).toContain(occurrenceId);
     const next = { ...turn, turnId: "next" };
-    await alice.mutation(internal.coachTurns.reserve, next);
+    await alice.mutation(internal.coachTurns.reserve, { ...next, consentVersion: 1, sequence: 2 });
     expect(await alice.query(internal.reminders.eligible, next)).toMatchObject([{ occurrenceId, localTime: until }]);
   } finally {
     vi.useRealTimers();

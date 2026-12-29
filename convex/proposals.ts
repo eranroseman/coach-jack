@@ -4,59 +4,20 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, mutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { weekBounds, weekOf } from "./domain/calendar";
 import { assessOutcome, substitutionFingerprint, validatePlannedDraft } from "./domain/outcomes";
-import { requireActiveRecord, type RecordId } from "./records";
+import { recordChanged, requireActiveRecord, type RecordId } from "./records";
 import { closedState, planChange, turnFields } from "./schema";
+import { findTurn, running } from "./turnAccess";
 import { bumpWeeks, completedLink, entryLabel, plannedLink, weekVersion } from "./weekly";
 
 export type PlanChange = Infer<typeof planChange>;
-const turnValidator = v.object(turnFields);
-export type Turn = Infer<typeof turnValidator>;
 
 type Proposal = Doc<"proposals">;
-export type ProposalView = Pick<Proposal, "reason" | "change" | "state"> & {
-  id: Proposal["_id"];
-  context?: string[];
-};
+export const proposalValidator = v.object({
+  id: v.id("proposals"), reason: v.string(), change: planChange, context: v.optional(v.array(v.string())),
+  state: v.union(v.literal("pending"), closedState),
+});
+export type ProposalView = Infer<typeof proposalValidator>;
 export type ProposalReceipt = { proposalId: Proposal["_id"]; state: Infer<typeof closedState> };
-
-export function findTurn(ctx: QueryCtx, { recordId, conversationId, turnId }: Turn) {
-  return ctx.db.query("coachTurns").withIndex("by_turn", (q) =>
-    q.eq("recordId", recordId).eq("conversationId", conversationId).eq("turnId", turnId),
-  ).unique();
-}
-
-export async function requireCurrentTurn(ctx: QueryCtx, turn: Turn) {
-  const record = await requireActiveRecord(ctx, turn.recordId);
-  const current = await findTurn(ctx, turn);
-  if (!current?.current) throw new ConvexError("STALE_TURN");
-  return { record, current };
-}
-
-export async function advance(ctx: MutationCtx, turn: Turn) {
-  const { recordId, conversationId, turnId } = turn;
-  const record = await requireActiveRecord(ctx, recordId);
-  if (!conversationId.trim() || !turnId.trim()) throw new ConvexError("INVALID_TURN");
-  const seen = await findTurn(ctx, turn);
-  if (seen?.current) return;
-  if (seen) throw new ConvexError("STALE_TURN");
-
-  const previous = await ctx.db.query("coachTurns").withIndex("by_current", (q) =>
-    q.eq("recordId", recordId).eq("conversationId", conversationId).eq("current", true),
-  ).unique();
-  if (previous) {
-    await ctx.db.patch("coachTurns", previous._id, {
-      current: false, state: previous.state === "running" ? "failed" : previous.state,
-    });
-    const proposal = previous.proposalId && await ctx.db.get("proposals", previous.proposalId);
-    if (proposal?.state === "pending") {
-      await ctx.db.patch("proposals", proposal._id, { state: "retired" });
-      await ctx.db.patch("records", recordId, { revision: record.revision + 1 });
-    }
-  }
-  await ctx.db.insert("coachTurns", { recordId, conversationId, turnId, current: true });
-}
-
-export const advanceTurn = internalMutation({ args: turnFields, handler: advance });
 
 async function requireCompleted(ctx: QueryCtx, recordId: RecordId, id: Id<"activities">) {
   const activity = await ctx.db.get("activities", id);
@@ -98,10 +59,7 @@ async function prepare(ctx: MutationCtx, record: Doc<"records">, change: PlanCha
           state: "active", version: 1,
         });
       }
-      await ctx.db.patch("records", recordId, {
-        weeklyPlanCount: (record.weeklyPlanCount ?? 0) + (existing ? 0 : 1),
-        plannedActivityCount: (record.plannedActivityCount ?? 0) + activities.length,
-      });
+      return { weeklyPlans: existing ? 0 : 1, plannedActivities: activities.length };
     } };
   }
 
@@ -147,6 +105,7 @@ async function prepare(ctx: MutationCtx, record: Doc<"records">, change: PlanCha
     return { context, weeks, apply: async () => {
       if (prior) await ctx.db.delete("activityLinks", prior._id);
       await ctx.db.insert("activityLinks", { recordId, plannedId, activityId, decision });
+      return {};
     } };
   }
 
@@ -162,21 +121,41 @@ async function prepare(ctx: MutationCtx, record: Doc<"records">, change: PlanCha
     if (prior && state !== "active") await ctx.db.delete("activityLinks", prior._id);
     await ctx.db.patch("plannedActivities", plannedId, revision);
     await ctx.db.insert("planRevisions", { recordId, plannedId, ...revision });
-    if (state === "removed") {
-      await ctx.db.patch("records", recordId, { plannedActivityCount: (record.plannedActivityCount ?? 1) - 1 });
-    }
+    return state === "removed" ? { plannedActivities: -1 } : {};
   } };
 }
 
-export function view({ _id, reason, context, change, state }: Proposal): ProposalView {
+function view({ _id, reason, context, change, state }: Proposal): ProposalView {
   return { id: _id, reason, context, change, state };
+}
+
+export async function pendingProposal(ctx: QueryCtx, turn: Doc<"coachTurns">) {
+  const proposal = turn.proposalId && await ctx.db.get("proposals", turn.proposalId);
+  if (proposal?.state === "pending" && proposal.recordId === turn.recordId &&
+    proposal.conversationId === turn.conversationId && proposal.turnId === turn.turnId) {
+    return view(proposal);
+  }
+}
+
+async function close(
+  ctx: MutationCtx, record: Doc<"records">, proposalId: Proposal["_id"], state: ProposalReceipt["state"],
+  counts: { weeklyPlans?: number; plannedActivities?: number } = {},
+) {
+  await ctx.db.patch("proposals", proposalId, { state });
+  await recordChanged(ctx, record, { kind: "proposalClosed", ...counts });
+  return { proposalId, state };
+}
+
+export async function retire(ctx: MutationCtx, record: Doc<"records">, turn: Doc<"coachTurns">) {
+  const pending = await pendingProposal(ctx, turn);
+  if (pending) await close(ctx, record, pending.id, "retired");
 }
 
 export const offer = internalMutation({
   args: { ...turnFields, reason: v.string(), change: planChange },
+  returns: proposalValidator,
   handler: async (ctx, { reason, change, ...turn }): Promise<ProposalView> => {
-    const { record, current } = await requireCurrentTurn(ctx, turn);
-    if (current.state && current.state !== "running") throw new ConvexError("TURN_CLOSED");
+    const { record, current } = await running(ctx, turn);
     if (!reason.trim()) throw new ConvexError("REASON_REQUIRED");
     if (current.proposalId) {
       const previous = await ctx.db.get("proposals", current.proposalId);
@@ -192,9 +171,7 @@ export const offer = internalMutation({
     })));
     const id = await ctx.db.insert("proposals", { ...turn, reason, context, change, versions, state: "pending" });
     await ctx.db.patch("coachTurns", current._id, { proposalId: id });
-    await ctx.db.patch("records", record._id, {
-      revision: record.revision + 1, proposalCount: (record.proposalCount ?? 0) + 1,
-    });
+    await recordChanged(ctx, record, { kind: "proposalOffered" });
     return { id, reason, context, change, state: "pending" };
   },
 });
@@ -211,21 +188,18 @@ export const respond = mutation({
     if (proposal?.recordId !== recordId) throw new ConvexError("INVALID_PROPOSAL");
     if (proposal.state !== "pending") return { proposalId, state: proposal.state };
 
-    async function close(state: ProposalReceipt["state"]) {
-      await ctx.db.patch("proposals", proposalId, { state });
-      await ctx.db.patch("records", recordId, { revision: record.revision + 1 });
-      return { proposalId, state };
-    }
     const turn = await findTurn(ctx, proposal);
-    if (!turn?.current || turn.proposalId !== proposalId) return close("retired");
-    if (decision === "decline") return close("declined");
+    if (!turn?.current || turn.proposalId !== proposalId) return close(ctx, record, proposalId, "retired");
+    if (decision === "decline") return close(ctx, record, proposalId, "declined");
     for (const { week, version } of proposal.versions) {
-      if (((await weekVersion(ctx, recordId, week))?.version ?? 0) !== version) return close("stale");
+      if (((await weekVersion(ctx, recordId, week))?.version ?? 0) !== version) {
+        return close(ctx, record, proposalId, "stale");
+      }
     }
     const { apply, weeks } = await prepare(ctx, record, proposal.change);
-    await apply();
+    const counts = await apply();
     await bumpWeeks(ctx, recordId, weeks);
     await recomputeDue(ctx, recordId, Date.now());
-    return close("applied");
+    return close(ctx, record, proposalId, "applied", counts);
   },
 });

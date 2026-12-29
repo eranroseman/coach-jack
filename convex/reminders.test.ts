@@ -39,7 +39,7 @@ async function setup(start = due) {
   }
   const deliveries = () => t.run(({ db }) => db.query("reminderDeliveries").collect());
   const turn = { recordId, turnId: "1", conversationId: "tab" };
-  await alice.mutation(internal.coachTurns.reserve, turn);
+  await alice.mutation(internal.coachTurns.reserve, { ...turn, consentVersion: 1, sequence: 1 });
   return { t, alice, bob, turn, recordId, fridayId, settings, update, tick, claim, finish, mail, deliveries, accepted };
 }
 
@@ -94,11 +94,14 @@ test.each(["disable", "revoke", "delete"])("recheck before sending after %s", as
 });
 
 test("postponement survives midnight and a finished check-in suppresses weekly", async () => {
-  const { alice, turn, update, tick, mail } = await setup();
+  const { alice, turn, recordId, update, tick, mail } = await setup();
   await update();
   await alice.mutation(internal.coachingFacts.saveReview, { ...turn, week: "2026-W51", answers: {}, complete: true });
   const [slot] = await alice.query(internal.reminders.eligible, turn);
+  const before = await alice.query(api.records.previewDeletion, { recordId });
   await alice.mutation(internal.reminders.postpone, { ...turn, occurrenceId: slot.occurrenceId, until: "2026-12-19T09:00" });
+  await expect(alice.mutation(api.records.confirmDeletion, { recordId, revision: before.revision }))
+    .resolves.toBe("stale");
   await tick();
   await tick("2026-12-19T14:59Z");
   expect(mail).not.toHaveBeenCalled();
@@ -150,7 +153,7 @@ test("preferences and postponements require this record and the current running 
   const args = { ...turn, occurrenceId: slot.occurrenceId, until: "2026-12-18T09:00" };
   await expect(bob.mutation(internal.reminders.postpone, args)).rejects.toThrow();
   await expect(alice.mutation(internal.reminders.postpone, { ...args, conversationId: "other" })).rejects.toThrow();
-  await alice.mutation(internal.coachTurns.reserve, { ...turn, turnId: "new" });
+  await alice.mutation(internal.coachTurns.reserve, { ...turn, consentVersion: 1, turnId: "new", sequence: 2 });
   await expect(alice.mutation(internal.reminders.postpone, args)).rejects.toThrow();
 });
 
@@ -175,7 +178,7 @@ test("explicit times override fallback and edits cannot rearm accepted occasions
   await tick("2026-12-18T17:00Z");
   expect(mail).toHaveBeenCalledTimes(1);
   turn.turnId = "next";
-  await alice.mutation(internal.coachTurns.reserve, turn);
+  await alice.mutation(internal.coachTurns.reserve, { ...turn, consentVersion: 1, sequence: 2 });
   await revise("12:00");
   await tick("2026-12-18T18:00Z");
   expect(mail).toHaveBeenCalledTimes(1);
@@ -206,16 +209,16 @@ test.each(["recipient", "coverage", "deadline"])("ambiguous sends retire on chan
   expect(JSON.stringify(delivery)).not.toContain("private provider error");
 });
 
-test("a crashed first attempt recovers with its reserved request and purges with the record", async () => {
+test("a delivery retry preserves the reserved request and the person's deletion preview", async () => {
   const { t, alice, recordId, update, mail, tick, deliveries, finish } = await setup();
   await update();
+  const { revision } = await alice.query(api.records.previewDeletion, { recordId });
   const reservation = await t.mutation(internal.reminders.prepare, { recordId });
   await tick("2026-12-18T14:10Z");
   expect(mail).toHaveBeenCalledTimes(1);
   expect(mail.mock.calls[0][1].body).toBe(reservation!.request.body);
   expect(await deliveries()).toMatchObject([{ status: "sent", attempts: 2 }]);
-  const { revision } = await alice.query(api.records.previewDeletion, { recordId });
-  await alice.mutation(api.records.confirmDeletion, { recordId, revision });
+  await expect(alice.mutation(api.records.confirmDeletion, { recordId, revision })).resolves.toBe("deleting");
   await finish();
   expect(await deliveries()).toEqual([]);
   expect(await t.run(({ db }) => db.query("reminderSlots").collect())).toEqual([]);

@@ -13,7 +13,12 @@ async function setup() {
   const recordId = await startFixtureRecord(alice);
   const ids = await seedWeek45(t, recordId);
   const turn = { recordId, conversationId: "tab", turnId: "first" };
-  const advance = (turnId: string) => alice.mutation(internal.proposals.advanceTurn, { ...turn, turnId });
+  const sequences = new Map<string, number>();
+  const advance = (turnId: string) => {
+    const sequence = sequences.get(turnId) ?? sequences.size + 1;
+    sequences.set(turnId, sequence);
+    return alice.mutation(internal.coachTurns.reserve, { ...turn, turnId, consentVersion: 1, sequence });
+  };
   await advance(turn.turnId);
   const offer = (change: PlanChange, turnId = turn.turnId) =>
     alice.mutation(internal.proposals.offer, { ...turn, turnId, reason: "Fits your schedule", change });
@@ -58,6 +63,123 @@ test("only the current turn can offer a change", async () => {
   await expect(offer(link, "second")).resolves.toEqual(current);
   await expect(respond(current, "decline")).resolves.toMatchObject({ state: "declined" });
   await expect(respond(current)).resolves.toMatchObject({ state: "declined" });
+});
+
+test("a delayed message cannot displace a newer turn or retire its proposal", async () => {
+  const { alice, turn, offer, link, respond } = await setup();
+  const latest = { ...turn, turnId: "third" };
+  const reservation = { ...latest, consentVersion: 1, sequence: 3 };
+  await alice.mutation(internal.coachTurns.reserve, reservation);
+  const proposal = await offer(link, latest.turnId);
+  await alice.mutation(internal.coachTurns.finish, { ...latest, failed: false });
+  for (const sequence of [2, 3]) {
+    await expect(alice.mutation(internal.coachTurns.reserve, { ...reservation, turnId: "late", sequence }))
+      .rejects.toThrow("STALE_TURN");
+  }
+  await alice.mutation(internal.coachTurns.reserve, { ...reservation, conversationId: "another", sequence: 1 });
+  await expect(alice.mutation(internal.coachTurns.reserve, reservation))
+    .resolves.toEqual({ state: "complete", result: { receipts: [], proposal } });
+  await expect(respond(proposal)).resolves.toMatchObject({ state: "applied" });
+});
+
+test.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])("rejects invalid turn sequence %s", async (sequence) => {
+  const { alice, turn } = await setup();
+  await expect(alice.mutation(internal.coachTurns.reserve, {
+    ...turn, turnId: "invalid", sequence, consentVersion: 1,
+  })).rejects.toThrow("INVALID_TURN");
+});
+
+test.each(["complete", "failed"] as const)("a %s turn can recover its offer but cannot make another", async (state) => {
+  const { alice, turn, recordId, advance, offer, respond, link } = await setup();
+  const receipts = await alice.mutation(internal.coachTurns.saveActivities, { ...turn, activities: [activity] });
+  const proposal = await offer(link);
+  const observe = () => alice.query(api.coachTurns.receipt, turn);
+  await expect(observe()).resolves.toEqual({ state: "running", receipts });
+  await expect(advance(turn.turnId)).resolves.toEqual({ state: "running", result: { receipts } });
+
+  const result = { receipts, proposal };
+  await expect(alice.mutation(internal.coachTurns.finish, { ...turn, failed: state === "failed" }))
+    .resolves.toEqual(result);
+  await expect(observe()).resolves.toEqual({ state, ...result });
+  await expect(advance(turn.turnId)).resolves.toEqual({ state, result });
+  await expect(offer({ kind: "skipActivity", plannedId: link.plannedId })).rejects.toThrow("TURN_CLOSED");
+  const before = await alice.query(api.records.previewDeletion, { recordId });
+  await expect(respond(proposal)).resolves.toMatchObject({ state: "applied" });
+  await expect(observe()).resolves.toEqual({ state, receipts });
+  await advance("second");
+  await expect(respond(proposal)).resolves.toMatchObject({ state: "applied" });
+  await expect(alice.query(api.records.previewDeletion, { recordId }))
+    .resolves.toEqual({ ...before, revision: before.revision + 1 });
+});
+
+test("a stored turn without a state cannot offer a change or restart inference", async () => {
+  const { t, alice, turn, link } = await setup();
+  // Simulate a turn saved by the former standalone advance operation.
+  const legacy = { ...turn, conversationId: "legacy" };
+  await t.run(({ db }) => db.insert("coachTurns", { ...legacy, current: true }));
+  await expect(alice.mutation(internal.proposals.offer, { ...legacy, reason: "Review", change: link }))
+    .rejects.toThrow("TURN_CLOSED");
+  await expect(alice.mutation(internal.coachTurns.reserve, { ...legacy, consentVersion: 1, sequence: 1 }))
+    .rejects.toThrow("TURN_CLOSED");
+  await expect(alice.mutation(internal.coachTurns.reserve, {
+    ...legacy, turnId: "fresh", consentVersion: 1, sequence: 1,
+  })).resolves.toHaveProperty("today");
+});
+
+test("a changed model stops offers and inference without losing the previous pending proposal", async () => {
+  const { alice, turn, advance, offer, link, respond } = await setup();
+  const proposal = await offer(link);
+  vi.stubEnv("COACH_MODEL", "changed-model");
+  try {
+    await expect(alice.query(internal.coachTurns.checkAccess, turn)).rejects.toThrow("CONSENT_REQUIRED");
+    await expect(offer(link)).rejects.toThrow("CONSENT_REQUIRED");
+    await expect(advance("second")).rejects.toThrow("CONSENT_REQUIRED");
+    const result = { receipts: [], proposal };
+    await expect(alice.mutation(internal.coachTurns.finish, { ...turn, failed: false }))
+      .resolves.toEqual({ ...result, interrupted: true });
+    await expect(alice.query(api.coachTurns.receipt, turn)).resolves.toEqual({ ...result, state: "failed" });
+    await expect(advance(turn.turnId)).resolves.toEqual({ result, state: "failed" });
+    await expect(respond(proposal, "decline")).resolves.toMatchObject({ state: "declined" });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test("renewal keeps an offer until the next authorized turn in its conversation", async () => {
+  const { alice, turn, recordId, advance, offer, link, respond } = await setup();
+  const proposal = await offer(link);
+  await alice.mutation(internal.coachTurns.finish, { ...turn, failed: false });
+  vi.stubEnv("COACH_MODEL", "changed-model");
+  try {
+    const { selection } = await alice.query(api.records.current, {});
+    await alice.mutation(api.records.renewConsent, { recordId, selection });
+    await expect(advance("second")).rejects.toThrow("CONSENT_REQUIRED");
+    const fresh = { ...turn, turnId: "second", consentVersion: 2, sequence: 2 };
+    await alice.mutation(internal.coachTurns.reserve, { ...fresh, conversationId: "other" });
+    await expect(alice.query(api.coachTurns.receipt, turn)).resolves.toMatchObject({ proposal });
+    await alice.mutation(internal.coachTurns.reserve, fresh);
+    await expect(respond(proposal)).resolves.toMatchObject({ state: "retired" });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test("superseding a turn retires a pending proposal and invalidates the deletion preview once", async () => {
+  const { alice, recordId, turn, advance, offer, respond, link, summary } = await setup();
+  const preview = () => alice.query(api.records.previewDeletion, { recordId });
+  const proposal = await offer(link);
+  const before = await preview();
+  await alice.mutation(internal.coachTurns.finish, { ...turn, failed: false });
+  await expect(preview()).resolves.toEqual(before);
+  await advance("second");
+  await expect(alice.query(api.coachTurns.receipt, turn)).resolves.toEqual({ state: "complete", receipts: [] });
+  await expect(respond(proposal)).resolves.toMatchObject({ state: "retired" });
+  await expect(summary()).resolves.toMatchObject({ counts: { fulfilled: 1 }, totalActivities: 3 });
+  await advance("second");
+  await advance("third");
+  await expect(preview()).resolves.toEqual({ ...before, revision: before.revision + 1 });
+  await expect(alice.mutation(api.records.confirmDeletion, { recordId, revision: before.revision }))
+    .resolves.toBe("stale");
 });
 
 test("only a caller's current proposal can be accepted", async () => {
@@ -192,7 +314,7 @@ test("turns are scoped to each record and conversation, including retries", asyn
   const other = { ...turn, conversationId: "other" };
   const bobsRecord = await startFixtureRecord(bob);
   const bobsTurn = { ...turn, recordId: bobsRecord };
-  await bob.mutation(internal.proposals.advanceTurn, bobsTurn);
+  await bob.mutation(internal.coachTurns.reserve, { ...bobsTurn, consentVersion: 1, sequence: 1 });
   await expect(bob.mutation(internal.proposals.offer, { ...bobsTurn, reason: "Walk", change: link }))
     .rejects.toThrow("INVALID_PLANNED_ACTIVITY");
   await expect(bob.mutation(api.activities.log, {
@@ -200,7 +322,7 @@ test("turns are scoped to each record and conversation, including retries", asyn
   })).rejects.toThrow("INVALID_PLANNED_ACTIVITY");
   await expect(offer(link)).resolves.toMatchObject({ state: "pending" });
   await expect(offer({ kind: "skipActivity", plannedId: link.plannedId })).rejects.toThrow("TURN_ALREADY_OFFERED");
-  await alice.mutation(internal.proposals.advanceTurn, other);
+  await alice.mutation(internal.coachTurns.reserve, { ...other, consentVersion: 1, sequence: 1 });
   const different = await alice.mutation(internal.proposals.offer, { ...other, reason: "Walk", change: link });
   await respond(await offer(link));
   await expect(respond(different)).resolves.toMatchObject({ state: "stale" });
