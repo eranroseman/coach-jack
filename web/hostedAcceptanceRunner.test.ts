@@ -47,7 +47,7 @@ test("the PR browser job executes Chromium without hosted credentials", async ()
   expect(browser).not.toMatch(/secrets\.|environment:/);
 });
 
-test("main pushes run reusable checks before producing only hosted release evidence", async () => {
+test("main pushes run reusable checks before hosted evidence and gated production", async () => {
   const [tests, release, legacy] = await Promise.all(
     ["tests", "release", "hosted-acceptance"].map((name) =>
       readFile(`.github/workflows/${name}.yml`, "utf8"),
@@ -60,12 +60,42 @@ test("main pushes run reusable checks before producing only hosted release evide
   expect(release.split("\njobs:\n")[1]?.match(/^ {2}[^\s]+:/gm)).toEqual([
     "  checks:",
     "  hosted:",
+    "  evidence:",
+    "  production:",
   ]);
   expect(release).toMatch(
     /checks:\s+if: github.ref == 'refs\/heads\/main'\s+uses: \.\/\.github\/workflows\/tests.yml/,
   );
   expect(release).toMatch(/hosted:\s+needs: checks\s/);
   expect(release).toContain("environment: hosted-acceptance");
+  const [beforeProduction, production] = release.split("\n  production:");
+  expect(beforeProduction).not.toMatch(/CONVEX_DEPLOY_KEY|deployments: write/);
+  const evidence = beforeProduction.split("\n  evidence:")[1];
+  expect(evidence).not.toMatch(/secrets\.|GH_TOKEN|environment:/);
+  expect(evidence).toContain("--verify-only");
+  for (const job of [evidence, production]) {
+    expect(job).toContain(
+      `PILOT_REVIEW_MODEL: \${{ needs.hosted.outputs.review_model }}`,
+    );
+    for (const name of [
+      "hosted-evidence",
+      "prior-release",
+      "transition-evidence",
+      "prompt-evidence",
+    ]) {
+      expect(job).toContain(`name: ${name}-\${{ github.run_attempt }}`);
+      expect(job).toContain(`$RUNNER_TEMP/${name}/${name}.json`);
+    }
+  }
+  expect(production).toContain("needs: [hosted, evidence]");
+  expect(production).toContain(
+    "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.COACH_JACK_AUTOMATIC_PRODUCTION == 'true'",
+  );
+  expect(production).toContain("environment: production");
+  expect(production).toMatch(
+    /group: coach-jack-production\s+cancel-in-progress: false/,
+  );
+  expect(production).toContain("deployments: write");
   for (const workflow of [release, legacy]) {
     expect(workflow).toMatch(
       /group: hosted-acceptance\s+queue: max\s+cancel-in-progress: false/,

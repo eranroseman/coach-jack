@@ -135,9 +135,9 @@ test.each([
         };
       } else {
         const { markSuccess, latestStatus } = api;
-        api.markSuccess = async (id) => {
+        api.markSuccess = async (id, receipt) => {
           writes++;
-          await markSuccess(id);
+          await markSuccess(id, receipt);
           throw new Error("Fixture lost response after success");
         };
         api.latestStatus = (id) => {

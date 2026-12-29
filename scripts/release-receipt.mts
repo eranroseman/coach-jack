@@ -13,7 +13,12 @@ const promptSchema = z.strictObject({
   model: z.string().regex(/^[A-Za-z0-9._/-]{1,256}$/),
   providers: z.array(identifier),
 });
-const receiptSchema = z.strictObject({
+const scan = z.strictObject({
+  pages: positiveInteger,
+  eligible: z.int().nonnegative(),
+  inserted: z.int().nonnegative(),
+});
+export const receiptSchema = z.strictObject({
   version: z.literal(1),
   runId: z.string().regex(/^[1-9][0-9]*$/),
   runAttempt: positiveInteger,
@@ -24,6 +29,15 @@ const receiptSchema = z.strictObject({
     .max(63)
     .regex(/^[a-z]+-[a-z]+-[0-9]+$/),
   prompt: promptSchema,
+  backfill: z
+    .strictObject({
+      runId: z.string().regex(/^[1-9][0-9]*$/),
+      runAttempt: positiveInteger,
+      dryRun: scan.extend({ inserted: z.literal(0) }),
+      apply: scan.refine((x) => x.eligible === x.inserted),
+      replay: scan.extend({ eligible: z.literal(0), inserted: z.literal(0) }),
+    })
+    .optional(),
   previous: z
     .strictObject({ deployedAppCommit: commit, prompt: promptSchema })
     .nullable(),
@@ -36,7 +50,7 @@ export interface DeploymentApi {
   list(page: number): Promise<unknown[]>;
   latestStatus(id: number): Promise<unknown>;
   create(release: VerifiedRelease): Promise<unknown>;
-  markSuccess(id: number): Promise<unknown>;
+  markSuccess(id: number, receipt: VerifiedRelease): Promise<unknown>;
 }
 
 const environment = "production-verified";
@@ -155,9 +169,17 @@ export async function recordVerifiedRelease(
     ));
 
   await confirmWrite(
-    async () => successStatus(await api.markSuccess(deployment.id)),
+    async () => successStatus(await api.markSuccess(deployment.id, receipt)),
     async () => successStatus(await api.latestStatus(deployment.id)),
   );
+}
+
+export function githubEnvironment() {
+  return {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    GH_TOKEN: process.env.GH_TOKEN,
+  };
 }
 
 function githubRequest(endpoint: string, body?: object): unknown {
@@ -165,6 +187,7 @@ function githubRequest(endpoint: string, body?: object): unknown {
     const args = ["api", "-H", "Accept: application/vnd.github+json", endpoint];
     if (body) args.push("--method", "POST", "--input", "-");
     const output = execFileSync("gh", args, {
+      env: githubEnvironment(),
       input: body ? JSON.stringify(body) : "",
       encoding: "utf8",
       stdio: ["pipe", "pipe", "ignore"],
@@ -206,11 +229,12 @@ export function githubDeploymentApi(repository: string): DeploymentApi {
         payload: release,
       });
     },
-    async markSuccess(id) {
+    async markSuccess(id, receipt) {
       return githubRequest(`${endpoint}/${id}/statuses`, {
         environment,
         state: "success",
         auto_inactive: false,
+        log_url: `https://github.com/${repository}/actions/runs/${receipt.runId}/attempts/${receipt.runAttempt}`,
       });
     },
   };

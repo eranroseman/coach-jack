@@ -73,6 +73,15 @@ export async function verifyStaticRelease(
   { siteUrl, appCommit }: { siteUrl: string; appCommit: string },
   fetcher: typeof fetch = fetch,
 ): Promise<void> {
+  requireMatch(commit.test(appCommit));
+  await readStaticRelease(siteUrl, fetcher, appCommit);
+}
+
+export async function readStaticRelease(
+  siteUrl: string,
+  fetcher: typeof fetch = fetch,
+  expected?: string,
+): Promise<string> {
   let site: URL;
   try {
     site = new URL(siteUrl);
@@ -83,8 +92,7 @@ export async function verifyStaticRelease(
     (site.protocol === "https:" ||
       (site.protocol === "http:" &&
         ["127.0.0.1", "[::1]", "localhost"].includes(site.hostname))) &&
-      site.href === `${site.origin}/` &&
-      commit.test(appCommit),
+      site.href === `${site.origin}/`,
   );
 
   const deadline = Date.now() + 30_000;
@@ -117,7 +125,10 @@ export async function verifyStaticRelease(
         "application/json",
       ]);
       const parsed = markerSchema.safeParse(await marker.json());
-      requireMatch(parsed.success && parsed.data.appCommit === appCommit);
+      requireMatch(
+        parsed.success && (!expected || parsed.data.appCommit === expected),
+      );
+      const { appCommit } = parsed.data;
 
       const shell = await get(site, ["text/html"]);
       const entry = moduleEntry(await shell.text(), appCommit);
@@ -133,7 +144,7 @@ export async function verifyStaticRelease(
         "application/javascript",
       ]);
       requireMatch((await script.text()).trim());
-      return;
+      return appCommit;
     } catch {
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
