@@ -214,6 +214,7 @@ export default defineSchema({
     recordId: v.id("records"),
     date: v.string(),
     text: v.string(),
+    version: v.optional(v.number()),
     activityId: v.optional(v.id("activities")),
     turnId: v.optional(v.id("coachTurns")),
   })

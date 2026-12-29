@@ -62,6 +62,7 @@ export function requireConsent(
 type RecordChange =
   | { kind: "activityLogged" | "activityCorrected" | "activityRemoved" }
   | { kind: "coachingFact"; added: boolean }
+  | { kind: "reflectionRemoved" }
   | { kind: "proposalOffered" | "substitutionDecision" }
   | { kind: "proposalClosed"; weeklyPlans?: number; plannedActivities?: number }
   | { kind: "preferences" | "postponement" | "consent" };
@@ -87,6 +88,12 @@ export async function recordChanged(
     case "coachingFact":
       if (change.added)
         patch.coachingFactCount = (record.coachingFactCount ?? 0) + 1;
+      break;
+    case "reflectionRemoved":
+      patch.coachingFactCount = Math.max(
+        0,
+        (record.coachingFactCount ?? 0) - 1,
+      );
       break;
     case "proposalOffered":
       patch.proposalCount = (record.proposalCount ?? 0) + 1;

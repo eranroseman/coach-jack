@@ -194,6 +194,7 @@ export const saveReflection = internalMutation({
       date,
       activityId,
       turnId: current._id,
+      version: 1,
     });
     await recordChanged(ctx, record, { kind: "coachingFact", added: true });
     return "saved" as const;

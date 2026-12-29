@@ -24,6 +24,7 @@ import type * as pilot from "../pilot.js";
 import type * as planDeclines from "../planDeclines.js";
 import type * as proposals from "../proposals.js";
 import type * as records from "../records.js";
+import type * as reflections from "../reflections.js";
 import type * as reminderDelivery from "../reminderDelivery.js";
 import type * as reminderSchedule from "../reminderSchedule.js";
 import type * as reminders from "../reminders.js";
@@ -54,6 +55,7 @@ declare const fullApi: ApiFromModules<{
   planDeclines: typeof planDeclines;
   proposals: typeof proposals;
   records: typeof records;
+  reflections: typeof reflections;
   reminderDelivery: typeof reminderDelivery;
   reminderSchedule: typeof reminderSchedule;
   reminders: typeof reminders;
