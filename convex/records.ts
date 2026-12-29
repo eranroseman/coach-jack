@@ -16,7 +16,7 @@ import { modelSelection } from "./schema";
 export type RecordId = Id<"records">;
 export type ModelSelection = Infer<typeof modelSelection>;
 
-function requestedModel(): ModelSelection {
+export function requestedModel(): ModelSelection {
   return {
     model: env.COACH_MODEL?.trim() || "openai/gpt-6-luna",
     providers: ["amazon-bedrock", "azure", "google-vertex"],

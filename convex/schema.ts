@@ -88,6 +88,27 @@ export const modelSelection = v.object({
   model: v.string(),
   providers: v.array(v.string()),
 });
+export const activationFields = {
+  targetUrl: v.string(),
+  revisionId: v.id("coachPromptRevisions"),
+  expectedActivationId: v.union(v.id("coachPromptActivations"), v.null()),
+  requestId: v.string(),
+  operatorId: v.string(),
+};
+export const approvalProof = v.union(
+  v.object({
+    kind: v.literal("pass"),
+    compatible: v.literal(true),
+    reviewReference: v.string(),
+    evaluatedFingerprint: v.string(),
+    evaluatedSelection: modelSelection,
+  }),
+  v.object({
+    kind: v.literal("reuse"),
+    compatible: v.literal(true),
+    fromActivationId: v.id("coachPromptActivations"),
+  }),
+);
 export const closedState = v.union(
   v.literal("applied"),
   v.literal("declined"),
@@ -121,6 +142,17 @@ export const mailRequest = v.object({
 });
 
 export default defineSchema({
+  coachPromptActivations: defineTable({
+    ...activationFields,
+    proof: v.union(approvalProof, v.object({ kind: v.literal("candidate") })),
+    sequence: v.number(),
+    previousRevisionId: v.union(v.id("coachPromptRevisions"), v.null()),
+    activatedAt: v.number(),
+    selection: modelSelection,
+    reviewReference: v.union(v.string(), v.null()),
+  })
+    .index("by_sequence", ["sequence"])
+    .index("by_request_id", ["requestId"]),
   coachPromptRevisions: defineTable({
     sourceCommit: v.string(),
     fingerprint: v.string(),

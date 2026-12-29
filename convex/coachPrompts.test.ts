@@ -1,6 +1,7 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { internal } from "./_generated/api";
+import { activateCoachPrompt } from "./coachPrompts";
 import { MAX_COACH_PROMPT_BYTES } from "./domain/coachPrompt";
 import schema from "./schema";
 
@@ -19,6 +20,7 @@ const input = {
 function setup() {
   const t = convexTest(schema, modules);
   return {
+    t,
     prepareStage: (stageInput = input) =>
       t.mutation(internal.coachPrompts.prepareStage, stageInput),
     stage: (
@@ -149,4 +151,219 @@ describe("private coaching prompt staging", () => {
       expect(await revisions()).toHaveLength(0);
     },
   );
+});
+
+describe("coaching prompt activation", () => {
+  beforeEach(() => vi.stubEnv("CONVEX_CLOUD_URL", input.targetUrl));
+  afterEach(() => vi.unstubAllEnvs());
+
+  async function fixture() {
+    const { t, store, stage, remove } = setup();
+    const storageId = await store();
+    const a = await stage(input, storageId);
+    const b = await stage(
+      { ...input, sourceCommit: "b".repeat(40) },
+      await store(),
+    );
+    const status = (beforeSequence?: number) =>
+      t.query(internal.coachPrompts.status, {
+        targetUrl: input.targetUrl,
+        beforeSequence,
+      });
+    const { selection } = await status();
+    const publish = {
+      targetUrl: input.targetUrl,
+      revisionId: a.revisionId,
+      expectedActivationId: null,
+      requestId: "first",
+      operatorId: "operator",
+      proof: {
+        kind: "pass" as const,
+        reviewReference: "review-1",
+        evaluatedFingerprint: a.fingerprint,
+        evaluatedSelection: selection,
+        compatible: true as const,
+      },
+    };
+    const activate = (
+      args: import("convex/server").FunctionArgs<
+        typeof internal.coachPrompts.activate
+      >,
+    ) => t.mutation(internal.coachPrompts.activate, args);
+    return {
+      t,
+      a,
+      b,
+      publish,
+      activate,
+      status,
+      removeBlob: () => remove(storageId),
+    };
+  }
+
+  it("requires a passing review before a candidate can be reused", async () => {
+    const { t, activate, publish } = await fixture();
+    const candidate = await t.run((ctx) =>
+      activateCoachPrompt(ctx, { ...publish, proof: { kind: "candidate" } }),
+    );
+    expect(candidate.reviewReference).toBeNull();
+    await expect(
+      activate({
+        ...publish,
+        requestId: "reuse",
+        expectedActivationId: candidate.activationId,
+        proof: {
+          kind: "reuse",
+          fromActivationId: candidate.activationId,
+          compatible: true,
+        },
+      }),
+    ).rejects.toThrow("PROMPT_REVIEW_MISMATCH");
+  });
+
+  it("returns the latest 20 activations and keeps the head on older pages", async () => {
+    const { activate, status, publish } = await fixture();
+    expect(await status()).toMatchObject({ active: null, history: [] });
+    let latest = await activate(publish);
+    for (let sequence = 2; sequence <= 21; sequence++) {
+      latest = await activate({
+        ...publish,
+        requestId: String(sequence),
+        expectedActivationId: latest.activationId,
+      });
+    }
+    const { history } = await status();
+    expect(history).toHaveLength(20);
+    expect(history[0]).toEqual(latest);
+    expect(await status(history[19].sequence)).toMatchObject({
+      active: latest,
+      history: [{ sequence: 1 }],
+    });
+  });
+
+  it("only one concurrent activation replaces the same head", async () => {
+    const { publish, activate, status, b } = await fixture();
+    const first = await activate(publish);
+    const next = {
+      ...publish,
+      expectedActivationId: first.activationId,
+      revisionId: b.revisionId,
+    };
+    const results = await Promise.allSettled(
+      ["b", "c"].map((requestId) => activate({ ...next, requestId })),
+    );
+    expect(results.map((r) => r.status).sort()).toEqual([
+      "fulfilled",
+      "rejected",
+    ]);
+    expect((await status()).history.map((row) => row.sequence)).toEqual([2, 1]);
+  });
+
+  it("an exact retry returns the old result after rollback", async () => {
+    const { publish, activate, status, b } = await fixture();
+    const first = await activate(publish);
+    const publishB = {
+      ...publish,
+      expectedActivationId: first.activationId,
+      revisionId: b.revisionId,
+      requestId: "second",
+    };
+    const second = await activate(publishB);
+    const rollback = await activate({
+      ...publish,
+      expectedActivationId: second.activationId,
+      requestId: "rollback",
+      proof: {
+        kind: "reuse",
+        fromActivationId: first.activationId,
+        compatible: true,
+      },
+    });
+    expect(rollback.reviewReference).toBe(first.reviewReference);
+    expect(rollback.previousRevisionId).toBe(second.revision.revisionId);
+    expect(await activate(publishB)).toEqual(second);
+    expect(
+      await activate({
+        ...publishB,
+        proof: {
+          ...publishB.proof,
+          evaluatedSelection: {
+            ...publishB.proof.evaluatedSelection,
+            providers: [
+              ...publishB.proof.evaluatedSelection.providers,
+            ].reverse(),
+          },
+        },
+      }),
+    ).toEqual(second);
+    expect(await status(2)).toMatchObject({
+      active: rollback,
+      history: [first],
+    });
+    await expect(activate({ ...publishB, requestId: "fresh" })).rejects.toThrow(
+      "STALE_PROMPT_ACTIVATION",
+    );
+    await expect(
+      activate({ ...publishB, operatorId: "other-operator" }),
+    ).rejects.toThrow("PROMPT_REQUEST_MISMATCH");
+    await expect(
+      activate({
+        ...publishB,
+        proof: { ...publishB.proof, reviewReference: "different" },
+      }),
+    ).rejects.toThrow("PROMPT_REQUEST_MISMATCH");
+  });
+
+  it("activation binds approval to the bytes, model and retained revision", async () => {
+    const { publish, activate, removeBlob, b, status } = await fixture();
+    const { proof } = publish;
+    await expect(
+      activate({
+        ...publish,
+        proof: { ...proof, evaluatedFingerprint: "0".repeat(64) },
+      }),
+    ).rejects.toThrow("PROMPT_FINGERPRINT_MISMATCH");
+    await expect(
+      activate({
+        ...publish,
+        proof: {
+          ...proof,
+          evaluatedSelection: { ...proof.evaluatedSelection, model: "other" },
+        },
+      }),
+    ).rejects.toThrow("PROMPT_MODEL_MISMATCH");
+    await expect(
+      // @ts-expect-error Candidate proof is restricted to the disposable overlay.
+      activate({ ...publish, proof: { kind: "candidate" } }),
+    ).rejects.toThrow();
+    for (const bad of [
+      { operatorId: "" },
+      { requestId: "x".repeat(129) },
+      { proof: { ...proof, reviewReference: "bad/ref" } },
+    ]) {
+      await expect(activate({ ...publish, ...bad })).rejects.toThrow(
+        "INVALID_PROMPT_IDENTIFIER",
+      );
+    }
+    const first = await activate(publish);
+    const reuse = {
+      ...publish,
+      expectedActivationId: first.activationId,
+      requestId: "reuse",
+      proof: {
+        kind: "reuse" as const,
+        compatible: true as const,
+        fromActivationId: first.activationId,
+      },
+    };
+    await expect(
+      activate({ ...reuse, revisionId: b.revisionId }),
+    ).rejects.toThrow("PROMPT_REVIEW_MISMATCH");
+    vi.stubEnv("COACH_MODEL", "other");
+    await expect(activate(reuse)).rejects.toThrow("PROMPT_MODEL_MISMATCH");
+    vi.stubEnv("COACH_MODEL", proof.evaluatedSelection.model);
+    await removeBlob();
+    await expect(activate(reuse)).rejects.toThrow("INVALID_COACH_PROMPT");
+    expect((await status()).history).toEqual([first]);
+  });
 });
