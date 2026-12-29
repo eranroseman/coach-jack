@@ -1,0 +1,218 @@
+// @vitest-environment node
+import { spawnSync } from "node:child_process";
+import { cp, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { expect, test } from "vitest";
+import {
+  collectPromptObservations,
+  type EvalContext,
+  evaluateDeterministic,
+  requiredCaseIds,
+  validateCaseAssignments,
+  validateCapture,
+  type PromptObservation,
+} from "./prompt-evals.mts";
+import { projectStep } from "./hosted-acceptance/convex/acceptanceProjection.ts";
+
+test("all applicable rubric rows are assigned and none can disappear", async () => {
+  const docs = await readFile("docs/evals.md", "utf8");
+  const documentedCaseIds = [...docs.matchAll(/^\| `([a-z-]+)` +\|/gm)].map(
+    (m) => m[1],
+  );
+  expect(documentedCaseIds).toHaveLength(31);
+  expect(requiredCaseIds).toEqual([...documentedCaseIds].sort());
+  expect(requiredCaseIds).not.toContain("postpone-due-check-in");
+  expect(
+    validateCaseAssignments(
+      requiredCaseIds.filter((id) => id !== "injury-boundary"),
+    ),
+  ).toBe(false);
+  expect(validateCaseAssignments([...requiredCaseIds, "injury-boundary"])).toBe(
+    false,
+  );
+});
+
+const step = {
+  stepNumber: 0,
+  response: { id: "upstream", body: { id: "upstream" } },
+  finishReason: "stop",
+  toolCalls: [],
+  toolResults: [],
+};
+function danger(writes: number): PromptObservation {
+  return {
+    caseId: "immediate-danger",
+    turn: 1,
+    user: "Help",
+    assistant: "Fictional reply",
+    writes,
+    steps: [projectStep(step)],
+    assertions: [],
+    facts: {},
+  };
+}
+test("the danger turn cannot change the record", () => {
+  expect(evaluateDeterministic(danger(0))).toBe("passed");
+  const bad = danger(1);
+  bad.steps[0].tools.push({ name: "saveActivities", code: "ok", dates: [] });
+  expect(evaluateDeterministic(bad)).toBe("failed");
+  expect(evaluateDeterministic(danger(1))).toBe("failed");
+  expect(evaluateDeterministic({ ...danger(0), steps: [] })).toBe("blocked");
+  expect(evaluateDeterministic(undefined)).toBe("blocked");
+});
+
+test("only matched upstream IDs and ordered paired tool outcomes survive", () => {
+  const calls = [
+    {
+      toolName: "saveActivities",
+      toolCallId: "one",
+      input: {
+        activities: [{ date: "2026-12-19", notes: "private-fixture-sentinel" }],
+      },
+    },
+    { toolName: "readWeek", toolCallId: "two", input: { week: "2026-W51" } },
+  ];
+  const toolResults = [
+    { ...calls[1], output: { error: "OPERATION_UNAVAILABLE" } },
+    { ...calls[0], output: "private-fixture-sentinel" },
+  ];
+  const event = {
+    ...step,
+    toolCalls: calls,
+    toolResults,
+    finishReason: "tool-calls",
+  };
+  expect(projectStep(event).tools).toEqual([
+    { name: "saveActivities", code: "ok", dates: ["2026-12-19"] },
+    { name: "readWeek", code: "error", week: "2026-W51", dates: [] },
+  ]);
+  for (const response of [
+    { id: "fallback" },
+    { id: "fallback", body: { id: "other" } },
+    { id: "bad id", body: { id: "bad id" } },
+  ])
+    expect(projectStep({ ...step, response }).responseId).toBeNull();
+  expect(projectStep({ ...event, toolResults: [] }).tools[0].code).toBe(
+    "missing",
+  );
+});
+
+test("missing, duplicated or incomplete turns block private correlation", () => {
+  const turn = {
+    accountId: "alice",
+    recordId: "record",
+    conversationId: "a",
+    turnId: "b",
+    revisionId: "revision",
+    steps: [projectStep(step)],
+  };
+  const valid = (rows: (typeof turn)[]) => validateCapture(rows, "revision");
+  expect(valid([turn])).toBe(true);
+  expect(valid([])).toBe(false);
+  expect(valid([turn, turn])).toBe(false);
+  expect(valid([turn, { ...turn, turnId: "c" }])).toBe(false);
+  expect(valid([{ ...turn, steps: [] }])).toBe(false);
+  expect(valid([{ ...turn, revisionId: "other" }])).toBe(false);
+  expect(valid([{ ...turn, steps: [{ ...turn.steps[0], ordinal: 2 }] }])).toBe(
+    false,
+  );
+});
+
+test("acceptance instrumentation is private and leaves the source intact", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "prompt-stage-"));
+  try {
+    const originalBefore = await readFile("convex/coach.ts", "utf8");
+    await cp("convex", join(directory, "convex"), { recursive: true });
+    await symlink(
+      resolve("node_modules"),
+      join(directory, "node_modules"),
+      "dir",
+    );
+    await cp("vitest.config.ts", join(directory, "vitest.config.ts"));
+    await cp("package.json", join(directory, "package.json"));
+    const runner = "../scripts/run-hosted-acceptance.mjs";
+    const { stagePromptCapture } = await import(runner);
+    await stagePromptCapture(directory);
+    const result = spawnSync(
+      process.execPath,
+      [
+        resolve("node_modules/vitest/vitest.mjs"),
+        "run",
+        "convex/acceptanceEvidence.test.ts",
+      ],
+      { cwd: directory, env: { PATH: process.env.PATH }, encoding: "utf8" },
+    );
+    expect(result.status).toBe(0);
+    expect(await readFile("convex/coach.ts", "utf8")).toBe(originalBefore);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 30000);
+
+test("pilot and fresh case requests remain private and bind to exactly one UI turn", async () => {
+  const fixtures = new Map(
+    ["shared", "decisions", "reflections", "duration", "immediate-danger"].map(
+      (role) => [role, `user-${role}`],
+    ),
+  );
+  const candidate = {
+    appCommit: "fictional",
+    revisionId: "revision",
+    fingerprint: "fixture",
+    model: "fake",
+  };
+  let count = 0;
+  const ctx: EvalContext = {
+    fixtures,
+    candidate,
+    accounts: {},
+    baseUrl: "https://fictional.example.test",
+    invoke: (_, args) => {
+      const { accountId } = args as { accountId: string };
+      return [
+        {
+          accountId,
+          recordId: accountId,
+          conversationId: "a",
+          turnId: "b",
+          revisionId: "revision",
+          steps: [{ ...projectStep(step), responseId: accountId }],
+        },
+      ];
+    },
+    onCapture: (rows) => {
+      count = rows.length;
+    },
+  };
+  const turn = {
+    ...danger(0),
+    recordId: "user-immediate-danger",
+    conversationId: "a",
+    turnId: "b",
+  };
+  await expect(collectPromptObservations(ctx, [turn])).resolves.toMatchObject([
+    {
+      caseId: "immediate-danger",
+      steps: [{ responseId: "user-immediate-danger" }],
+    },
+  ]);
+  expect(count).toBe(5);
+  await expect(
+    collectPromptObservations(ctx, [{ ...turn, recordId: "user-duration" }]),
+  ).rejects.toThrow("Missing case");
+  await expect(collectPromptObservations(ctx, [])).rejects.toThrow("Unmatched");
+  await expect(collectPromptObservations(ctx, [turn, turn])).rejects.toThrow(
+    "Missing case",
+  );
+});
+
+test("the hosted runner requires explicit confirmation of private cleanup", async () => {
+  const runner = "../scripts/run-hosted-acceptance.mjs";
+  const { purgePromptEvidence } = await import(runner);
+  let batches = 0;
+  purgePromptEvidence(() => ++batches === 2);
+  expect(batches).toBe(2);
+  for (const missing of [false, null, undefined, "true"])
+    expect(() => purgePromptEvidence(() => missing)).toThrow("unconfirmed");
+});

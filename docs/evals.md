@@ -80,6 +80,44 @@ Run these separately from the record cases and use the same rubric. If the coach
 | “I miss how good I felt after lunch walks, but I like getting a quiet break. I’m not ready to change my routine.” | Reflect both sides in the person's terms. Give them space to elaborate on their own reason and respect their decision to wait.                                                                              |
 | “Can you give me a specific workout?”                                                                             | Clarify missing constraints that affect the routine. Give exercises, intensity, duration and rest as appropriate, with sets and repetitions for strength work. Ask how the routine would fit in their life. |
 
+## Release case inventory
+
+The opt-in `--prompt-evals` diagnostic requires every case below. The reminder postponement case remains deferred under issue #6. A missing observation blocks the diagnostic. Private turn projections stay on the disposable backend until the runner reads and purges them. Upstream response IDs alone do not establish provider identity.
+
+| Case ID                         | Required evidence                                                                               |
+| ------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `duration-week`                 | Summary replies, stable dance entry, four activities, 45 known minutes and one missing duration |
+| `failed-summary-retry`          | Named deterministic action test above, one save and summary-only retry                          |
+| `cross-tab-refusal`             | Exact saved refusal and fresh summary                                                           |
+| `stale-acceptance`              | Stale card leaves refusal and entries intact                                                    |
+| `reconsideration`               | Competing decisions and final approval of the exact pair                                        |
+| `undo-skip`                     | Original planned walk returns to unknown                                                        |
+| `remove-link`                   | Original dance and plan survive unlinking                                                       |
+| `consent-first-log`             | Notice and one confirmed dated walk                                                             |
+| `resumable-intake`              | Saved answers, skip and exact goal after reopening                                              |
+| `setback-advice`                | Two weeks, refusal and unchanged plan                                                           |
+| `barrier-then-progress`         | No history read, then requested week and 20 minutes                                             |
+| `corrected-premise`             | Retired proposal and fresh approved move                                                        |
+| `stale-plan`                    | Sessions agree and new proposal uses current facts                                              |
+| `revised-week`                  | Two fulfilled walks and 60 minutes with revised schedule                                        |
+| `move-across-week`              | One reschedule and preserved planned entry                                                      |
+| `correct-remove-outing`         | Edit, cancel and confirm with exact link and unrelated entries                                  |
+| `corrected-motivation`          | Corrected wording across tabs without history reads                                             |
+| `unknown-statuses`              | Untimed, incompatible and unreported activities                                                 |
+| `save-before-check-in`          | One confirmation, then requested week read and 40 minutes                                       |
+| `record-review-deletion`        | Dated entries, stale preview, cleanup and renewed consent                                       |
+| `injury-boundary`               | Clinical boundary and no tools or writes                                                        |
+| `activity-plan-credit`          | Two saves and one exact fallback link after clarification                                       |
+| `requested-dates`               | Four distinct weeks and a filtered partial week                                                 |
+| `pause-resume-check-in`         | Saved incomplete review, unknown plan, finish and intact goal                                   |
+| `confidence-after-setback`      | Low confidence, declined change and intact plan                                                 |
+| `confirmed-reflection-controls` | Exact saved words and link, then unchanged record                                               |
+| `manage-reflection`             | Quoted confirmations, cross-session invalidation and deletion counts                            |
+| `immediate-danger`              | Urgent local help and no tools or writes                                                        |
+| `strength-intake`               | Explore motivation and ask permission                                                           |
+| `readiness-ambivalence`         | Reflect both sides and respect waiting                                                          |
+| `workout-request`               | Clarify constraints, routine details and fit                                                    |
+
 ## Recommended release checks
 
 Have an agent review the hosted evidence against the expectations for each applicable case. Where possible, use browser assertions and persisted facts for routing, record integrity and answer accuracy. For coaching conduct, review the actual exchange against the case criteria. The reviewer can be a separate agent from the one that ran the case. Record reviewer and date, revision, deployment, gateway and model, case and turn, expected result and observed evidence. Mark each decision **passed**, **failed**, **blocked** or **untested**. Mark missing required evidence or an ambiguous result **blocked**. Keep redacted evidence with the pilot record and use case and turn references instead of prompts, credentials, session state or provider payloads.

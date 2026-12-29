@@ -1,0 +1,146 @@
+import { readCoachWeek } from "./weekly";
+
+import { v } from "convex/values";
+import {
+  internalMutation,
+  internalQuery,
+  type QueryCtx,
+  type MutationCtx,
+} from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
+import { turnFields } from "./schema";
+import { requireRunningTurn, type Turn } from "./turnAccess";
+import { projectedStep } from "./acceptanceProjection";
+
+const accountId = v.id("users");
+const registered = (ctx: QueryCtx, id: Id<"users">) =>
+  ctx.db
+    .query("acceptanceFixtures")
+    .withIndex("by_account", (q) => q.eq("accountId", id))
+    .unique();
+export const register = internalMutation({
+  args: { accountId },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const user = await ctx.db.get("users", args.accountId);
+    if (
+      !user?.verifiedEmail?.endsWith("@example.test") ||
+      (await registered(ctx, args.accountId))
+    )
+      throw new Error("Invalid fixture");
+    await ctx.db.insert("acceptanceFixtures", args);
+    return null;
+  },
+});
+
+// Called in the reservation transaction, before any model call. Survives pilot record deletion.
+export async function expectTurn(
+  ctx: MutationCtx,
+  id: Id<"users">,
+  turn: Turn,
+  revisionId?: Id<"coachPromptRevisions">,
+) {
+  if (await registered(ctx, id))
+    await ctx.db.insert("acceptanceTurns", {
+      ...turn,
+      accountId: id,
+      revisionId: revisionId ?? null,
+      steps: [],
+    });
+}
+
+export const capture = internalMutation({
+  args: { ...turnFields, step: projectedStep },
+  returns: v.null(),
+  handler: async (ctx, { step, ...turn }) => {
+    const { record, current } = await requireRunningTurn(ctx, turn);
+    if (!(await registered(ctx, record.accountId))) return null;
+    const row = await ctx.db
+      .query("acceptanceTurns")
+      .withIndex("by_turn", (q) =>
+        q
+          .eq("accountId", record.accountId)
+          .eq("recordId", turn.recordId)
+          .eq("conversationId", turn.conversationId)
+          .eq("turnId", turn.turnId),
+      )
+      .unique();
+    if (!row || current.promptRevisionId !== row.revisionId)
+      throw new Error("Missing fixture turn");
+    await ctx.db.patch("acceptanceTurns", row._id, {
+      steps: [...row.steps, step],
+    });
+    return null;
+  },
+});
+
+export const read = internalQuery({
+  args: { accountId },
+  handler: async (ctx, { accountId }) => {
+    const rows = await ctx.db
+      .query("acceptanceTurns")
+      .withIndex("by_turn", (q) => q.eq("accountId", accountId))
+      .take(101);
+    if (rows.length > 100) throw new Error("Fixture turn limit exceeded");
+    return rows.map(({ _id, _creationTime, ...row }) => row);
+  },
+});
+
+export const purge = internalMutation({
+  args: {},
+  returns: v.boolean(),
+  handler: async (ctx) => {
+    for (const table of ["acceptanceFixtures", "acceptanceTurns"] as const) {
+      const rows = await ctx.db.query(table).take(100);
+      for (const row of rows) await ctx.db.delete(table, row._id);
+      if (rows.length === 100) return false;
+    }
+    return true;
+  },
+});
+
+// Private, on-demand record facts. Do not copy answers or reflections to the step table.
+export const snapshot = internalQuery({
+  args: { accountId, week: v.string(), asOf: v.string() },
+  handler: async (ctx, { accountId, week, asOf }) => {
+    if (!(await registered(ctx, accountId))) throw new Error("Unknown fixture");
+    const record = await ctx.db
+      .query("records")
+      .withIndex("by_account_state", (q) => q.eq("accountId", accountId))
+      .unique();
+    if (record?.state !== "active") return null;
+    const { _id: recordId, revision } = record;
+    const [summary, profile, review, reflections] = await Promise.all([
+      readCoachWeek(ctx, recordId, week, asOf),
+      ctx.db
+        .query("profiles")
+        .withIndex("by_record", (q) => q.eq("recordId", recordId))
+        .unique(),
+      ctx.db
+        .query("reviews")
+        .withIndex("by_record_week", (q) =>
+          q.eq("recordId", recordId).eq("week", week),
+        )
+        .unique(),
+      ctx.db
+        .query("reflections")
+        .withIndex("by_record_date", (q) => q.eq("recordId", recordId))
+        .take(101),
+    ]);
+    if (reflections.length > 100)
+      throw new Error("Fixture reflection limit exceeded");
+    return {
+      recordId,
+      revision,
+      summary,
+      answers: profile?.answers ?? {},
+      review: review && { answers: review.answers, complete: review.complete },
+      reflections: reflections.map(({ _id: id, date, text, activityId }) => ({
+        id,
+        date,
+        text,
+        activityId,
+      })),
+    };
+  },
+});

@@ -17,14 +17,17 @@ import { isDeepStrictEqual, parseArgs, parseEnv } from "node:util";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
-const { PILOT_CONVEX_ACCESS_TOKEN, PILOT_KILO_API_KEY, ...deploymentEnv } =
-  process.env;
-delete deploymentEnv.CONVEX_DEPLOYMENT;
-delete deploymentEnv.CONVEX_DEPLOY_KEY;
-delete deploymentEnv.CONVEX_DEPLOYMENT_TOKEN;
-delete deploymentEnv.CONVEX_SELF_HOSTED_URL;
-delete deploymentEnv.CONVEX_SELF_HOSTED_ADMIN_KEY;
-delete deploymentEnv.CONVEX_OVERRIDE_ACCESS_TOKEN;
+const { PILOT_CONVEX_ACCESS_TOKEN, PILOT_KILO_API_KEY } = process.env;
+const deploymentEnv = Object.fromEntries(
+  [
+    "PATH",
+    "HOME",
+    "CI",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "XDG_CACHE_HOME",
+    "TMPDIR",
+  ].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])),
+);
 
 function run(cwd, command, args, env = deploymentEnv, quiet = false) {
   const output = quiet ? "pipe" : "inherit";
@@ -119,7 +122,60 @@ async function prepareHostedDependencies(directory) {
   );
 }
 
-async function prepare(directory, appCommit) {
+export async function stagePromptCapture(directory) {
+  const convex = join(directory, "convex");
+  for (const file of [
+    "acceptanceEvidence.ts",
+    "acceptanceEvidence.test.ts",
+    "acceptanceProjection.ts",
+  ]) {
+    await cp(
+      join(root, "scripts/hosted-acceptance/convex", file),
+      join(convex, file),
+    );
+  }
+  await update(
+    join(convex, "schema.ts"),
+    "export default defineSchema({",
+    `import { projectedStep } from "./acceptanceProjection";
+export default defineSchema({
+  acceptanceFixtures: defineTable({accountId:v.id("users")}).index("by_account",["accountId"]),
+  acceptanceTurns: defineTable({
+    accountId:v.id("users"), ...turnFields,
+    revisionId:v.union(v.id("coachPromptRevisions"),v.null()),
+    steps:v.array(projectedStep)
+  }).index("by_turn",["accountId","recordId","conversationId","turnId"]),`,
+  );
+  await update(
+    join(convex, "coachTurns.ts"),
+    "export const reserve = internalMutation({",
+    `import { expectTurn } from "./acceptanceEvidence";
+export const reserve = internalMutation({`,
+  );
+  await update(
+    join(convex, "coachTurns.ts"),
+    'const id = await ctx.db.insert("coachTurns", {',
+    `await expectTurn(ctx,record.accountId,turn,prompt?.revisionId);
+    const id = await ctx.db.insert("coachTurns", {`,
+  );
+  await update(
+    join(convex, "coach.ts"),
+    "export const sendTurn = action({",
+    `import { projectStep } from "./acceptanceProjection";
+export const sendTurn = action({`,
+  );
+  await update(
+    join(convex, "coach.ts"),
+    "tools: coachTools(ctx, turn, today),",
+    `tools: coachTools(ctx, turn, today),
+        include: { responseBody: true },
+        onStepEnd: async (step) => {
+          await ctx.runMutation(internal.acceptanceEvidence.capture, {...turn, step: projectStep(step)});
+        },`,
+  );
+}
+
+async function prepare(directory, appCommit, capture) {
   const entries = [
     "convex",
     "web",
@@ -160,8 +216,11 @@ async function prepare(directory, appCommit) {
     directory,
     {
       recursive: true,
+      filter: (path) =>
+        !/\/acceptance(?:Evidence|Projection)(?:\.test)?\.ts$/.test(path),
     },
   );
+  if (capture) await stagePromptCapture(directory);
   const config = join(directory, "convex/convex.config.ts");
   await update(
     config,
@@ -290,7 +349,7 @@ export async function browserSmoke(
 }
 
 function scope() {
-  const project = deploymentEnv.PILOT_CONVEX_PROJECT;
+  const project = process.env.PILOT_CONVEX_PROJECT;
   const invalid = [];
   if (!project || !/^[a-z0-9-]+:[a-z0-9-]+$/.test(project))
     invalid.push("PILOT_CONVEX_PROJECT");
@@ -415,13 +474,13 @@ async function provisionAccounts(
     await client.mutation(signOut, { refreshToken }).catch(() => {
       throw new Error(`Could not close the ${role} setup session.`);
     });
-    await bindProfile(userId, account.username);
+    await bindProfile(userId, account.username, role);
     accounts[role] = account;
   }
   return accounts;
 }
 
-async function checkVisibility(cloudUrl, account) {
+async function checkVisibility(cloudUrl, account, capture) {
   const { ConvexHttpClient } = await import("convex/browser");
   const { makeFunctionReference: ref } = await import("convex/server");
   const client = new ConvexHttpClient(cloudUrl, { logger: false });
@@ -447,6 +506,15 @@ async function checkVisibility(cloudUrl, account) {
       ["mutation", "planDeclines:decline"],
       ["mutation", "acceptanceDecisions:seedLegacyDecline"],
       ["mutation", "acceptanceDecisions:cleanupLegacyDecline"],
+      ...(capture
+        ? [
+            ["mutation", "acceptanceEvidence:register"],
+            ["mutation", "acceptanceEvidence:capture"],
+            ["query", "acceptanceEvidence:read"],
+            ["query", "acceptanceEvidence:snapshot"],
+            ["mutation", "acceptanceEvidence:purge"],
+          ]
+        : []),
     ]) {
       try {
         await client[method](ref(name), {});
@@ -525,7 +593,7 @@ export async function evaluateCandidate({
     startedAt,
   };
   console.log("Hosted candidate", JSON.stringify(metadata));
-  const cases = await browser();
+  const cases = await browser(metadata);
   const closing = await operator.invoke("coachPrompts:status", {});
   if (
     closing.active?.activationId !== activationId ||
@@ -542,6 +610,15 @@ export async function evaluateCandidate({
   };
 }
 
+export function purgePromptEvidence(invoke) {
+  for (let i = 0; i < 20; i++) {
+    const clean = invoke("acceptanceEvidence:purge", {});
+    if (clean === true) return;
+    if (clean !== false) break;
+  }
+  throw new Error("Private evidence purge unconfirmed.");
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
@@ -550,6 +627,7 @@ async function main() {
       "evidence-file": { type: "string" },
       "build-only": { type: "boolean" },
       "verify-staged": { type: "boolean" },
+      "prompt-evals": { type: "boolean" },
       "smoke-local": { type: "boolean" },
       "candidate-branch": { type: "string" },
       "app-source": { type: "string" },
@@ -562,7 +640,7 @@ async function main() {
     throw new Error("Supply --browser-workers 1 or 2.");
   const workers = Number(browserWorkers);
   const evidenceFile = values["evidence-file"];
-  const { GITHUB_ACTIONS, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = deploymentEnv;
+  const { GITHUB_ACTIONS, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
   const runAttempt = Number(GITHUB_RUN_ATTEMPT);
   if (
     evidenceFile !== undefined &&
@@ -617,7 +695,11 @@ async function main() {
   let browserMs = null;
   let inviteCleanupMs = 0;
   try {
-    await prepare(directory, revision?.appCommit);
+    await prepare(
+      directory,
+      revision?.appCommit,
+      values["prompt-evals"] || values["verify-staged"],
+    );
     if (values["smoke-local"]) {
       const { runLocalAcceptance } = await import("./local-acceptance.mts");
       await runLocalAcceptance({
@@ -665,8 +747,8 @@ async function main() {
         "000000000000-acceptance.apps.googleusercontent.com",
       AUTH_GOOGLE_CLIENT_SECRET: "fictional-acceptance-client",
       KILO_API_KEY: PILOT_KILO_API_KEY,
-      ...(deploymentEnv.PILOT_COACH_MODEL
-        ? { COACH_MODEL: deploymentEnv.PILOT_COACH_MODEL }
+      ...(process.env.PILOT_COACH_MODEL
+        ? { COACH_MODEL: process.env.PILOT_COACH_MODEL }
         : {}),
     };
     const settingsDirectory = await mkdtemp(
@@ -707,7 +789,7 @@ async function main() {
           scopedEnv,
           true,
         ),
-      browser: async () => {
+      browser: async (candidate) => {
         deployMs = performance.now() - deployStart;
         const backfillStart = performance.now();
         const invoke = (name, args) =>
@@ -744,9 +826,12 @@ async function main() {
 
         const fixtureStart = performance.now();
         deployMs = Math.round(deployMs + fixtureStart - uploadStart);
+        const capture = values["prompt-evals"];
+        const fixtures = new Map();
         const accounts = await provisionAccounts(
           cloudUrl,
-          (userId, username) => {
+          (userId, username, role) => {
+            fixtures.set(role, userId);
             convex([
               "run",
               "acceptanceAuth:setFixtureEmail",
@@ -765,7 +850,11 @@ async function main() {
           ]);
         try {
           for (const email of addresses) setInvite(email, true);
-          await checkVisibility(cloudUrl, accounts.alice).catch(() => {
+          if (capture) {
+            for (const accountId of fixtures.values())
+              invoke("acceptanceEvidence:register", { accountId });
+          }
+          await checkVisibility(cloudUrl, accounts.alice, capture).catch(() => {
             throw new Error(
               "Admitted session internal function visibility check failed.",
             );
@@ -803,11 +892,30 @@ async function main() {
           } finally {
             browserMs = Math.round(performance.now() - browserStart);
           }
+          if (capture) {
+            const { checkPromptSuite } = await import("./prompt-evals.mts");
+            await checkPromptSuite({
+              candidate,
+              fixtures,
+              baseUrl,
+              accounts,
+              invoke,
+            }).catch(() => {
+              throw new Error("Prompt acceptance blocked or failed.");
+            });
+          }
           if (minutes) await reviewWindow(Number(minutes), baseUrl, accounts);
           return cases;
         } finally {
           const inviteCleanupStart = performance.now();
           let cleanupError;
+          if (capture) {
+            try {
+              purgePromptEvidence(invoke);
+            } catch {
+              cleanupError = new Error("Private evidence purge unconfirmed.");
+            }
+          }
           for (const email of addresses) {
             try {
               setInvite(email, false);
