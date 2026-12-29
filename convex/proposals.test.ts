@@ -1377,3 +1377,134 @@ test("a late tool retry leaves the newer refusal and revision in place", async (
   expect(await rows()).toEqual([refreshed]);
   expect(await preview()).toEqual(saved);
 });
+
+test("backfill preserves the first intact decline and stales ordinary cards", async () => {
+  const {
+    alice,
+    t,
+    recordId,
+    turn,
+    advance,
+    offer,
+    respond,
+    link,
+    mondayId,
+    wednesdayId,
+    walkId,
+  } = await setup();
+  const source = (turnId: string) =>
+    t.run(({ db }) =>
+      db
+        .query("coachTurns")
+        .withIndex("by_turn", (q) =>
+          q
+            .eq("recordId", recordId)
+            .eq("conversationId", turn.conversationId)
+            .eq("turnId", turnId),
+        )
+        .unique(),
+    );
+  const pending = await offer(link);
+  const saved = (await t.run(({ db }) => db.get("proposals", pending.id)))!;
+  const { _id, _creationTime, ...legacy } = saved;
+  const { activityId: removedId } = await alice.mutation(api.activities.log, {
+    recordId,
+    activity,
+    submissionId: "historical-removed",
+  });
+  await alice.mutation(api.activities.remove, {
+    recordId,
+    activityId: removedId,
+    expectedVersion: 1,
+  });
+  const version = () =>
+    t.run(async (ctx) => (await weekVersion(ctx, recordId, week))!.version);
+  const beforeVersion = await version();
+  for (const turnId of [
+    "first-intact",
+    "duplicate",
+    "stale",
+    "removed",
+    "linked",
+    "ordinary",
+  ]) {
+    await advance(turnId);
+  }
+  const ordinary = await offer(link, "ordinary");
+  const versions = [{ week, version: beforeVersion }];
+  const history = await t.run(async ({ db }) => {
+    const seed = (turnId: string, change: PlanChange, snapshot = versions) =>
+      db.insert("proposals", {
+        ...legacy,
+        turnId,
+        change,
+        versions: snapshot,
+        state: "declined",
+      });
+    return [
+      await seed("first-intact", link),
+      await seed("duplicate", link),
+      await seed("stale", { ...link, plannedId: mondayId }, [
+        { week, version: beforeVersion - 1 },
+      ]),
+      await seed("removed", { ...link, activityId: removedId }),
+      await seed("linked", {
+        ...link,
+        plannedId: wednesdayId,
+        activityId: walkId,
+      }),
+      await seed("missing-turn", { ...link, plannedId: mondayId }),
+    ];
+  });
+  const historicalRows = () =>
+    t.run(({ db }) =>
+      Promise.all(history.map((id) => db.get("proposals", id))),
+    );
+  const beforeHistory = await historicalRows();
+  const preview = () => alice.query(api.records.previewDeletion, { recordId });
+  const before = await preview();
+  const refusals = () =>
+    t.run(({ db }) => db.query("declinedSubstitutions").collect());
+  const backfill = (
+    dryRun: boolean,
+    cursor: string | null = null,
+    numItems = 25,
+  ) =>
+    t.mutation(internal.planDeclines.backfill, {
+      paginationOpts: { numItems, cursor },
+      dryRun,
+    });
+
+  expect(await backfill(true)).toMatchObject({
+    isDone: true,
+    eligible: 1,
+    inserted: 0,
+  });
+  expect(await refusals()).toEqual([]);
+  expect(await preview()).toEqual(before);
+
+  const page = await backfill(false, null, 3);
+  expect(page).toMatchObject({ isDone: false, eligible: 1, inserted: 1 });
+  expect(await backfill(false, page.continueCursor)).toMatchObject({
+    isDone: true,
+    eligible: 0,
+    inserted: 0,
+  });
+  expect(await backfill(false)).toMatchObject({
+    isDone: true,
+    eligible: 0,
+    inserted: 0,
+  });
+  expect(await refusals()).toMatchObject([
+    {
+      recordId,
+      plannedId: link.plannedId,
+      activityId: link.activityId,
+      sourceTurnId: (await source("first-intact"))?._id,
+    },
+  ]);
+  expect(await historicalRows()).toEqual(beforeHistory);
+  expect(await version()).toBe(beforeVersion);
+  expect(await preview()).toMatchObject({ revision: before.revision + 1 });
+  expect((await respond(ordinary)).state).toBe("stale");
+});

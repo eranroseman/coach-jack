@@ -62,6 +62,31 @@ Record each required check as passed, failed or blocked, with the tested revisio
 
 Configure the authorized production deployment with its own Google callback URI, frontend origin, provider settings and invitations. Confirm provider and retention disclosures for production as well. On the selected project run `npx @convex-dev/static-hosting deploy` to build against production, deploy Convex and publish assets. Verify the production app and invitation gate.
 
+### Carry forward historical substitution declines
+
+Rehearse on the authorized disposable hosted-acceptance deployment with fictional
+accounts and records. Set `decision_deployment` to that deployment's exact name
+and run a dry pass first.
+
+```sh
+npx convex run planDeclines:backfill '{"paginationOpts":{"numItems":25,"cursor":null},"dryRun":true}' --deployment "$decision_deployment"
+```
+
+While `isDone` is false, pass the returned `continueCursor` as
+`paginationOpts.cursor` with the same `dryRun` setting. Review the eligible
+counts before restarting at `cursor: null` with `dryRun: false` and paging until
+`isDone` is true. Dry-run counts are per page, so the same pair can appear in
+more than one dry-run count. Check the applied counts and replay from the
+beginning to verify there are zero further insertions. Record counts and the
+disposable deployment cleanup with the hosted acceptance evidence.
+
+Run a live pass only under the existing app and prompt release authorization.
+Resolve the exact live Convex deployment from the app's configured target.
+Deploy the compatible app commit before invoking the backfill there and repeat
+the dry run before applying. Pin the staged prompt's `--source` to the exact
+compatible app commit that passed hosted acceptance, and use the matching
+review and attestation to publish it.
+
 ## Publish and roll back the coaching prompt
 
 Use Node.js 24 and the installed Convex CLI. Sign in to Convex as an operator

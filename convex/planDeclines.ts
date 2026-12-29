@@ -1,3 +1,4 @@
+import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
@@ -10,8 +11,8 @@ import { weekOf } from "./domain/calendar";
 import type { PlannedId } from "./domain/outcomes";
 import { recordChanged, type RecordId } from "./records";
 import { turnFields } from "./schema";
-import { running } from "./turnAccess";
-import { bumpWeeks, plannedLink } from "./weekly";
+import { findTurn, running } from "./turnAccess";
+import { bumpWeeks, plannedLink, weekVersion } from "./weekly";
 
 export type SubstitutionPair = { plannedId: PlannedId; activityId: ActivityId };
 
@@ -126,5 +127,88 @@ export const decline = internalMutation({
     if (result === "declined")
       await recordChanged(ctx, record, { kind: "substitutionDecision" });
     return result;
+  },
+});
+
+export const backfill = internalMutation({
+  args: { paginationOpts: paginationOptsValidator, dryRun: v.boolean() },
+  returns: v.object({
+    continueCursor: v.string(),
+    isDone: v.boolean(),
+    eligible: v.number(),
+    inserted: v.number(),
+  }),
+  handler: async (ctx, { paginationOpts: { cursor, numItems }, dryRun }) => {
+    const { page, continueCursor, isDone } = await ctx.db
+      .query("proposals")
+      .order("asc")
+      .paginate({ cursor, numItems: Math.min(numItems, 25) });
+    const seen = new Set<string>();
+    let inserted = 0;
+
+    for (const proposal of page) {
+      const { recordId, change, versions } = proposal;
+      if (
+        proposal.state !== "declined" ||
+        change.kind !== "linkActivity" ||
+        change.basis !== "substitution"
+      )
+        continue;
+
+      const { plannedId, activityId } = change;
+      const key = `${plannedId}:${activityId}`;
+      if (seen.has(key)) continue;
+
+      const [record, planned, activity, linked, previous] = await Promise.all([
+        ctx.db.get("records", recordId),
+        ctx.db.get("plannedActivities", plannedId),
+        ctx.db.get("activities", activityId),
+        plannedLink(ctx, recordId, plannedId),
+        currentDecline(ctx, recordId, change),
+      ]);
+      if (
+        record?.state !== "active" ||
+        planned?.recordId !== recordId ||
+        planned.state === "removed" ||
+        activity?.recordId !== recordId ||
+        linked?.activityId === activityId ||
+        previous
+      )
+        continue;
+
+      const savedWeeks = new Set(versions.map(({ week }) => week));
+      if (
+        ![
+          planned.originalWeek,
+          planned.effectiveWeek,
+          weekOf(activity.date),
+        ].every((week) => savedWeeks.has(week))
+      )
+        continue;
+      const fresh = await Promise.all(
+        versions.map(
+          async ({ week, version }) =>
+            ((await weekVersion(ctx, recordId, week))?.version ?? 0) ===
+            version,
+        ),
+      );
+      if (!fresh.every(Boolean)) continue;
+      const turn = await findTurn(ctx, proposal);
+      if (!turn) continue;
+
+      seen.add(key);
+      if (dryRun) continue;
+      // Preserve the review versions for other intact historical decisions.
+      await ctx.db.insert("declinedSubstitutions", {
+        recordId,
+        plannedId,
+        activityId,
+        sourceTurnId: turn._id,
+      });
+      await recordChanged(ctx, record, { kind: "substitutionDecision" });
+      inserted++;
+    }
+
+    return { continueCursor, isDone, eligible: seen.size, inserted };
   },
 });
