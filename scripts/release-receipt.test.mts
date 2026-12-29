@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { expect, test, vi } from "vitest";
 import {
+  type AppAttempt,
+  readAppAttempt,
+  saveAppAttempt,
   type DeploymentApi,
   readVerifiedRelease,
   recordVerifiedRelease,
@@ -164,3 +167,54 @@ test.each([
     }
   },
 );
+
+test("app attempts survive an ambiguous POST, select the newest checkpoint and never count as verified", async () => {
+  const entries: unknown[] = [];
+  const appCommit = candidate.testedAppCommit;
+  const attempt: AppAttempt = {
+    version: 1,
+    prior: previous,
+    appCommit,
+    runId: "12",
+    runAttempt: 1,
+  };
+  const api = {
+    async listAttempts(page: number) {
+      return entries.slice(page - 1, page);
+    },
+    async createAttempt(payload: AppAttempt) {
+      entries.push({
+        id: entries.length + 1,
+        task: "coach-jack-app-attempt",
+        environment: "production-app-attempt",
+        sha: appCommit,
+        ref: appCommit,
+        payload: JSON.stringify(payload),
+      });
+      throw new Error("lost response");
+    },
+  };
+  expect(await saveAppAttempt(api, attempt)).toEqual({ id: 1, attempt });
+  const empty = { pages: 1, eligible: 0 as const, inserted: 0 as const };
+  const checkpoint = {
+    ...attempt,
+    backfill: {
+      runId: "12",
+      runAttempt: 2,
+      dryRun: empty,
+      apply: empty,
+      replay: empty,
+    },
+  };
+  expect(await saveAppAttempt(api, checkpoint)).toEqual({
+    id: 2,
+    attempt: checkpoint,
+  });
+  expect(entries).toHaveLength(2);
+  const verified = fixture().api;
+  verified.list = api.listAttempts;
+  expect(await readVerifiedRelease(verified, target)).toBeNull();
+  await expect(readAppAttempt(api, "other-otter-456")).rejects.toThrow();
+  entries.push({ id: 3 });
+  await expect(readAppAttempt(api, target)).rejects.toThrow();
+});

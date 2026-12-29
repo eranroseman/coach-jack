@@ -18,6 +18,10 @@ import {
   type PromptStatus,
 } from "./promote-prompt.mts";
 import {
+  type AppAttempt,
+  type StoredAttempt,
+  readAppAttempt,
+  saveAppAttempt,
   githubDeploymentApi,
   githubEnvironment,
   readVerifiedRelease,
@@ -42,6 +46,9 @@ type Input = {
   prior: VerifiedRelease;
 };
 export interface ReleaseOperations {
+  readAttempt(): Promise<StoredAttempt | null>;
+  saveAttempt(attempt: AppAttempt): Promise<StoredAttempt>;
+  summarizeBackfill(proof: Backfill): void;
   readPrior(): Promise<VerifiedRelease | null>;
   getMainHead(): Promise<string>;
   changedPaths(from: string, to: string): Promise<readonly string[]>;
@@ -194,21 +201,47 @@ export async function promoteRelease(
         (equal(current, prior) || equal(current.previous, previous)),
     );
   } else check(equal(current, prior), "Verified baseline changed");
+  const latest = await live.readAttempt();
+  const appChange = deployedAppCommit !== prior.deployedAppCommit;
+  let pending = latest?.id === current.resolvedAppAttemptId ? null : latest;
+  if (latest?.id !== current.resolvedAppAttemptId) {
+    check(
+      pending &&
+        pending.id > (current.resolvedAppAttemptId ?? 0) &&
+        !published &&
+        appChange &&
+        pending.attempt.appCommit === deployedAppCommit &&
+        equal(pending.attempt.prior, current),
+      "Unresolved app deployment",
+    );
+  }
   const deploy = observed.appCommit !== deployedAppCommit;
+  check(
+    !appChange || published || deploy || pending,
+    "Unattributed app deployment",
+  );
   if (!deploy) await live.verifyStatic(deployedAppCommit);
   check((await live.getMainHead()) === appCommit, "Release superseded");
   if (deploy) {
+    pending ??= await live.saveAttempt({
+      version: 1,
+      appCommit,
+      prior,
+      runId,
+      runAttempt,
+    });
     await live.deployApp(deployedAppCommit);
     await live.verifyStatic(deployedAppCommit);
   }
-  let backfill = current.backfill;
-  if (
-    !published &&
-    !backfill &&
-    deployedAppCommit !== prior.deployedAppCommit
-  ) {
+  let backfill = current.backfill ?? pending?.attempt.backfill;
+  if (pending && !backfill) {
     backfill = { runId, runAttempt, ...(await live.runRequiredBackfill()) };
-  }
+    try {
+      pending = await live.saveAttempt({ ...pending.attempt, backfill });
+    } finally {
+      live.summarizeBackfill(backfill);
+    }
+  } else if (backfill) live.summarizeBackfill(backfill);
   // The wrapper also performs a synthetic check when it reuses an activation.
   const verified = await live.promotePrompt({
     approval,
@@ -231,7 +264,9 @@ export async function promoteRelease(
     check(equal(current.prompt, prompt));
     return current;
   }
+  const resolvedAppAttemptId = pending?.id ?? current.resolvedAppAttemptId;
   const receipt: VerifiedRelease = {
+    ...(resolvedAppAttemptId ? { resolvedAppAttemptId } : {}),
     version: 1,
     runId,
     runAttempt,
@@ -277,7 +312,11 @@ function read(file: string | undefined): unknown {
   check(file);
   return JSON.parse(readFileSync(file, "utf8"));
 }
-function operations(repository: string, key: string): ReleaseOperations {
+function operations(
+  repository: string,
+  key: string,
+  summary: string,
+): ReleaseOperations {
   const api = githubDeploymentApi(repository);
   const operator = createLivePromptOperator({
     deployKey: key,
@@ -286,6 +325,14 @@ function operations(repository: string, key: string): ReleaseOperations {
   const env = { ...baseEnv(), CONVEX_DEPLOY_KEY: key };
   return {
     readPrior: () => readVerifiedRelease(api, target),
+    readAttempt: () => readAppAttempt(api, target),
+    saveAttempt: (attempt) => saveAppAttempt(api, attempt),
+    summarizeBackfill(proof) {
+      appendFileSync(
+        summary,
+        `Legacy declines [run ${proof.runId}, attempt ${proof.runAttempt}](https://github.com/${repository}/actions/runs/${proof.runId}/attempts/${proof.runAttempt})\n\n${JSON.stringify(proof)}\n`,
+      );
+    },
     async getMainHead() {
       return command(
         "gh",
@@ -430,13 +477,7 @@ async function main() {
       process.env.GH_TOKEN &&
       summary,
   );
-  const receipt = await promoteRelease(input, operations(repository, key));
-  const proof = receipt.backfill;
-  if (proof)
-    appendFileSync(
-      summary,
-      `Legacy declines [run ${proof.runId}, attempt ${proof.runAttempt}](https://github.com/${repository}/actions/runs/${proof.runId}/attempts/${proof.runAttempt})\n\n${JSON.stringify(proof)}\n`,
-    );
+  await promoteRelease(input, operations(repository, key, summary));
 }
 if (import.meta.main)
   main().catch((error) => {

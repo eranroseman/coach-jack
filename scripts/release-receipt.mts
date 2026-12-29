@@ -23,6 +23,7 @@ export const receiptSchema = z.strictObject({
   runId: z.string().regex(/^[1-9][0-9]*$/),
   runAttempt: positiveInteger,
   testedAppCommit: commit,
+  resolvedAppAttemptId: positiveInteger.optional(),
   deployedAppCommit: commit,
   target: z
     .string()
@@ -43,6 +44,21 @@ export const receiptSchema = z.strictObject({
     .nullable(),
 });
 
+const attemptSchema = z.strictObject({
+  version: z.literal(1),
+  prior: receiptSchema,
+  appCommit: commit,
+  runId: receiptSchema.shape.runId,
+  runAttempt: positiveInteger,
+  backfill: receiptSchema.shape.backfill,
+});
+export type AppAttempt = z.infer<typeof attemptSchema>;
+export type StoredAttempt = { id: number; attempt: AppAttempt };
+export interface AttemptApi {
+  listAttempts(page: number): Promise<unknown[]>;
+  createAttempt(attempt: AppAttempt): Promise<unknown>;
+}
+
 export type VerifiedRelease = z.infer<typeof receiptSchema>;
 export type ReleasePrompt = z.infer<typeof promptSchema>;
 
@@ -55,6 +71,8 @@ export interface DeploymentApi {
 
 const environment = "production-verified";
 const task = "coach-jack-release";
+const attemptEnvironment = "production-app-attempt";
+const attemptTask = "coach-jack-app-attempt";
 const deploymentSchema = z.object({
   id: positiveInteger,
   environment: z.literal(environment),
@@ -62,6 +80,10 @@ const deploymentSchema = z.object({
   sha: commit,
   ref: commit,
   payload: z.unknown(),
+});
+const attemptDeployment = deploymentSchema.extend({
+  environment: z.literal(attemptEnvironment),
+  task: z.literal(attemptTask),
 });
 const statusSchema = z.object({
   id: positiveInteger,
@@ -174,6 +196,50 @@ export async function recordVerifiedRelease(
   );
 }
 
+// Immutable, separate from successful deployments. Malformed entries must
+// block production because they could describe an interrupted backend write.
+export async function readAppAttempt(
+  api: AttemptApi,
+  target: string,
+): Promise<StoredAttempt | null> {
+  let latest: StoredAttempt | null = null;
+  for (let page = 1; ; page++) {
+    const batch = await api.listAttempts(page);
+    if (!batch.length) return latest;
+    for (const value of batch) {
+      const { id, ref, sha, payload } = attemptDeployment.parse(value);
+      const attempt = attemptSchema.parse(
+        typeof payload === "string" ? JSON.parse(payload) : payload,
+      );
+      if (
+        ref !== sha ||
+        sha !== attempt.appCommit ||
+        attempt.prior.target !== target
+      )
+        throw new Error("Invalid app attempt binding");
+      if (!latest || id > latest.id) latest = { id, attempt };
+    }
+  }
+}
+
+export async function saveAppAttempt(
+  api: AttemptApi,
+  input: AppAttempt,
+): Promise<StoredAttempt> {
+  const attempt = attemptSchema.parse(input);
+  // Confirm visibility in the same listing that future releases consult.
+  return confirmWrite(
+    async () => {
+      await api.createAttempt(attempt);
+      return undefined;
+    },
+    async () => {
+      const latest = await readAppAttempt(api, attempt.prior.target);
+      if (latest && isDeepStrictEqual(latest.attempt, attempt)) return latest;
+    },
+  );
+}
+
 export function githubEnvironment() {
   return {
     PATH: process.env.PATH,
@@ -199,7 +265,9 @@ function githubRequest(endpoint: string, body?: object): unknown {
   }
 }
 
-export function githubDeploymentApi(repository: string): DeploymentApi {
+export function githubDeploymentApi(
+  repository: string,
+): DeploymentApi & AttemptApi {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) {
     throw new Error("Invalid verified release repository.");
   }
@@ -211,6 +279,21 @@ export function githubDeploymentApi(repository: string): DeploymentApi {
     return result;
   }
   return {
+    async listAttempts(page) {
+      return list(
+        `${endpoint}?environment=${attemptEnvironment}&task=${attemptTask}&per_page=100&page=${page}`,
+      );
+    },
+    async createAttempt(attempt) {
+      return githubRequest(endpoint, {
+        environment: attemptEnvironment,
+        task: attemptTask,
+        ref: attempt.appCommit,
+        required_contexts: [],
+        auto_merge: false,
+        payload: attempt,
+      });
+    },
     async list(page) {
       return list(
         `${endpoint}?environment=${environment}&task=${task}&per_page=100&page=${page}`,

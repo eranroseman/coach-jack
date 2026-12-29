@@ -19,7 +19,11 @@ import {
   promoteRelease,
   type ReleaseOperations,
 } from "./promote-release.mts";
-import type { VerifiedRelease } from "./release-receipt.mts";
+import type {
+  AppAttempt,
+  StoredAttempt,
+  VerifiedRelease,
+} from "./release-receipt.mts";
 
 const appCommit = "a".repeat(40),
   old = "b".repeat(40);
@@ -76,22 +80,31 @@ function fixture(paths = ["app", "prompts/coach-system.md"]) {
     },
   };
   let green = prior;
+  let latest: StoredAttempt | null = null;
   const live = {
     readPrior: async () => green,
+    readAttempt: async () => latest,
+    saveAttempt: vi.fn(async (attempt: AppAttempt) => {
+      latest = { id: (latest?.id ?? 0) + 1, attempt };
+      return latest;
+    }),
+    summarizeBackfill: vi.fn(),
     getMainHead: vi.fn(async () => appCommit),
     changedPaths: async () => paths,
     readObserved: async () => structuredClone(state),
     deployApp: vi.fn(async (sha: string) => {
       state.appCommit = sha;
     }),
-    runRequiredBackfill: vi.fn(async () => {
-      const empty = { pages: 1, eligible: 0, inserted: 0 as const };
-      return {
-        dryRun: empty,
-        apply: empty,
-        replay: { ...empty, eligible: 0 as const },
-      };
-    }),
+    runRequiredBackfill: vi.fn<ReleaseOperations["runRequiredBackfill"]>(
+      async () => {
+        const empty = { pages: 1, eligible: 0, inserted: 0 as const };
+        return {
+          dryRun: empty,
+          apply: empty,
+          replay: { ...empty, eligible: 0 as const },
+        };
+      },
+    ),
     verifyStatic: vi.fn(async (sha: string) => {
       expect(state.appCommit).toBe(sha);
     }),
@@ -134,6 +147,7 @@ function fixture(paths = ["app", "prompts/coach-system.md"]) {
   } satisfies ReleaseOperations;
   function untouched() {
     for (const fn of [
+      live.saveAttempt,
       live.deployApp,
       live.runRequiredBackfill,
       live.promotePrompt,
@@ -384,4 +398,76 @@ esac
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("interrupted backend deployment with old marker blocks every other app and prompt-only SHA", async () => {
+  const { live, state } = fixture();
+  live.deployApp.mockRejectedValueOnce(new Error("upload interrupted"));
+  await expect(promoteRelease(input, live)).rejects.toThrow(
+    "upload interrupted",
+  );
+  expect(state.appCommit).toBe(old);
+  expect((await live.readAttempt())?.attempt).toMatchObject({
+    prior,
+    appCommit,
+  });
+  const other = "c".repeat(40);
+  live.getMainHead.mockResolvedValue(other);
+  for (const mixed of [true, false]) {
+    live.changedPaths = async () =>
+      mixed ? ["app"] : ["prompts/coach-system.md"];
+    const identity = { appCommit: other, sourceCommit: other, runId: "15" };
+    await expect(
+      promoteRelease(
+        {
+          prior,
+          candidate: { ...candidate, ...identity },
+          approval: {
+            ...approval,
+            ...identity,
+            reviewReference: "gh-run-15-2",
+          },
+          transition: mixed
+            ? { ...transition, appCommit: other, runId: "15" }
+            : null,
+        },
+        live,
+      ),
+    ).rejects.toThrow("Unresolved");
+  }
+  expect(live.deployApp).toHaveBeenCalledTimes(1);
+  expect(live.saveAttempt).toHaveBeenCalledTimes(1);
+  expect(live.promotePrompt).not.toHaveBeenCalled();
+  expect(live.recordVerified).not.toHaveBeenCalled();
+  live.getMainHead.mockResolvedValue(appCommit);
+  live.changedPaths = async () => ["app"];
+  const result = await promoteRelease(input, live);
+  expect(live.deployApp).toHaveBeenCalledTimes(2);
+  expect(result.resolvedAppAttemptId).toBe((await live.readAttempt())?.id);
+});
+
+test("migration proof survives a failed prompt smoke and a fresh attempt", async () => {
+  const { live } = fixture();
+  live.runRequiredBackfill.mockResolvedValueOnce({
+    dryRun: { pages: 1, eligible: 2, inserted: 0 },
+    apply: { pages: 1, eligible: 1, inserted: 1 },
+    replay: { pages: 1, eligible: 0, inserted: 0 },
+  });
+  live.promotePrompt.mockRejectedValueOnce(new Error("smoke"));
+  await expect(promoteRelease(input, live)).rejects.toThrow("smoke");
+  const proof = (await live.readAttempt())?.attempt.backfill;
+  expect(proof).toMatchObject({ runAttempt: 2, apply: { inserted: 1 } });
+  expect(live.summarizeBackfill).toHaveBeenCalledWith(proof);
+  expect(await live.readPrior()).toEqual(prior);
+  const receipt = await promoteRelease(
+    {
+      prior,
+      candidate: { ...candidate, runAttempt: 3 },
+      approval: { ...approval, runAttempt: 3, reviewReference: "gh-run-12-3" },
+      transition: { ...transition, runAttempt: 3 },
+    },
+    live,
+  );
+  expect(receipt.backfill).toEqual(proof);
+  expect(live.runRequiredBackfill).toHaveBeenCalledTimes(1);
 });
