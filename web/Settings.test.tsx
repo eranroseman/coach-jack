@@ -32,7 +32,7 @@ test("Settings opts in on save and leaves an empty fallback unset", async () => 
     await act(async () => boxes[1].click());
     expect(update).not.toHaveBeenCalled();
     await act(async () => container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
-    expect(update).toHaveBeenCalledWith({ ...saved, daily: { enabled: true } });
+    expect(update).toHaveBeenCalledWith({ recordId: record.recordId, weekly: {}, daily: { enabled: true } });
     expect(container.textContent).toContain("Reminder preferences saved");
   } finally {
     await act(async () => root.unmount());

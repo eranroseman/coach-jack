@@ -24,16 +24,24 @@ export const preferences = query({
 });
 
 export const update = mutation({
-  args: settings,
+  args: {
+    recordId: v.id("records"), timeZone: v.optional(v.string()),
+    weekly: v.optional(v.object({ enabled: v.optional(v.boolean()), weekday: v.optional(v.number()), time: v.optional(v.string()) })),
+    daily: v.optional(v.object({ enabled: v.optional(v.boolean()), fallbackTime: v.optional(v.union(v.string(), v.null())) })),
+  },
   returns: preferencesValidator,
-  handler: async (ctx, { recordId, timeZone, weekly, daily }): Promise<ReminderPreferences> => {
+  handler: async (ctx, input): Promise<ReminderPreferences> => {
+    const { recordId } = input;
     const record = await requireActiveRecord(ctx, recordId);
-    timeZone = validateTimeZone(timeZone);
+    const saved: Pick<ReminderPreferences, "weekly" | "daily"> = record.reminders ?? defaults;
+    const timeZone = validateTimeZone(input.timeZone ?? record.timeZone);
+    const weekly = { ...saved.weekly, ...input.weekly };
+    const daily = { ...saved.daily, ...input.daily, fallbackTime:
+      input.daily?.fallbackTime === null ? undefined : input.daily?.fallbackTime ?? saved.daily.fallbackTime };
     if (!Number.isInteger(weekly.weekday) || weekly.weekday < 1 || weekly.weekday > 7 ||
         !clock.test(weekly.time) || (daily.fallbackTime !== undefined && !clock.test(daily.fallbackTime))) {
       throw new ConvexError("INVALID_SCHEDULE");
     }
-    const saved: Pick<ReminderPreferences, "weekly" | "daily"> = record.reminders ?? defaults;
     if (timeZone === record.timeZone && weekly.enabled === saved.weekly.enabled &&
         weekly.weekday === saved.weekly.weekday && weekly.time === saved.weekly.time &&
         daily.enabled === saved.daily.enabled && daily.fallbackTime === saved.daily.fallbackTime) {
@@ -138,16 +146,26 @@ export const prepare = internalMutation({
         await ctx.db.patch("reminderDeliveries", deliveryId, uncertain);
         return null;
       }
+      if (!env.RESEND_API_KEY) {
+        await ctx.db.patch("reminderDeliveries", deliveryId, {
+          queued: undefined, retryAt: Math.min(row.deadline, now + 5 * minute),
+        });
+        return null;
+      }
       await ctx.db.patch("reminderDeliveries", deliveryId, {
         queued: undefined, attempts: row.attempts + 1,
         retryAt: Math.min(row.deadline, now + minute * Math.min(60, 5 * 2 ** row.attempts)),
       });
-      return env.RESEND_API_KEY ? { deliveryId, request: row.request, deadline: row.deadline } : null;
+      return { deliveryId, request: row.request, deadline: row.deadline };
     }
 
     const fresh = due.filter((slot) => !slot.saved?.deliveryId);
     await ctx.db.patch("records", recordId, { nextDue: pilot ? afterDue : now + 60 * minute });
     if (!pilot || !fresh.length) return null;
+    if (!env.RESEND_API_KEY || !env.SITE_URL || !env.REMINDER_FROM) {
+      await ctx.db.patch("records", recordId, { nextDue: Math.min(afterDue ?? Infinity, now + 5 * minute) });
+      return null;
+    }
 
     // Reserve the exact subset together with its immutable wire request before any I/O.
     const deadline = Math.min(now + (24 * 60 - 1) * minute, ...fresh.map((s) => s.end));
@@ -158,7 +176,6 @@ export const prepare = internalMutation({
       if (saved) await ctx.db.patch("reminderSlots", saved._id, { deliveryId: id });
       else await ctx.db.insert("reminderSlots", { recordId, occurrenceId, date, plannedId, deliveryId: id });
     }
-    if (!env.RESEND_API_KEY || !env.SITE_URL || !env.REMINDER_FROM) return null;
     const request = message({ to: pilot.verifiedEmail, occurrenceKey: id, appUrl: env.SITE_URL }, env.REMINDER_FROM);
     await ctx.db.patch("reminderDeliveries", id, {
       request, attempts: 1, status: "pending", retryAt: Math.min(deadline, now + 5 * minute),

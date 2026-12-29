@@ -4,19 +4,20 @@ import type { api } from "../convex/_generated/api";
 import { ConvexError } from "convex/values";
 import { useLocalToday } from "./useLocalToday";
 import type { ActivityDraft } from "../convex/activities";
+import { ACTIVITY_TEXT_MAX_LENGTH } from "../convex/domain/activityLimits";
 
 type LogArgs = FunctionArgs<typeof api.activities.log>;
 type LogActivity = (args: LogArgs) => Promise<FunctionReturnType<typeof api.activities.log>>;
 
 type ActivityFormProps =
   | { recordId: LogArgs["recordId"]; timeZone: string; save: LogActivity }
-  | { initial: ActivityDraft; correct: (activity: ActivityDraft) => Promise<void>; cancel: () => void; disabled?: boolean };
+  | { initial: ActivityDraft; timeZone: string; correct: (activity: ActivityDraft) => Promise<void>; cancel: () => void; disabled?: boolean };
 
 export function ActivityForm(props: ActivityFormProps) {
   const headingId = useId();
   const initial = "initial" in props ? props.initial : undefined;
   const disabled = "initial" in props && props.disabled;
-  const today = useLocalToday("timeZone" in props ? props.timeZone : undefined);
+  const today = useLocalToday(props.timeZone);
   const [chosenDate, setChosenDate] = useState(initial?.date);
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<"saved" | "removed" | "failed" | "stale">();
@@ -70,15 +71,15 @@ export function ActivityForm(props: ActivityFormProps) {
       <h2 id={headingId}>{initial ? "Edit completed activity" : "Log completed activity"}</h2>
       <form onSubmit={submit}>
         <fieldset disabled={pending || disabled}>
-          <label>Activity type <input name="type" defaultValue={initial?.type} required /></label>
-          <label>Date <input name="date" type="date" value={chosenDate ?? today} required
+          <label>Activity type <input name="type" maxLength={ACTIVITY_TEXT_MAX_LENGTH} defaultValue={initial?.type} required /></label>
+          <label>Date <input name="date" type="date" value={chosenDate ?? today} max={today} required
             onInput={(event) => setChosenDate(event.currentTarget.value)} /></label>
           <label>Minutes (optional) <input name="minutes" type="number" min="1" step="1" defaultValue={initial?.minutes ?? undefined} /></label>
           {initial && (
             <>
-              <label>Start (optional) <input name="start" defaultValue={initial.start} /></label>
-              <label>Intensity (optional) <input name="intensity" defaultValue={initial.intensity} /></label>
-              <label>Notes (optional) <textarea name="notes" defaultValue={initial.notes} /></label>
+              <label>Start (optional) <input name="start" maxLength={ACTIVITY_TEXT_MAX_LENGTH} defaultValue={initial.start} /></label>
+              <label>Intensity (optional) <input name="intensity" maxLength={ACTIVITY_TEXT_MAX_LENGTH} defaultValue={initial.intensity} /></label>
+              <label>Notes (optional) <textarea name="notes" maxLength={ACTIVITY_TEXT_MAX_LENGTH} defaultValue={initial.notes} /></label>
             </>
           )}
           <button type="submit">{pending ? "Saving…" : initial ? "Save changes" : "Save activity"}</button>

@@ -415,3 +415,28 @@ test("losing access on an earlier receipt watch clears chat and cancels all watc
   expect(container.textContent).not.toMatch(/Latest answer|Original answer|Activity saved|Access revoked/);
   expect(container.querySelector("textarea")).toBeNull();
 });
+
+test("a failed response is shown but excluded from the next model request", async () => {
+  send.mockResolvedValueOnce({ failed: true, text: "Could not finish", receipts: [] })
+    .mockResolvedValueOnce({ text: "Next answer", receipts: [] });
+  await render();
+  await submit("Failed text");
+  expect(container.textContent).toContain("Could not finish");
+  await submit("Next text");
+  expect(send.mock.calls[1][0].messages).toEqual([{ role: "user", content: "Next text" }]);
+});
+
+test("a proposal removes deleted activity details even when an older action result arrives late", async () => {
+  const pending = deferredReply();
+  const oldProposal = { ...proposal, context: ["Deleted activity private detail"] };
+  await render();
+  await submit();
+  observed = { ...completed, proposal: oldProposal };
+  await render();
+  expect(container.textContent).toContain("Deleted activity private detail");
+  observed = { ...completed, proposal: { ...oldProposal, context: [] } };
+  await render();
+  expect(container.textContent).not.toContain("Deleted activity private detail");
+  await act(async () => pending.resolve({ ...reply, proposal: oldProposal }));
+  expect(container.textContent).not.toContain("Deleted activity private detail");
+});

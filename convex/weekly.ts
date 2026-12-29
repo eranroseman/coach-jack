@@ -28,7 +28,7 @@ export type CompletedActivity = Infer<typeof editableActivity>;
 export type WeekSummary = Infer<typeof thisWeekValidator>;
 
 export const coachWeekValidator = v.object({
-  ...totalFields, planned: planValidator, rescheduled: v.number(),
+  ...totalFields, hasPlan: v.boolean(), planned: planValidator, rescheduled: v.number(),
   activities: v.array(editableActivity.pick("id", "entryLabel", "type", "date", "minutes", "intensity")),
 });
 const timing = { date: plannedFields.date, schedule: plannedFields.schedule, localTime: plannedFields.localTime };
@@ -178,8 +178,11 @@ async function weekDetails(ctx: QueryCtx, recordId: RecordId, week: IsoWeek, asO
 }
 
 export async function readCoachWeek(ctx: QueryCtx, recordId: RecordId, week: IsoWeek, asOf: LocalDate) {
-  const { totals, planned, activities, rescheduled } = await weekDetails(ctx, recordId, week, asOf);
-  return { ...totals, planned, activities: activities.map(coachActivity), rescheduled: rescheduled.length };
+  const [{ totals, planned, activities, rescheduled }, plan] = await Promise.all([
+    weekDetails(ctx, recordId, week, asOf),
+    ctx.db.query("weeklyPlans").withIndex("by_record_week", (q) => q.eq("recordId", recordId).eq("week", week)).unique(),
+  ]);
+  return { ...totals, hasPlan: plan !== null, planned, activities: activities.map(coachActivity), rescheduled: rescheduled.length };
 }
 
 export const get = query({

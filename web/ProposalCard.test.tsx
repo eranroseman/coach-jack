@@ -38,3 +38,22 @@ test.each(["accept", "decline"] as const)("sends only the stored proposal ID and
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
   }
 });
+
+test("shows when a revision removes the time and fallback", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    const proposal = {
+      id: "proposal", state: "pending", reason: "Flexible timing",
+      change: { kind: "reviseActivity", plannedId: "planned", patch: { localTime: null, fallback: null } },
+    } as unknown as ProposalView;
+    await act(async () => root.render(<ProposalCard recordId={"record" as Id<"records">} proposal={proposal} />));
+    expect(container.textContent).toContain("Remove time");
+    expect(container.textContent).toContain("Remove fallback");
+  } finally {
+    await act(async () => root.unmount());
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});

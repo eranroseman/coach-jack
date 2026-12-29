@@ -1,10 +1,12 @@
 import { ConvexError, v } from "convex/values";
+import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation, internalQuery, query, type QueryCtx } from "./_generated/server";
-import { normalizeActivity, receiptValidator, saveCompleted, type ActivityReceipt } from "./activities";
+import { receiptValidator, saveCompleted, type ActivityReceipt } from "./activities";
 import { localDateAt } from "./domain/calendar";
 import { pendingProposal, proposalValidator, retire } from "./proposals";
 import { acceptedVersion, requireActiveRecord, requireConsent } from "./records";
+import { recomputeDue } from "./reminderSchedule";
 import { activityFields, modelSelection, turnFields, turnState } from "./schema";
 import { findTurn, requireRunningTurn, running } from "./turnAccess";
 import { coachWeekValidator, readCoachWeek } from "./weekly";
@@ -71,8 +73,20 @@ export const reserve = internalMutation({
       });
       await retire(ctx, record, previous);
     }
-    await ctx.db.insert("coachTurns", { ...turn, consentVersion, sequence, current: true, state: "running" });
+    const id = await ctx.db.insert("coachTurns", { ...turn, consentVersion, sequence, current: true, state: "running" });
+    // Convex runtime actions can execute for up to 30 minutes.
+    await ctx.scheduler.runAfter(31 * 60 * 1000, internal.coachTurns.expire, { id });
     return { today: localDateAt(Date.now(), record.timeZone), selection };
+  },
+});
+
+export const expire = internalMutation({
+  args: { id: v.id("coachTurns") },
+  returns: v.null(),
+  handler: async (ctx, { id }) => {
+    const turn = await ctx.db.get("coachTurns", id);
+    if (turn?.state === "running") await ctx.db.patch("coachTurns", id, { state: "failed" });
+    return null;
   },
 });
 
@@ -112,12 +126,14 @@ export const saveActivities = internalMutation({
   returns: receipts,
   handler: async (ctx, { activities, ...turn }) => {
     const { current } = await running(ctx, turn);
-    if (current.activityIds) return recover(ctx, current);
     if (!activities.length) throw new ConvexError("EMPTY_REPORT");
+    if (current.activityIds && current.activityIds.length !== activities.length) throw new ConvexError("SUBMISSION_MISMATCH");
     const saved = [];
-    const batch = activities.map(({ plannedId, ...draft }) => ({ plannedId, activity: normalizeActivity(draft) }));
-    for (const [index, { activity, plannedId }] of batch.entries()) {
-      saved.push(await saveCompleted(ctx, turn.recordId, `coach:${current._id}:${index}`, activity, plannedId));
+    for (const [index, { plannedId, ...activity }] of activities.entries()) {
+      saved.push(await saveCompleted(ctx, turn.recordId, `coach:${current._id}:${index}`, activity, plannedId, false));
+    }
+    if (!current.activityIds && activities.some((activity) => activity.plannedId)) {
+      await recomputeDue(ctx, turn.recordId, Date.now());
     }
     await ctx.db.patch("coachTurns", current._id, { activityIds: saved.map((item) => item.activityId) });
     return saved;

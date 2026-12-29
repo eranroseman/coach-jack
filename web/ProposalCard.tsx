@@ -5,11 +5,14 @@ import type { PlannedDraft } from "../convex/domain/outcomes";
 import type { PlanChange, ProposalReceipt, ProposalView } from "../convex/proposals";
 import type { RecordId } from "../convex/records";
 
-function details({ type, minutes, intensity, date, schedule, localTime, fallback }: Partial<PlannedDraft>) {
+type DetailFields = Omit<Partial<PlannedDraft>, "localTime" | "fallback"> & {
+  localTime?: string | null; fallback?: PlannedDraft["fallback"] | null;
+};
+function details({ type, minutes, intensity, date, schedule, localTime, fallback }: DetailFields) {
   return [
-    date === null ? "Day open" : date, localTime, type, minutes && minutes + " min", intensity,
+    date === null ? "Day open" : date, localTime === null ? "Remove time" : localTime, type, minutes && minutes + " min", intensity,
     schedule === "" ? "No schedule" : schedule,
-    fallback && `If ${fallback.condition}, ${fallback.type} for ${fallback.minutes} min`,
+    fallback === null ? "Remove fallback" : fallback && `If ${fallback.condition}, ${fallback.type} for ${fallback.minutes} min`,
   ].filter(Boolean).join(" · ");
 }
 

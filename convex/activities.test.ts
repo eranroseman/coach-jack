@@ -191,3 +191,39 @@ test("keeps ISO weeks within the supported local-date shape", () => {
   expect(weekOf("9999-12-31")).toBe("9999-W52");
   expect(weekBounds("9999-W52")).toEqual({ start: "9999-12-27", end: "9999-12-31" });
 });
+
+test("completed activity dates cannot be later than today in the record time zone", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-21T01:30:00Z"));
+  try {
+    const { t, alice } = await newPilot();
+    const recordId = await startFixtureRecord(alice, "America/Chicago");
+    const base = { recordId, submissionId: "today", activity: { type: "Walk", date: "2026-12-20", minutes: 20 } };
+    await expect(alice.mutation(api.activities.log, { ...base, activity: { ...base.activity, date: "2026-12-21" } }))
+      .rejects.toThrow("FUTURE_ACTIVITY_DATE");
+    const receipt = await alice.mutation(api.activities.log, base);
+    await expect(alice.mutation(api.activities.correct, {
+      recordId, activityId: receipt.activityId, expectedVersion: 1,
+      activity: { ...base.activity, date: "2026-12-21" },
+    })).rejects.toThrow("FUTURE_ACTIVITY_DATE");
+    expect(await t.run((ctx) => ctx.db.get("activities", receipt.activityId))).toMatchObject({ date: "2026-12-20" });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("oversized activity text is rejected on save and correction", async () => {
+  const { t, alice } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  const base = { recordId, submissionId: "small", activity: { type: "Walk", date: "2026-12-20", minutes: 20 } };
+  const oversized = "é".repeat(5000);
+  for (const field of ["type", "start", "intensity", "notes"] as const) {
+    await expect(alice.mutation(api.activities.log, { ...base, activity: { ...base.activity, [field]: oversized } }))
+      .rejects.toThrow("ACTIVITY_TEXT_TOO_LONG");
+  }
+  const receipt = await alice.mutation(api.activities.log, base);
+  await expect(alice.mutation(api.activities.correct, {
+    recordId, activityId: receipt.activityId, expectedVersion: 1, activity: { ...base.activity, notes: oversized },
+  })).rejects.toThrow("ACTIVITY_TEXT_TOO_LONG");
+  expect(await t.run((ctx) => ctx.db.get("activities", receipt.activityId))).not.toHaveProperty("notes");
+});

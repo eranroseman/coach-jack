@@ -28,6 +28,7 @@ test("uses today in the person's time zone", async () => {
     const type = container.querySelector<HTMLInputElement>('input[name="type"]')!;
     const button = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     expect(date.value).toBe("2026-12-20");
+    expect(date.max).toBe("2026-12-20");
 
     type.value = "Walk";
     await act(async () => button.click());

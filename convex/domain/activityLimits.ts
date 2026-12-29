@@ -1,0 +1,1 @@
+export const ACTIVITY_TEXT_MAX_LENGTH = 4096;

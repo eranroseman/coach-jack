@@ -3,7 +3,7 @@ name: Tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   pull_request:
 
 permissions:
@@ -17,6 +17,8 @@ jobs:
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      VITE_CONVEX_URL: https://fictional.convex.cloud
     steps:
       - uses: actions/checkout@v7
         with:
@@ -28,3 +30,4 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: npm ci
       - run: npm run verify
+      - run: npm run e2e:pilot -- --list

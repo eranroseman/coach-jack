@@ -4,9 +4,10 @@ import type { Id } from "./_generated/dataModel";
 import { mutation, type MutationCtx } from "./_generated/server";
 import { assessOutcome, type PlannedId } from "./domain/outcomes";
 import { bumpWeeks, completedLink, plannedLink } from "./weekly";
-import { validateLocalDate, weekOf } from "./domain/calendar";
+import { localDateAt, validateLocalDate, weekOf } from "./domain/calendar";
 import { recordChanged, requireActiveRecord, type RecordId } from "./records";
 import { activityFields } from "./schema";
+import { ACTIVITY_TEXT_MAX_LENGTH } from "./domain/activityLimits";
 
 const activityValidator = v.object(activityFields);
 export const receiptValidator = v.object({
@@ -19,6 +20,9 @@ export type ActivityDraft = Infer<typeof activityValidator>;
 export type ActivityReceipt = Infer<typeof receiptValidator>;
 
 export function normalizeActivity(activity: ActivityDraft): ActivityDraft {
+  if ([activity.type, activity.start, activity.intensity, activity.notes].some(
+    (text) => text !== undefined && text.length > ACTIVITY_TEXT_MAX_LENGTH,
+  )) throw new ConvexError("ACTIVITY_TEXT_TOO_LONG");
   const type = activity.type.trim();
   if (!type) throw new ConvexError("INVALID_ACTIVITY_TYPE");
   const { minutes } = activity;
@@ -48,6 +52,7 @@ export async function saveCompleted(
   submissionId: string,
   activity: ActivityDraft,
   plannedId?: PlannedId,
+  recompute = true,
 ): Promise<ActivityReceipt> {
   const record = await requireActiveRecord(ctx, recordId, "STALE_RECORD");
   if (!submissionId.trim()) throw new ConvexError("INVALID_SUBMISSION_ID");
@@ -63,6 +68,7 @@ export async function saveCompleted(
     return { activityId: receipt.activityId, status: "saved" };
   }
 
+  if (normalized.date > localDateAt(Date.now(), record.timeZone)) throw new ConvexError("FUTURE_ACTIVITY_DATE");
   const entryNumber = await recordChanged(ctx, record, { kind: "activityLogged" });
   const activityId = await ctx.db.insert("activities", { recordId, entryNumber, version: 1, ...normalized });
   const weeks = [weekOf(normalized.date)];
@@ -79,7 +85,7 @@ export async function saveCompleted(
   }
   await bumpWeeks(ctx, recordId, weeks);
   await ctx.db.insert("activityReceipts", { recordId, submissionId, activityId, status: "saved", digest });
-  if (plannedId) await recomputeDue(ctx, recordId, Date.now());
+  if (plannedId && recompute) await recomputeDue(ctx, recordId, Date.now());
   return { activityId, status: "saved" };
 }
 
@@ -134,6 +140,9 @@ export const correct = mutation({
   handler: async (ctx, { recordId, activityId, expectedVersion, activity }) => {
     const current = await requireActivity(ctx, recordId, activityId, expectedVersion);
     const normalized = normalizeActivity(activity);
+    if (normalized.date !== current.activity.date && normalized.date > localDateAt(Date.now(), current.record.timeZone)) {
+      throw new ConvexError("FUTURE_ACTIVITY_DATE");
+    }
     const fields = Object.keys(activityFields) as Array<keyof ActivityDraft>;
     if (fields.every((field) => current.activity[field] === normalized[field])) {
       return { activityId, version: expectedVersion };

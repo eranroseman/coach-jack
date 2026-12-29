@@ -25,7 +25,9 @@ const plannedId = text;
 const change = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("createWeek"), week: text, activities: z.array(planned).min(1) }),
   z.object({ kind: z.literal("addActivity"), week: text, activity: planned }),
-  z.object({ kind: z.literal("reviseActivity"), plannedId, patch: planned.partial() }),
+  z.object({ kind: z.literal("reviseActivity"), plannedId, patch: planned.partial().extend({
+    localTime: text.nullable().optional(), fallback: planned.shape.fallback.unwrap().nullable().optional(),
+  }) }),
   z.object({ kind: z.literal("skipActivity"), plannedId }),
   z.object({ kind: z.literal("removePlannedActivity"), plannedId }),
   z.object({ kind: z.literal("linkActivity"), plannedId, activityId: text,
@@ -33,6 +35,9 @@ const change = z.discriminatedUnion("kind", [
 ]);
 const week = z.object({ week: text });
 const answer = text.nullable();
+function answerFields<T extends readonly string[]>(topics: T) {
+  return z.object(Object.fromEntries(topics.map((topic) => [topic, answer.optional()])) as Record<T[number], z.ZodOptional<typeof answer>>);
+}
 
 // Tool errors can contain validator inputs, record data or upstream response bodies.
 function operation<Input, Output>(inputSchema: z.ZodType<Input>, run: (input: Input) => Promise<Output>) {
@@ -62,18 +67,20 @@ function coachTools(ctx: ActionCtx, turn: Turn, asOf: string) {
     })).min(1) }), (input) => ctx.runMutation(internal.coachTurns.saveActivities, { ...input, ...turn })),
     readAnswers: operation(z.object({ topics: z.array(z.enum(profileTopics)) }),
       (input) => ctx.runQuery(facts.readAnswers, { ...input, ...turn })),
-    saveAnswers: operation(z.object({ answers: z.partialRecord(z.enum(profileTopics), answer) }),
+    saveAnswers: operation(z.object({ answers: answerFields(profileTopics) }),
       (input) => ctx.runMutation(facts.saveAnswers, { ...input, ...turn })),
     readReview: operation(week, (input) => ctx.runQuery(facts.readReview, { ...input, asOf, ...turn })),
-    saveReview: operation(week.extend({ answers: z.partialRecord(z.enum(reviewTopics), answer), complete: z.boolean() }),
+    saveReview: operation(week.extend({ answers: answerFields(reviewTopics), complete: z.boolean() }),
       (input) => ctx.runMutation(facts.saveReview, { ...input, ...turn })),
     readReflections: operation(week, (input) => ctx.runQuery(facts.readReflections, { ...input, ...turn })),
     saveReflection: operation(z.object({ date: text, text, activityId: text.optional() }),
       ({ activityId, ...input }) => ctx.runMutation(facts.saveReflection, {
         ...input, ...turn, activityId: activityId as Id<"activities"> | undefined,
       })),
-    offer: operation(z.object({ reason: text, change }), (input) =>
-      ctx.runMutation(internal.proposals.offer, { ...turn, reason: input.reason, change: input.change as PlanChange })),
+    offer: operation(z.object({ reason: text, change }), async (input) => {
+      const result = await ctx.runMutation(internal.proposals.offer, { ...turn, reason: input.reason, change: input.change as PlanChange });
+      return { proposalId: result.id, state: result.state };
+    }),
   };
 }
 
@@ -93,6 +100,7 @@ Read only relevant readAnswers topics to resume onboarding. Use saveAnswers for 
 null for explicit skips. Confirm the exact goal before saving. Reflect saved preferences back.
 Use saveReflection for the person's own confirmed reflection only. readReflections gives up to 20 latest for a week.
 Use readWeek for requested progress or planning. Report its counts, known minutes and missing durations.
+Use hasPlan to choose addActivity for an existing plan or createWeek for a missing plan, even when the plan has no activities.
 When reflecting on specific planned activities, explain each relevant unknown using its outcome reason: a linked attempt with unreported duration, a link that no longer matches, or no linked activity. Keep reported minutes in the activity total even if the plan link no longer matches.
 Use offer once to propose an exact change or link with a reason. Only the browser card applies changes.
 A new message retires an unanswered offer. Recheck facts and clarify corrections before a fresh proposal.
@@ -107,7 +115,7 @@ ${guidance}`;
 }
 
 type Reply = {
-  pending?: true; recovered?: true; interrupted?: true;
+  pending?: true; recovered?: true; interrupted?: true; failed?: true;
   text: string; receipts: ActivityReceipt[]; proposal?: ProposalView;
 };
 
@@ -132,7 +140,7 @@ export const sendTurn = action({
   })) },
   returns: v.object({
     pending: v.optional(v.literal(true)), recovered: v.optional(v.literal(true)),
-    interrupted: v.optional(v.literal(true)), text: v.string(),
+    interrupted: v.optional(v.literal(true)), failed: v.optional(v.literal(true)), text: v.string(),
     receipts: v.array(receiptValidator), proposal: v.optional(proposalValidator),
   }),
   handler: async (ctx, { messages, sequence, consentVersion, ...turn }): Promise<Reply> => {
@@ -168,6 +176,7 @@ export const sendTurn = action({
     if (saved.interrupted) {
       return { text: "Chat settings changed. Review consent before sending a new message.", ...saved };
     }
-    return { text: reply || "I couldn’t finish this reply. Check This week before reporting an activity again.", ...saved };
+    return { text: reply || "I couldn’t finish this reply. Check This week before reporting an activity again.", ...saved,
+      ...(!reply ? { failed: true as const } : {}) };
   },
 });

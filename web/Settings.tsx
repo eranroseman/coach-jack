@@ -110,14 +110,26 @@ function ReminderSettings({ record }: { record: RecordInfo }) {
     <form key={JSON.stringify(saved)} onChange={() => setStatus(undefined)} onSubmit={async (event) => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
+      const timeZone = String(data.get("zone"));
+      const enabledWeekly = data.has("weekly");
+      const weekday = Number(data.get("weekday"));
+      const time = String(data.get("time"));
+      const enabledDaily = data.has("daily");
+      const fallbackTime = String(data.get("fallback")) || undefined;
       setStatus("saving");
       try {
         await update({
-          recordId: record.recordId, timeZone: String(data.get("zone")),
+          recordId: record.recordId,
+          ...(timeZone !== saved.timeZone && { timeZone }),
           weekly: {
-            enabled: data.has("weekly"), weekday: Number(data.get("weekday")), time: String(data.get("time")),
+            ...(enabledWeekly !== saved.weekly.enabled && { enabled: enabledWeekly }),
+            ...(weekday !== saved.weekly.weekday && { weekday }),
+            ...(time !== saved.weekly.time && { time }),
           },
-          daily: { enabled: data.has("daily"), fallbackTime: String(data.get("fallback")) || undefined },
+          daily: {
+            ...(enabledDaily !== saved.daily.enabled && { enabled: enabledDaily }),
+            ...(fallbackTime !== saved.daily.fallbackTime && { fallbackTime: fallbackTime ?? null }),
+          },
         });
         setStatus("saved");
       } catch {

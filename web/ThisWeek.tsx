@@ -126,6 +126,7 @@ export function ThisWeek({ recordId, timeZone }: { recordId: RecordId; timeZone:
       {editing && <ActivityForm
         key={`${editing.id}:${editing.version}`}
         initial={editing}
+        timeZone={timeZone}
         disabled={mutationPending}
         cancel={() => setEditing(undefined)}
         correct={async (activity) => {

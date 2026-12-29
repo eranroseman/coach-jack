@@ -97,13 +97,15 @@ export const saveReflection = internalMutation({
   args: { ...turnFields, date: v.string(), text: v.string(), activityId: v.optional(v.id("activities")) },
   returns: v.literal("saved"),
   handler: async (ctx, { date, text, activityId, ...turn }) => {
-    const { record } = await running(ctx, turn);
+    const { record, current } = await running(ctx, turn);
     validateLocalDate(date);
     if (!text.trim()) throw new ConvexError("EMPTY_REFLECTION");
     if (activityId && (await ctx.db.get("activities", activityId))?.recordId !== record._id) {
       throw new ConvexError("INVALID_ACTIVITY");
     }
-    await ctx.db.insert("reflections", { recordId: record._id, text, date, activityId });
+    const previous = await ctx.db.query("reflections").withIndex("by_turn", (q) => q.eq("turnId", current._id)).collect();
+    if (previous.some((item) => item.date === date && item.text === text && item.activityId === activityId)) return "saved" as const;
+    await ctx.db.insert("reflections", { recordId: record._id, text, date, activityId, turnId: current._id });
     await recordChanged(ctx, record, { kind: "coachingFact", added: true });
     return "saved" as const;
   },

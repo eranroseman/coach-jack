@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 
-test("the experimental acceptance runner cannot mutate a deployment without safe restoration", async () => {
+test("the acceptance runner rejects an unscoped deployment key without disposable-project credentials", async () => {
   const fixture = await mkdtemp(join(tmpdir(), "acceptance-runner-test-"));
   try {
     await mkdir(join(fixture, "scripts/hosted-acceptance/convex"), { recursive: true });

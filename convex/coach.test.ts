@@ -473,3 +473,99 @@ test("the production prompt includes current coaching guidance without CSV and e
   expect(prompt).toContain("Ask permission before offering unsolicited advice");
   expect(prompt.match(/CSV|evaluation|expected responses/i)?.[0]).toBeUndefined();
 });
+
+test("repeated batches reject changed contents and lengths", async () => {
+  const { alice, turn } = await setup();
+  await alice.mutation(internal.coachTurns.reserve, { ...turn, consentVersion: 1, sequence: 1 });
+  const args = { ...turn, activities: [walk] };
+  const saved = await alice.mutation(internal.coachTurns.saveActivities, args);
+  expect(await alice.mutation(internal.coachTurns.saveActivities, args)).toEqual(saved);
+  await expect(alice.mutation(internal.coachTurns.saveActivities, { ...args, activities: [{ ...walk, type: "Cycle" }] }))
+    .rejects.toThrow("SUBMISSION_MISMATCH");
+  await expect(alice.mutation(internal.coachTurns.saveActivities, { ...args, activities: [walk, walk] }))
+    .rejects.toThrow("SUBMISSION_MISMATCH");
+});
+
+test("identical reflections are idempotent within a turn but independent across turns", async () => {
+  const { alice, turn, t } = await setup();
+  await alice.mutation(internal.coachTurns.reserve, { ...turn, consentVersion: 1, sequence: 1 });
+  const args = { ...turn, date: walk.date, text: "Felt good" };
+  await alice.mutation(internal.coachingFacts.saveReflection, args);
+  await alice.mutation(internal.coachingFacts.saveReflection, args);
+  expect(await t.run(({ db }) => db.query("reflections").collect())).toHaveLength(1);
+  expect((await alice.query(api.records.previewDeletion, { recordId: turn.recordId })).counts.coachingFacts).toBe(1);
+  const next = { ...args, turnId: "next" };
+  await alice.mutation(internal.coachTurns.reserve, { ...turn, turnId: "next", consentVersion: 1, sequence: 2 });
+  await alice.mutation(internal.coachingFacts.saveReflection, next);
+  expect(await t.run(({ db }) => db.query("reflections").collect())).toHaveLength(2);
+});
+
+test("an abandoned running turn expires and reveals its proposal after access returns", async () => {
+  vi.useFakeTimers();
+  try {
+    const { alice, turn, t } = await setup();
+    await alice.mutation(internal.coachTurns.reserve, { ...turn, consentVersion: 1, sequence: 1 });
+    const proposal = await alice.mutation(internal.proposals.offer, { ...turn, reason: offer.args.reason, change: { ...offer.args.change, kind: "createWeek" } });
+    await t.mutation(internal.pilot.setInvite, { email: "alice@example.test", enabled: false });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    await t.mutation(internal.pilot.setInvite, { email: "alice@example.test", enabled: true });
+    expect(await alice.query(api.coachTurns.receipt, turn)).toMatchObject({ state: "failed", proposal });
+  } finally { vi.useRealTimers(); }
+});
+
+test("the gateway receives explicit profile and review answer names", async () => {
+  const { send } = await setup();
+  const fetch = script("Hello");
+  await send();
+  const request = JSON.parse(String(fetch.mock.calls[0][1].body));
+  const tools = request.tools as Array<{ function: { name: string; parameters: { properties: { answers: { properties: object } } } } }>;
+  for (const [name, expected] of [["saveAnswers", "goal"], ["saveReview", "helped"]]) {
+    const spec = tools.find((item) => item.function.name === name)!;
+    expect(spec.function.parameters.properties.answers.properties).toHaveProperty(expected);
+  }
+});
+
+test("proposal tool results do not send linked activity details to the gateway", async () => {
+  const { send, turn, alice, t } = await setup();
+  const { fridayId } = await seedWeek45(t, turn.recordId);
+  await alice.mutation(api.activities.log, { recordId: turn.recordId, submissionId: "private", activity: { ...walk, start: "private-start-value" }, plannedId: fridayId });
+  const fetch = script({ name: "offer", args: { reason: "Skip", change: { kind: "skipActivity", plannedId: fridayId } } }, "Offered.");
+  const result = await send();
+  const body = String(fetch.mock.calls[1][1].body);
+  expect(body).not.toContain("private-start-value");
+  const toolResult = JSON.parse(JSON.parse(body).messages.at(-1).content);
+  expect(toolResult).toEqual({ proposalId: result.proposal!.id, state: "pending" });
+});
+
+test("a linked activity batch recalculates reminders once after all saves", async () => {
+  const schedule = await import("./reminderSchedule");
+  const recalculate = vi.spyOn(schedule, "recomputeDue");
+  const { alice, turn, t } = await setup();
+  const { fridayId, wednesdayId, mondayId } = await seedWeek45(t, turn.recordId);
+  await alice.mutation(internal.coachTurns.reserve, { ...turn, consentVersion: 1, sequence: 1 });
+  recalculate.mockClear();
+  await alice.mutation(internal.coachTurns.saveActivities, { ...turn, activities: [
+    { ...walk, plannedId: mondayId }, { ...walk, plannedId: wednesdayId }, { ...walk, plannedId: fridayId },
+  ] });
+  expect(recalculate).toHaveBeenCalledTimes(1);
+});
+
+test("planning instructions distinguish an empty plan from a missing plan", async () => {
+  const { send } = await setup();
+  const fetch = script("Hello");
+  await send();
+  const messages = JSON.parse(String(fetch.mock.calls[0][1].body)).messages;
+  expect(messages.find((message: { role: string }) => message.role === "system").content)
+    .toContain("Use hasPlan to choose addActivity for an existing plan or createWeek for a missing plan");
+});
+
+test("the coach can propose clearing a planned time and fallback", async () => {
+  const { send, turn, t } = await setup();
+  const { fridayId } = await seedWeek45(t, turn.recordId);
+  const change = { kind: "reviseActivity", plannedId: fridayId, patch: { localTime: null, fallback: null } };
+  const fetch = script({ name: "offer", args: { reason: "Make it flexible", change } }, "Please review.");
+  const result = await send();
+  expect(result.proposal?.change).toEqual(change);
+  expect(JSON.parse(JSON.parse(String(fetch.mock.calls[1][1].body)).messages.at(-1).content))
+    .toEqual({ proposalId: result.proposal?.id, state: "pending" });
+});

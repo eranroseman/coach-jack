@@ -10,6 +10,7 @@ export const activityFields = {
   notes: v.optional(v.string()),
 };
 
+const fallback = v.object({ condition: v.string(), type: v.string(), minutes: v.number() });
 export const plannedFields = {
   type: v.string(),
   intensity: v.string(),
@@ -17,7 +18,7 @@ export const plannedFields = {
   date: v.union(v.string(), v.null()),
   schedule: v.string(),
   localTime: v.optional(v.string()),
-  fallback: v.optional(v.object({ condition: v.string(), type: v.string(), minutes: v.number() })),
+  fallback: v.optional(fallback),
 };
 
 const planState = v.union(v.literal("active"), v.literal("skipped"), v.literal("removed"));
@@ -36,10 +37,14 @@ export const linkDecision = v.union(
 
 const plannedId = v.id("plannedActivities");
 const planned = v.object(plannedFields);
+const revision = v.object({ ...plannedFields,
+  localTime: v.optional(v.union(v.string(), v.null())),
+  fallback: v.optional(v.union(fallback, v.null())),
+}).partial();
 export const planChange = v.union(
   v.object({ kind: v.literal("createWeek"), week: v.string(), activities: v.array(planned) }),
   v.object({ kind: v.literal("addActivity"), week: v.string(), activity: planned }),
-  v.object({ kind: v.literal("reviseActivity"), plannedId, patch: planned.partial() }),
+  v.object({ kind: v.literal("reviseActivity"), plannedId, patch: revision }),
   v.object({ kind: v.literal("skipActivity"), plannedId }),
   v.object({ kind: v.literal("removePlannedActivity"), plannedId }),
   v.object({
@@ -79,15 +84,15 @@ export default defineSchema({
     status: v.union(v.literal("pending"), v.literal("sent"), v.literal("failed"), v.literal("uncertain")),
     request: v.optional(mailRequest), providerId: v.optional(v.string()),
     queued: v.optional(v.boolean()), deadline: v.number(), retryAt: v.optional(v.number()), attempts: v.number(),
-  }).index("by_record", ["recordId"]).index("by_retry", ["retryAt"])
-    .index("by_status", ["status"]),
+  }).index("by_record", ["recordId"]).index("by_retry", ["retryAt"]),
   profiles: defineTable({ recordId: v.id("records"), answers }).index("by_record", ["recordId"]),
   reviews: defineTable({
     recordId: v.id("records"), week: v.string(), answers, complete: v.boolean(),
   }).index("by_record_week", ["recordId", "week"]),
   reflections: defineTable({
     recordId: v.id("records"), date: v.string(), text: v.string(), activityId: v.optional(v.id("activities")),
-  }).index("by_record_date", ["recordId", "date"]),
+    turnId: v.optional(v.id("coachTurns")),
+  }).index("by_record_date", ["recordId", "date"]).index("by_turn", ["turnId"]),
   coachTurns: defineTable({
     ...turnFields,
     current: v.boolean(),
@@ -102,7 +107,6 @@ export default defineSchema({
     ...turnFields,
     change: planChange,
     reason: v.string(),
-    context: v.array(v.string()),
     state: v.union(v.literal("pending"), closedState),
     versions: v.array(v.object({ week: v.string(), version: v.number() })),
   }).index("by_record", ["recordId"]),

@@ -15,6 +15,7 @@ import type * as coachGuidance from "../coachGuidance.js";
 import type * as coachTurns from "../coachTurns.js";
 import type * as coachingFacts from "../coachingFacts.js";
 import type * as crons from "../crons.js";
+import type * as domain_activityLimits from "../domain/activityLimits.js";
 import type * as domain_calendar from "../domain/calendar.js";
 import type * as domain_outcomes from "../domain/outcomes.js";
 import type * as http from "../http.js";
@@ -42,6 +43,7 @@ declare const fullApi: ApiFromModules<{
   coachTurns: typeof coachTurns;
   coachingFacts: typeof coachingFacts;
   crons: typeof crons;
+  "domain/activityLimits": typeof domain_activityLimits;
   "domain/calendar": typeof domain_calendar;
   "domain/outcomes": typeof domain_outcomes;
   http: typeof http;

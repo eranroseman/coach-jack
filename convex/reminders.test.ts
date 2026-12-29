@@ -1,7 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { newPilot, startFixtureRecord } from "./test.setup";
-import { seedWeek45 } from "./weekFixtures";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -24,14 +23,25 @@ async function setup(start = due) {
   vi.stubGlobal("fetch", mail);
   const { t, alice, bob } = await newPilot();
   const recordId = await startFixtureRecord(alice);
-  const { fridayId } = await seedWeek45(t, recordId);
+  const fridayId = await t.run(async ({ db }) => {
+    const week = "2026-W51";
+    const planId = await db.insert("weeklyPlans", { recordId, week });
+    const activity = { type: "Walk", intensity: "moderate", minutes: 30, schedule: "", date: "2026-12-18" };
+    return db.insert("plannedActivities", {
+      recordId, planId, originalWeek: week, effectiveWeek: week, version: 1, state: "active",
+      original: activity, effective: activity,
+    });
+  });
   const settings = {
     recordId, timeZone: "America/Chicago", weekly: { enabled: true, weekday: 5, time: "08:00" },
     daily: { enabled: true, fallbackTime: "08:00" },
   };
   const update = (args = settings) => alice.mutation(api.reminders.update, args);
   const claim = () => t.mutation(internal.reminders.dispatchDue, { now: Date.now() });
-  const finish = () => t.finishAllScheduledFunctions(vi.runAllTimers);
+  const finish = async () => {
+    await vi.advanceTimersByTimeAsync(10);
+    await t.finishInProgressScheduledFunctions();
+  };
   async function tick(at = due) {
     vi.setSystemTime(new Date(at));
     await claim();
@@ -57,6 +67,54 @@ test("one email covers the invitations still due", async () => {
   expect(mail).toHaveBeenCalledTimes(1);
   expect((await deliveries())[0].slots).toHaveLength(2);
   expect(mail.mock.calls[0][1].body).not.toContain("Walk");
+});
+
+test("missing mail configuration leaves due invitations available for a later retry", async () => {
+  const { t, recordId, update, tick, deliveries, mail } = await setup();
+  await update();
+  vi.stubEnv("REMINDER_FROM", "");
+  await tick();
+  expect(await deliveries()).toEqual([]);
+  expect(mail).not.toHaveBeenCalled();
+  expect((await t.run(({ db }) => db.get("records", recordId)))?.nextDue)
+    .toBeLessThan(Date.parse("2026-12-18T14:06Z"));
+  vi.stubEnv("REMINDER_FROM", "jack@example.test");
+  await tick("2026-12-18T14:06Z");
+  expect(mail).toHaveBeenCalledTimes(1);
+  expect(await deliveries()).toMatchObject([{ status: "sent", attempts: 1 }]);
+});
+
+test("a time zone edit from a stale device preserves a later email opt-out", async () => {
+  const { alice, recordId, settings, update } = await setup();
+  await update();
+  await update({ ...settings, weekly: { ...settings.weekly, enabled: false } });
+  await alice.mutation(api.reminders.update, { recordId, timeZone: "America/New_York" });
+  expect(await alice.query(api.reminders.preferences)).toMatchObject({
+    timeZone: "America/New_York", weekly: { enabled: false },
+  });
+});
+
+test("a partial preference update can clear the daily fallback time", async () => {
+  const { alice, recordId, update } = await setup();
+  await update();
+  await alice.mutation(api.reminders.update, { recordId, daily: { fallbackTime: null } });
+  expect((await alice.query(api.reminders.preferences)).daily).toEqual({ enabled: true });
+});
+
+test("a missing provider key does not count as a sending attempt on retry", async () => {
+  const { update, tick, mail, deliveries } = await setup();
+  mail.mockRejectedValueOnce(new Error("connection lost"));
+  await update();
+  await tick();
+  expect(await deliveries()).toMatchObject([{ status: "pending", attempts: 1 }]);
+  vi.stubEnv("RESEND_API_KEY", "");
+  await tick("2026-12-18T14:06Z");
+  expect(await deliveries()).toMatchObject([{ status: "pending", attempts: 1 }]);
+  expect(mail).toHaveBeenCalledTimes(1);
+  vi.stubEnv("RESEND_API_KEY", "fake");
+  await tick("2026-12-18T14:12Z");
+  expect(await deliveries()).toMatchObject([{ status: "sent", attempts: 2 }]);
+  expect(mail).toHaveBeenCalledTimes(2);
 });
 
 test.each(["move", "complete"])("only weekly remains after %s", async (change) => {

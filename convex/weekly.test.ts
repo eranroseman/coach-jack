@@ -9,6 +9,16 @@ import { readFollowUps } from "./weekly";
 const asOf = "2026-12-20";
 const week = "2026-W51";
 
+test("a fallback linked under an old condition needs follow-up", () => {
+  const id = "activity" as import("./activities").ActivityId;
+  const planned = { type: "Walk", minutes: 30, intensity: "moderate", date: "2026-12-18",
+    schedule: "Morning", fallback: { condition: "heat", type: "Indoor walk", minutes: 10 } };
+  const outcome = assessOutcome(planned, { basis: "fallback", condition: "rain", activityId: id },
+    { id, type: "Indoor walk", date: "2026-12-18", minutes: 10 });
+  expect(outcome).toEqual({ status: "unknown", reason: "incompatible_link", activityId: id });
+  expect(needsFollowUp(outcome)).toBe(true);
+});
+
 async function plannedWeek(date: string | null = asOf) {
   vi.useFakeTimers();
   onTestFinished(() => { vi.useRealTimers(); });
@@ -64,7 +74,7 @@ test("the four weekly views share outcomes and select just their own facts after
   expect(await details()).toStrictEqual({
     ...totals, planned, rescheduled: [], activities: [{ ...completed, ...extra, version: 1 }],
   });
-  expect(await summary()).toStrictEqual({ ...totals, planned, rescheduled: 0, activities: [completed] });
+  expect(await summary()).toStrictEqual({ ...totals, hasPlan: true, planned, rescheduled: 0, activities: [completed] });
   const timing = { schedule: original.schedule, localTime: original.localTime };
   expect(await checkIn()).toStrictEqual({
     ...totals,
@@ -77,6 +87,7 @@ test("the four weekly views share outcomes and select just their own facts after
     { id: plannedId, date, localTime: original.localTime, outcome: { status: "fulfilled" } },
   ]);
 
+  vi.setSystemTime(new Date("2026-12-21T13:00:00Z"));
   await alice.mutation(api.activities.correct, {
     recordId, activityId, expectedVersion: 1, activity: { ...activity, date: "2026-12-21" },
   });

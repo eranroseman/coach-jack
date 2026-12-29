@@ -26,7 +26,7 @@ const empty: Conversation = { messages: [], context: [], receipts: [] };
 // The subscription and action can arrive in either order. A removal is final,
 // and a delayed running snapshot must never reopen a finished turn.
 function mergeResult(
-  chat: Conversation, result: Pick<Reply, "receipts" | "proposal">, finished: boolean,
+  chat: Conversation, result: Pick<Reply, "receipts" | "proposal">, finished: boolean, subscription = false,
 ): Conversation {
   const { turn } = chat;
   if (!turn) return chat;
@@ -41,9 +41,11 @@ function mergeResult(
   }
   // A new reservation retires the old card. Keep a shown card mounted so
   // ProposalCard can display the result of accepting or declining it.
-  const proposal = turn.reservation === "finished" ? chat.proposal : finished ? result.proposal : undefined;
+  const proposal = turn.reservation === "finished"
+    ? subscription && result.proposal?.id === chat.proposal?.id ? result.proposal : chat.proposal
+    : finished ? result.proposal : undefined;
   const reservation = finished || turn.reservation === "finished" ? "finished" : "running";
-  if (!changed && reservation === turn.reservation) return chat;
+  if (!changed && reservation === turn.reservation && JSON.stringify(proposal) === JSON.stringify(chat.proposal)) return chat;
   return { ...chat, receipts: changed ? [...receipts.values()] : chat.receipts, proposal, turn: { ...turn, reservation } };
 }
 
@@ -77,7 +79,7 @@ export function useConversation(recordId: RecordId, consentVersion: number | nul
       // visible receipts, never the current proposal or reply.
       const current = observed[request.turnId];
       const updated = current && !(current instanceof Error) && !state.turn.stopped
-        ? mergeResult(state, current, current.state !== "running") : state;
+        ? mergeResult(state, current, current.state !== "running", true) : state;
       const removed = new Set<string>();
       for (const [turnId, result] of Object.entries(observed)) {
         if (turnId === request.turnId || !result || result instanceof Error) continue;
@@ -109,7 +111,7 @@ export function useConversation(recordId: RecordId, consentVersion: number | nul
         const updated = mergeResult({ ...state, turn: { ...state.turn, delivery } }, reply, !reply.pending);
         if (delivery !== "answered") return updated;
         const message = { role: "assistant" as const, content: reply.text };
-        return { ...updated, messages: [...state.messages, message], context: [...next.messages, message] };
+        return { ...updated, messages: [...state.messages, message], context: reply.failed ? state.context : [...next.messages, message] };
       });
     } catch (error) {
       setChat((state) => {

@@ -31,6 +31,13 @@ function describe(activity: Doc<"activities">) {
     .filter(Boolean).join(" · ");
 }
 
+function describePlanned(planned: Doc<"plannedActivities">) {
+  const { type, date, minutes, intensity, localTime, schedule, fallback } = planned.effective;
+  return ["Planned", date ?? planned.effectiveWeek, localTime, type, minutes + " min", intensity, schedule,
+    fallback && `If ${fallback.condition}, ${fallback.type} for ${fallback.minutes} min`,
+    planned.state === "skipped" && "skipped"].filter(Boolean).join(" · ");
+}
+
 // Resolve all dependencies in one place for both review and confirmation.
 // Only a successful confirmation invokes the returned write.
 async function prepare(ctx: MutationCtx, record: Doc<"records">, change: PlanChange) {
@@ -69,10 +76,8 @@ async function prepare(ctx: MutationCtx, record: Doc<"records">, change: PlanCha
     throw new ConvexError("INVALID_PLANNED_ACTIVITY");
   }
   weeks.add(planned.originalWeek).add(planned.effectiveWeek);
-  const { type, date, minutes, intensity, localTime, schedule, fallback } = planned.effective;
-  context.push(["Planned", date ?? planned.effectiveWeek, localTime, type, minutes + " min", intensity, schedule,
-    fallback && `If ${fallback.condition}, ${fallback.type} for ${fallback.minutes} min`,
-    planned.state === "skipped" && "skipped"].filter(Boolean).join(" · "));
+  const { fallback } = planned.effective;
+  context.push(describePlanned(planned));
   const prior = await plannedLink(ctx, recordId, plannedId);
   if (prior) {
     const previous = await requireCompleted(ctx, recordId, prior.activityId);
@@ -111,7 +116,10 @@ async function prepare(ctx: MutationCtx, record: Doc<"records">, change: PlanCha
 
   const patch = change.kind === "reviseActivity" ? change.patch : {};
   if (change.kind === "reviseActivity" && !Object.keys(patch).length) throw new ConvexError("EMPTY_REVISION");
-  const effective = validatePlannedDraft({ ...planned.effective, ...patch });
+  const effective = validatePlannedDraft({ ...planned.effective, ...patch,
+    localTime: patch.localTime === null ? undefined : patch.localTime ?? planned.effective.localTime,
+    fallback: patch.fallback === null ? undefined : patch.fallback ?? planned.effective.fallback,
+  });
   const effectiveWeek = effective.date === null ? planned.effectiveWeek : weekOf(effective.date);
   weeks.add(effectiveWeek);
   const state: Doc<"plannedActivities">["state"] = change.kind === "skipActivity" ? "skipped" :
@@ -125,7 +133,23 @@ async function prepare(ctx: MutationCtx, record: Doc<"records">, change: PlanCha
   } };
 }
 
-function view({ _id, reason, context, change, state }: Proposal): ProposalView {
+async function view(ctx: QueryCtx, { _id, reason, change, state, versions, recordId }: Proposal): Promise<ProposalView> {
+  const context: string[] = [];
+  const valid = state === "pending" && (await Promise.all(versions.map(async ({ week, version }) =>
+    ((await weekVersion(ctx, recordId, week))?.version ?? 0) === version))).every(Boolean);
+  if (valid && change.kind !== "createWeek" && change.kind !== "addActivity") {
+    const planned = await ctx.db.get("plannedActivities", change.plannedId);
+    if (planned?.recordId === recordId && planned.state !== "removed") {
+      context.push(describePlanned(planned));
+      const prior = await plannedLink(ctx, recordId, change.plannedId);
+      const previous = prior && await ctx.db.get("activities", prior.activityId);
+      if (previous?.recordId === recordId) context.push("Currently linked to " + describe(previous));
+      if (change.kind === "linkActivity") {
+        const completed = await ctx.db.get("activities", change.activityId);
+        if (completed?.recordId === recordId) context.push("Completed · " + describe(completed));
+      }
+    }
+  }
   return { id: _id, reason, context, change, state };
 }
 
@@ -133,7 +157,7 @@ export async function pendingProposal(ctx: QueryCtx, turn: Doc<"coachTurns">) {
   const proposal = turn.proposalId && await ctx.db.get("proposals", turn.proposalId);
   if (proposal?.state === "pending" && proposal.recordId === turn.recordId &&
     proposal.conversationId === turn.conversationId && proposal.turnId === turn.turnId) {
-    return view(proposal);
+    return view(ctx, proposal);
   }
 }
 
@@ -163,13 +187,13 @@ export const offer = internalMutation({
         JSON.stringify(convexToJson(previous.change)) !== JSON.stringify(convexToJson(change))) {
         throw new ConvexError("TURN_ALREADY_OFFERED");
       }
-      return view(previous);
+      return view(ctx, previous);
     }
     const { context, weeks } = await prepare(ctx, record, change);
     const versions = await Promise.all([...weeks].map(async (week) => ({
       week, version: (await weekVersion(ctx, record._id, week))?.version ?? 0,
     })));
-    const id = await ctx.db.insert("proposals", { ...turn, reason, context, change, versions, state: "pending" });
+    const id = await ctx.db.insert("proposals", { ...turn, reason, change, versions, state: "pending" });
     await ctx.db.patch("coachTurns", current._id, { proposalId: id });
     await recordChanged(ctx, record, { kind: "proposalOffered" });
     return { id, reason, context, change, state: "pending" };

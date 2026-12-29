@@ -65,6 +65,7 @@ export function assessOutcome(
   const ordinary = type === comparisonValue(planned.type);
   const fallback = planned.fallback;
   const alternative = fallback && type === comparisonValue(fallback.type);
+  if (link.basis === "fallback" && (!alternative || link.condition !== fallback.condition)) return incompatible;
   if (!ordinary && !alternative) return incompatible;
   if (completed.minutes === null) return { status: "unknown", reason: "untimed_attempt", activityId };
 

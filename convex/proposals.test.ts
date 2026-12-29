@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { PlanChange, ProposalView } from "./proposals";
 import { newPilot, startFixtureRecord } from "./test.setup";
@@ -49,6 +49,52 @@ test("a confirmed substitution reuses the dance without double counting", async 
   await expect(outcome()).resolves.toMatchObject({ reason: "incompatible_link" });
   await alice.mutation(api.activities.remove, { ...args, expectedVersion: 4 });
   await expect(outcome()).resolves.toEqual({ status: "unknown", reason: "no_link" });
+});
+
+test("proposal storage rejects copied activity descriptions and removal hides stale details", async () => {
+  const { alice, t, recordId, turn, offer, link, danceId } = await setup();
+  const proposal = await offer(link);
+  expect(proposal.context?.join(" ")).toContain("Dance");
+  const stored = await t.run(({ db }) => db.get("proposals", proposal.id));
+  expect(stored).not.toHaveProperty("context");
+  await expect(t.run(({ db }) => db.insert("proposals", {
+    ...turn, reason: "Copy", change: link, context: ["Completed · Dance"], versions: [], state: "declined",
+  } as never))).rejects.toThrow();
+  await alice.mutation(internal.coachTurns.finish, { ...turn, failed: false });
+  expect((await alice.query(api.coachTurns.receipt, turn))?.proposal?.context?.join(" ")).toContain("Dance");
+  await alice.mutation(api.activities.remove, { recordId, activityId: danceId, expectedVersion: 1 });
+  const receipt = await alice.query(api.coachTurns.receipt, turn);
+  expect(JSON.stringify(receipt)).not.toContain("Dance");
+  const rows = await t.run(({ db }) => db.query("proposals").collect());
+  expect(rows.every((row) => !("context" in row))).toBe(true);
+  await expect(alice.mutation(api.proposals.respond, { recordId, proposalId: proposal.id, decision: "accept" }))
+    .resolves.toMatchObject({ state: "stale" });
+});
+
+test("revisions can clear an agreed time and fallback", async () => {
+  const { t, offer, respond, summary, fridayId } = await setup();
+  await t.run(async ({ db }) => {
+    const row = await db.get("plannedActivities", fridayId);
+    await db.patch("plannedActivities", fridayId, { effective: { ...row!.effective, localTime: "08:00" } });
+  });
+  const proposal = await offer({ kind: "reviseActivity", plannedId: fridayId,
+    patch: { localTime: null, fallback: null } });
+  await expect(respond(proposal)).resolves.toMatchObject({ state: "applied" });
+  const planned = (await summary()).planned.find((row) => row.id === fridayId)!;
+  expect(planned.localTime).toBeUndefined();
+  expect(planned.fallback).toBeUndefined();
+});
+
+test("coach summary distinguishes an emptied plan from a missing plan", async () => {
+  const { alice, turn, offer, respond, fridayId, mondayId, wednesdayId, advance } = await setup();
+  for (const [index, plannedId] of [fridayId, mondayId, wednesdayId].entries()) {
+    const turnId = index === 0 ? turn.turnId : `remove-${index}`;
+    if (index) await advance(turnId);
+    await respond(await offer({ kind: "removePlannedActivity", plannedId }, turnId));
+  }
+  const latest = { ...turn, turnId: "remove-2", asOf: activity.date };
+  await expect(alice.query(internal.coachTurns.week, { ...latest, week })).resolves.toMatchObject({ hasPlan: true, planned: [] });
+  await expect(alice.query(internal.coachTurns.week, { ...latest, week: "2026-W52" })).resolves.toMatchObject({ hasPlan: false, planned: [] });
 });
 
 test("only the current turn can offer a change", async () => {
@@ -273,6 +319,9 @@ test("creates a validated plan, adds an open day, and retains the original and e
 test.each(["2026-12-18", "2026-12-21", "2026-12-28", "2027-01-04"])(
   "a change on %s in the original, effective, destination or linked week invalidates a move",
   async (date) => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    vi.setSystemTime(new Date("2027-01-05T18:00:00Z"));
     const { offer, advance, respond, fridayId, alice, recordId, link } = await setup();
     const { activityId } = await alice.mutation(api.activities.log, {
       recordId, submissionId: "other", activity: { ...activity, date: "2027-01-04" },
