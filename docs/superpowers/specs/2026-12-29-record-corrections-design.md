@@ -30,6 +30,10 @@ A **Remove link** card names the current planned and completed entries. Acceptin
 
 Use the current proposal confirmation and stale-card flow for all three changes. A client must identify the new kind of change it reviewed to accept it. A confirmation from an earlier app bundle or from a stale review cannot modify the record.
 
+### Prompt layout
+
+Give `prompts/coach-system.md` the H1 **Coach Jack system prompt** and the H2 **Operating instructions** before the opening instructions. Separate the opening topics into paragraphs with blank lines. Keep the date placeholders, instruction order, and later heading levels.
+
 ## Reflection management
 
 Show date-grouped saved reflections in **Week** for the selected week. List all reflections through pagination. Show the linked entry label when the entry still exists in the record. A reflection whose linked activity was removed remains an editable reflection.
