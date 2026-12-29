@@ -154,9 +154,13 @@ test("proposal review derives current activity details without storing copies", 
     activityId: danceId,
     expectedVersion: 1,
   });
+  const preview = () => alice.query(api.records.previewDeletion, { recordId });
+  const snapshot = await preview();
   const receipt = await alice.query(api.coachTurns.receipt, turn);
-  expect(JSON.stringify(receipt)).not.toContain("Dance");
+  expect(receipt?.proposal).toMatchObject({ state: "stale", context: [] });
   expect(receipt?.proposal?.review).toBeUndefined();
+  expect(await preview()).toEqual(snapshot);
+  expect(JSON.stringify(receipt)).not.toContain("Dance");
   const rows = await t.run(({ db }) => db.query("proposals").collect());
   expect(rows.every((row) => !("context" in row))).toBe(true);
   await expect(
@@ -1205,7 +1209,7 @@ test("reconsideration applies only the exact current refusal on approval", async
 });
 
 test("reconsideration checks the refusal again when review versions still match", async () => {
-  const { t, reconsider, refusals, respond, summary } =
+  const { alice, t, fresh, reconsider, refusals, respond, summary } =
     await setupReconsideration();
   const card = await reconsider();
   const [{ _id, _creationTime, ...refusal }] = await refusals();
@@ -1213,6 +1217,11 @@ test("reconsideration checks the refusal again when review versions still match"
     await db.delete("declinedSubstitutions", _id);
     return db.insert("declinedSubstitutions", refusal);
   });
+
+  await alice.mutation(internal.coachTurns.finish, { ...fresh, failed: true });
+  expect(
+    (await alice.query(api.coachTurns.receipt, fresh))?.proposal,
+  ).toMatchObject({ id: card.id, state: "stale", context: [] });
 
   expect((await respond(card, "accept", "reconsiderSubstitution")).state).toBe(
     "stale",
@@ -1340,23 +1349,6 @@ test.each(["completed", "planned", "record"] as const)(
     expect(await pairs()).toEqual(removed === "record" ? [] : unrelated);
   },
 );
-
-test("a stored refusal invalidates an ordinary card even with matching versions", async () => {
-  const { t, recordId, offer, respond, link } = await setup();
-  const card = await offer(link);
-  const { plannedId, activityId } = link;
-  // Backfilled refusals may coexist with cards that captured the same versions.
-  await t.run(async ({ db }) => {
-    const source = await db.query("coachTurns").first();
-    await db.insert("declinedSubstitutions", {
-      recordId,
-      plannedId,
-      activityId,
-      sourceTurnId: source!._id,
-    });
-  });
-  expect((await respond(card)).state).toBe("stale");
-});
 
 test("a typed refusal retry after reconsideration and unlink preserves the open decision", async () => {
   const { alice, t, turn, advance, recordId, link, respond, offer } =
@@ -1568,6 +1560,15 @@ test("backfill preserves the first intact decline and stales ordinary cards", as
   expect(await refusals()).toEqual([]);
   expect(await preview()).toEqual(before);
 
+  const current = { ...turn, turnId: "ordinary" };
+  await alice.mutation(internal.coachTurns.finish, {
+    ...current,
+    failed: false,
+  });
+  const read = async () =>
+    (await alice.query(api.coachTurns.receipt, current))?.proposal;
+  expect((await read())?.state).toBe("pending");
+
   const page = await backfill(false, null, 5);
   expect(page).toMatchObject({ isDone: false, eligible: 2, inserted: 2 });
   expect(await backfill(false, page.continueCursor)).toMatchObject({
@@ -1596,5 +1597,22 @@ test("backfill preserves the first intact decline and stales ordinary cards", as
   expect(await historicalRows()).toEqual(beforeHistory);
   expect(await version()).toBe(beforeVersion);
   expect(await preview()).toMatchObject({ revision: before.revision + 2 });
-  expect((await respond(ordinary)).state).toBe("stale");
+  const restored = await refusals();
+  const snapshot = await preview();
+  const stale = { id: ordinary.id, state: "stale", context: [] };
+  expect(await read()).toMatchObject(stale);
+  expect((await read())?.review).toBeUndefined();
+  expect(await advance("ordinary")).toMatchObject({
+    result: { proposal: stale },
+  });
+  expect(await preview()).toEqual(snapshot);
+  const decision = await respond(ordinary);
+  expect(decision).toEqual({ proposalId: ordinary.id, state: "stale" });
+  expect(await respond(ordinary)).toEqual(decision);
+  expect(await refusals()).toEqual(restored);
+  expect(await version()).toBe(beforeVersion);
+  expect(await preview()).toEqual({
+    ...snapshot,
+    revision: snapshot.revision + 1,
+  });
 });

@@ -119,14 +119,23 @@ function reviewFields(review: ProposalReviewLine[]) {
   return { context, ...(review.length > 0 && { review }) };
 }
 
+type Prepared = {
+  change: PlanChange;
+  review: ProposalReviewLine[];
+  weeks: Set<string>;
+  apply: (write: MutationCtx) => Promise<{
+    weeklyPlans?: number;
+    plannedActivities?: number;
+  }>;
+};
+
 // Resolve all dependencies in one place for both review and confirmation.
 // Only a successful confirmation invokes the returned write.
 async function prepare(
-  ctx: MutationCtx,
-  record: Doc<"records">,
+  ctx: QueryCtx,
+  recordId: RecordId,
   change: PlanChange,
-) {
-  const recordId = record._id;
+): Promise<Prepared> {
   const review: ProposalReviewLine[] = [];
   const weeks = new Set<string>();
   if (change.kind === "createWeek" || change.kind === "addActivity") {
@@ -154,12 +163,12 @@ async function prepare(
       change,
       review,
       weeks,
-      apply: async () => {
+      apply: async (write) => {
         const planId =
           existing?._id ??
-          (await ctx.db.insert("weeklyPlans", { recordId, week }));
+          (await write.db.insert("weeklyPlans", { recordId, week }));
         for (const activity of activities) {
-          await ctx.db.insert("plannedActivities", {
+          await write.db.insert("plannedActivities", {
             recordId,
             planId,
             original: activity,
@@ -200,8 +209,8 @@ async function prepare(
       change,
       review,
       weeks,
-      apply: async () => {
-        await ctx.db.delete("activityLinks", prior._id);
+      apply: async (write) => {
+        await write.db.delete("activityLinks", prior._id);
         return {};
       },
     };
@@ -264,15 +273,16 @@ async function prepare(
           : change,
       review,
       weeks,
-      apply: async () => {
-        if (prior) await ctx.db.delete("activityLinks", prior._id);
-        await ctx.db.insert("activityLinks", {
+      apply: async (write) => {
+        if (prior) await write.db.delete("activityLinks", prior._id);
+        await write.db.insert("activityLinks", {
           recordId,
           plannedId,
           activityId,
           decision,
         });
-        if (declineId) await ctx.db.delete("declinedSubstitutions", declineId);
+        if (declineId)
+          await write.db.delete("declinedSubstitutions", declineId);
         return {};
       },
     };
@@ -321,18 +331,18 @@ async function prepare(
     change,
     review,
     weeks,
-    apply: async () => {
+    apply: async (write) => {
       if (prior && (state !== "active" || change.kind === "unskipActivity"))
-        await ctx.db.delete("activityLinks", prior._id);
-      await ctx.db.patch("plannedActivities", plannedId, revision);
-      await ctx.db.insert("planRevisions", {
+        await write.db.delete("activityLinks", prior._id);
+      await write.db.patch("plannedActivities", plannedId, revision);
+      await write.db.insert("planRevisions", {
         recordId,
         plannedId,
         ...revision,
       });
       if (state === "removed") {
-        for await (const decline of declinesForPlan(ctx, recordId, plannedId))
-          await ctx.db.delete("declinedSubstitutions", decline._id);
+        for await (const decline of declinesForPlan(write, recordId, plannedId))
+          await write.db.delete("declinedSubstitutions", decline._id);
         return { plannedActivities: -1 };
       }
       return {};
@@ -340,45 +350,70 @@ async function prepare(
   };
 }
 
+function ordinarySubstitution(change: PlanChange) {
+  if (change.kind === "linkActivity" && change.basis === "substitution")
+    return { plannedId: change.plannedId, activityId: change.activityId };
+}
+
+const changedProposalErrors = new Set([
+  "STALE_SUBSTITUTION_DECLINE",
+  "INVALID_ACTIVITY",
+  "INVALID_PLANNED_ACTIVITY",
+  "PLAN_EXISTS",
+  "PLAN_REQUIRED",
+  "STALE_ACTIVITY_LINK",
+  "SKIPPED_ACTIVITY",
+  "ACTIVITY_ALREADY_LINKED",
+  "INVALID_FALLBACK",
+  "INCOMPATIBLE_LINK",
+  "INVALID_UNSKIP",
+]);
+
+async function assess(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  change: PlanChange,
+  versions?: Proposal["versions"],
+): Promise<Prepared | "refused" | "changed"> {
+  const substitution = ordinarySubstitution(change);
+  if (substitution && (await currentDecline(ctx, recordId, substitution)))
+    return "refused";
+  if (versions) {
+    const matches = await Promise.all(
+      versions.map(
+        async ({ week, version }) =>
+          ((await weekVersion(ctx, recordId, week))?.version ?? 0) === version,
+      ),
+    );
+    if (!matches.every(Boolean)) return "changed";
+  }
+  try {
+    return await prepare(ctx, recordId, change);
+  } catch (error) {
+    if (
+      versions &&
+      error instanceof ConvexError &&
+      typeof error.data === "string" &&
+      changedProposalErrors.has(error.data)
+    )
+      return "changed";
+    throw error;
+  }
+}
+
 async function view(
   ctx: QueryCtx,
   { _id, reason, change, state, versions, recordId }: Proposal,
 ): Promise<ProposalView> {
-  const review: ProposalReviewLine[] = [];
-  const valid =
-    state === "pending" &&
-    (
-      await Promise.all(
-        versions.map(
-          async ({ week, version }) =>
-            ((await weekVersion(ctx, recordId, week))?.version ?? 0) ===
-            version,
-        ),
-      )
-    ).every(Boolean);
-  if (valid && change.kind !== "createWeek" && change.kind !== "addActivity") {
-    const planned = await ctx.db.get("plannedActivities", change.plannedId);
-    if (planned?.recordId === recordId && planned.state !== "removed") {
-      review.push(plannedReview(planned));
-      const prior = await plannedLink(ctx, recordId, change.plannedId);
-      const previous =
-        prior && (await ctx.db.get("activities", prior.activityId));
-      if (previous?.recordId === recordId)
-        review.push(completedReview("Currently linked to", previous));
-      if (
-        change.kind === "linkActivity" ||
-        change.kind === "reconsiderSubstitution"
-      ) {
-        const completed = await ctx.db.get("activities", change.activityId);
-        if (completed?.recordId === recordId)
-          review.push(completedReview("Completed ·", completed));
-      }
-    }
-  }
-  return { id: _id, reason, ...reviewFields(review), change, state };
+  const card = { id: _id, reason, change };
+  if (state !== "pending") return { ...card, state, context: [] };
+  const assessment = await assess(ctx, recordId, change, versions);
+  if (typeof assessment === "string")
+    return { ...card, state: "stale", context: [] };
+  return { ...card, state, ...reviewFields(assessment.review) };
 }
 
-export async function pendingProposal(ctx: QueryCtx, turn: Doc<"coachTurns">) {
+async function storedPendingProposal(ctx: QueryCtx, turn: Doc<"coachTurns">) {
   const proposal =
     turn.proposalId && (await ctx.db.get("proposals", turn.proposalId));
   if (
@@ -387,8 +422,16 @@ export async function pendingProposal(ctx: QueryCtx, turn: Doc<"coachTurns">) {
     proposal.conversationId === turn.conversationId &&
     proposal.turnId === turn.turnId
   ) {
-    return view(ctx, proposal);
+    return proposal;
   }
+}
+
+export async function pendingProposal(
+  ctx: QueryCtx,
+  turn: Doc<"coachTurns">,
+): Promise<ProposalView | undefined> {
+  const proposal = await storedPendingProposal(ctx, turn);
+  if (proposal) return view(ctx, proposal);
 }
 
 async function close(
@@ -408,13 +451,8 @@ export async function retire(
   record: Doc<"records">,
   turn: Doc<"coachTurns">,
 ) {
-  const pending = await pendingProposal(ctx, turn);
-  if (pending) await close(ctx, record, pending.id, "retired");
-}
-
-function ordinarySubstitution(change: PlanChange) {
-  if (change.kind === "linkActivity" && change.basis === "substitution")
-    return { plannedId: change.plannedId, activityId: change.activityId };
+  const pending = await storedPendingProposal(ctx, turn);
+  if (pending) await close(ctx, record, pending._id, "retired");
 }
 
 export const offer = internalMutation({
@@ -426,10 +464,6 @@ export const offer = internalMutation({
   ): Promise<ProposalView> => {
     const { record, current } = await running(ctx, turn);
     if (!reason.trim()) throw new ConvexError("REASON_REQUIRED");
-    const substitution = ordinarySubstitution(requestedChange);
-    if (substitution && (await currentDecline(ctx, record._id, substitution))) {
-      throw new ConvexError("SUBSTITUTION_DECLINED");
-    }
     if (current.proposalId) {
       const previous = await ctx.db.get("proposals", current.proposalId);
       const change =
@@ -449,11 +483,12 @@ export const offer = internalMutation({
       }
       return view(ctx, previous);
     }
-    const { change, review, weeks } = await prepare(
-      ctx,
-      record,
-      requestedChange,
-    );
+    const assessment = await assess(ctx, record._id, requestedChange);
+    if (assessment === "refused")
+      throw new ConvexError("SUBSTITUTION_DECLINED");
+    if (assessment === "changed")
+      throw new Error("New proposal has no saved versions");
+    const { change, review, weeks } = assessment;
     const versions = await Promise.all(
       [...weeks].map(async (week) => ({
         week,
@@ -504,12 +539,6 @@ export const respond = mutation({
     const { change } = proposal;
     const substitution = ordinarySubstitution(change);
     if (
-      decision === "decline" &&
-      !substitution &&
-      change.kind !== "reconsiderSubstitution"
-    )
-      return close(ctx, record, proposalId, "declined");
-    if (
       decision === "accept" &&
       (change.kind === "unskipActivity" ||
         change.kind === "unlinkActivity" ||
@@ -518,48 +547,29 @@ export const respond = mutation({
     ) {
       throw new ConvexError("PROPOSAL_REVIEW_REQUIRED");
     }
-    if (substitution && (await currentDecline(ctx, recordId, substitution)))
+    const assessment = await assess(ctx, recordId, change, proposal.versions);
+    if (assessment === "refused")
       return close(ctx, record, proposalId, "stale");
-    for (const { week, version } of proposal.versions) {
-      if (
-        ((await weekVersion(ctx, recordId, week))?.version ?? 0) !== version
-      ) {
-        return close(
-          ctx,
-          record,
-          proposalId,
-          decision === "decline" ? "declined" : "stale",
-        );
-      }
-    }
-    if (decision === "decline" && substitution) {
-      await rememberDecline(ctx, recordId, substitution, turn._id);
-      return close(ctx, record, proposalId, "declined");
-    }
-    const { apply, weeks } = await prepare(ctx, record, change).catch(
-      (error: unknown) => {
-        if (
-          error instanceof ConvexError &&
-          error.data === "STALE_SUBSTITUTION_DECLINE"
-        )
-          return { apply: null, weeks: [] };
-        throw error;
-      },
-    );
-    if (!apply)
+    if (assessment === "changed")
       return close(
         ctx,
         record,
         proposalId,
         decision === "decline" ? "declined" : "stale",
       );
-    if (decision === "decline" && change.kind === "reconsiderSubstitution") {
-      const result = await rememberDecline(ctx, recordId, change, turn._id);
-      // A fresh decision still invalidates competing cards if the stored refusal stays as-is.
-      if (result !== "declined") await bumpWeeks(ctx, recordId, weeks);
+    if (decision === "decline") {
+      if (substitution) {
+        await rememberDecline(ctx, recordId, substitution, turn._id);
+      } else if (change.kind === "reconsiderSubstitution") {
+        const result = await rememberDecline(ctx, recordId, change, turn._id);
+        // A fresh decision still invalidates competing cards if the stored refusal stays as-is.
+        if (result !== "declined")
+          await bumpWeeks(ctx, recordId, assessment.weeks);
+      }
       return close(ctx, record, proposalId, "declined");
     }
-    const counts = await apply();
+    const { apply, weeks } = assessment;
+    const counts = await apply(ctx);
     await bumpWeeks(ctx, recordId, weeks);
     await recomputeDue(ctx, recordId, Date.now());
     return close(ctx, record, proposalId, "applied", counts);
