@@ -1587,6 +1587,116 @@ test("live verification sanitizes gateway failures and rejects empty replies", a
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 
+async function refusedPair() {
+  const { t, alice, turn, send } = await setup();
+  const { fridayId, danceId, mondayId, indoorId } = await seedWeek45(
+    t,
+    turn.recordId,
+  );
+  const pair = { plannedId: fridayId, activityId: danceId };
+  const other = { plannedId: mondayId, activityId: indoorId };
+  script({ name: "declineSubstitution", args: pair }, "Kept separate.");
+  await send("Keep the dance separate from the walk.");
+  const refusal = await t.run(({ db }) =>
+    db.query("declinedSubstitutions").unique(),
+  );
+  if (!refusal) throw new Error("Missing fixture refusal");
+  const offer = (declineId?: string, target = pair) => ({
+    name: "offer",
+    args: {
+      reason: "Revisit this pair",
+      change: { kind: "reconsiderSubstitution", ...target, declineId },
+    },
+  });
+  const revisit = () =>
+    send("Reconsider counting that dance instead of the walk.", {
+      ...turn,
+      turnId: "second",
+    });
+  return { t, alice, turn, pair, other, refusal, offer, revisit };
+}
+
+test("a continued week read exposes only the declined pair to the model", async () => {
+  const { alice, turn, pair, refusal } = await refusedPair();
+  const scope = { ...turn, conversationId: "draft" };
+  const reads = [{ ...summary, name: "readWeek" as const }];
+  const messages = [
+    { role: "user" as const, content: "Log and review my week." },
+  ];
+  script({ name: log.name, args: { activities: [walk], reads } }, "Review.");
+  await alice.action(api.coach.sendTurn, {
+    ...scope,
+    sequence: 1,
+    consentVersion: 1,
+    messages,
+  });
+  await alice.mutation(api.coachTurns.confirmActivities, {
+    ...scope,
+    activities: [walk],
+  });
+  const fetch = script(summary, "Done.");
+  await alice.action(api.coach.continueAfterSave, {
+    ...scope,
+    reads,
+    messages,
+  });
+  const body = String(fetch.mock.calls[1][1].body);
+  expect(body).not.toContain(refusal._id);
+  expect(
+    JSON.parse(JSON.parse(body).messages.at(-1).content).declinedSubstitutions,
+  ).toEqual([pair]);
+});
+
+test.each([undefined, "invalid"])(
+  "reconsideration uses the refusal read this turn even with model declineId %s",
+  async (modelId) => {
+    const { pair, refusal, offer, revisit } = await refusedPair();
+    script(summary, offer(modelId), "Please review.");
+    expect((await revisit()).proposal).toMatchObject({
+      state: "pending",
+      change: {
+        kind: "reconsiderSubstitution",
+        ...pair,
+        declineId: refusal._id,
+      },
+    });
+  },
+);
+
+test("a model-supplied refusal cannot replace this turn's week read", async () => {
+  const { refusal, offer, revisit } = await refusedPair();
+  script(offer(refusal._id), "No review.");
+  expect((await revisit()).proposal).toBeUndefined();
+});
+
+test.each(["plannedId", "activityId"] as const)(
+  "reconsideration rejects a different %s from the refusal read",
+  async (field) => {
+    const { pair, other, offer, revisit } = await refusedPair();
+    script(
+      summary,
+      offer(undefined, { ...pair, [field]: other[field] }),
+      "No review.",
+    );
+    expect((await revisit()).proposal).toBeUndefined();
+  },
+);
+
+test("a refusal replaced between read and offer requires another review", async () => {
+  const { t, refusal, offer, revisit } = await refusedPair();
+  const fetch = script(summary, offer(), "No review.");
+  const next = fetch.getMockImplementation()!;
+  fetch.mockImplementationOnce(next).mockImplementationOnce(async (...args) => {
+    const { _id, _creationTime, ...fields } = refusal;
+    await t.run(async ({ db }) => {
+      await db.delete("declinedSubstitutions", _id);
+      await db.insert("declinedSubstitutions", fields);
+    });
+    return next(...args);
+  });
+  expect((await revisit()).proposal).toBeUndefined();
+});
+
 test("an exact typed refusal is idempotent and leaves an incompatible link intact", async () => {
   const { t, alice, turn, send } = await setup();
   const { recordId } = turn;
@@ -1621,9 +1731,7 @@ test("an exact typed refusal is idempotent and leaves an incompatible link intac
   const read = script(summary, "Here is your plan.");
   await send("Review my week.", { ...turn, conversationId: "new" });
   const weekResult = JSON.parse(toolResult(read));
-  expect(weekResult.declinedSubstitutions).toEqual([
-    { plannedId, activityId, declineId: expect.any(String) },
-  ]);
+  expect(weekResult.declinedSubstitutions).toEqual([{ plannedId, activityId }]);
 
   const linked = { plannedId: mondayId, activityId: indoorId };
   await t.run(async ({ db }) => {

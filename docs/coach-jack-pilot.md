@@ -4,16 +4,14 @@ Run hosted acceptance on a dedicated Convex cloud development deployment with fi
 
 ## Verify locally
 
-From the repository root, run the same commands as the PR checks:
+Follow the [contributor checks](../CONTRIBUTING.md), then install Chromium and run local browser acceptance:
 
 ```sh
-npm ci
-npm run verify
 npx playwright install --with-deps chromium
 npm run acceptance:local
 ```
 
-`verify` covers the deterministic Convex and web tests, TypeScript, and the frontend build. `acceptance:local` starts a fresh loopback-only Convex backend, stages the app, and runs both Chromium smoke paths without hosted settings. Its first run may download the local Convex backend. To troubleshoot only staging, run `npm run verify:acceptance`.
+`acceptance:local` starts a fresh loopback-only Convex backend, stages the app, and runs both Chromium smoke paths without hosted settings. Its first run may download the local Convex backend. To troubleshoot only staging, run `npm run verify:acceptance`.
 
 Run `acceptance:local` on Linux or macOS; the disposable backend uses loopback ports. The PR workflow runs it on Ubuntu.
 

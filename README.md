@@ -15,7 +15,7 @@ npm ci
 npm run verify
 ```
 
-Verification runs the deterministic web and Convex tests, type-checks the app and smoke tests, and builds the frontend. The tests use fictional records, a mocked model gateway, and fake mail. They require no Convex account, Google session, Kilo key, or Resend key.
+See [contributor checks](CONTRIBUTING.md) for what verification covers and additional test commands. The checks require no Convex account, Google session, Kilo key, or Resend key.
 
 For interactive development, follow the [local route setup](docs/coach-jack-pilot.md#verify-locally) to run Convex and Vite. The anonymous local Convex deployment needs no access token.
 

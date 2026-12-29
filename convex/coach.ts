@@ -36,6 +36,7 @@ import {
 import { sameSelection, type ModelSelection } from "./records";
 import { turnFields } from "./schema";
 import type { Turn } from "./turnAccess";
+import type { readCoachWeek } from "./weekly";
 
 const text = z.string().trim().min(1);
 const minutes = z.number().int().positive();
@@ -71,7 +72,6 @@ const change = z.discriminatedUnion("kind", [
     kind: z.literal("reconsiderSubstitution"),
     plannedId,
     activityId: text,
-    declineId: text,
   }),
   z.object({ kind: z.literal("removePlannedActivity"), plannedId }),
   z.object({
@@ -97,6 +97,15 @@ type DraftState = {
   invalid?: boolean;
   offered?: boolean;
 };
+
+function modelWeek(week: Awaited<ReturnType<typeof readCoachWeek>>) {
+  return {
+    ...week,
+    declinedSubstitutions: week.declinedSubstitutions.map(
+      ({ plannedId, activityId }) => ({ plannedId, activityId }),
+    ),
+  };
+}
 
 function coachTools(
   ctx: ActionCtx,
@@ -128,6 +137,23 @@ function coachTools(
   }
 
   const facts = internal.coachingFacts;
+  // A refusal identifies the decision we read, even if another tab replaces it.
+  // Keep that identity inside the turn and let the model select only the pair.
+  type Reconsideration = Extract<
+    PlanChange,
+    { kind: "reconsiderSubstitution" }
+  >;
+  const refusals = new Map<string, Reconsideration>();
+  const pairKey = (pair: { plannedId: string; activityId: string }) =>
+    JSON.stringify([pair.plannedId, pair.activityId]);
+
+  function resolveChange(input: z.infer<typeof change>): PlanChange {
+    if (input.kind !== "reconsiderSubstitution") return input as PlanChange;
+    const refusal = refusals.get(pairKey(input));
+    if (!refusal) throw new ConvexError("STALE_SUBSTITUTION_DECLINE");
+    return refusal;
+  }
+
   return {
     eligibleReminders: operation(z.object({}), () =>
       ctx.runQuery(internal.reminders.eligible, turn),
@@ -137,9 +163,20 @@ function coachTools(
       (input) =>
         ctx.runMutation(internal.reminders.postpone, { ...input, ...turn }),
     ),
-    readWeek: operation(week, (input) =>
-      ctx.runQuery(internal.coachTurns.week, { ...input, asOf, ...turn }),
-    ),
+    readWeek: operation(week, async (input) => {
+      const result = await ctx.runQuery(internal.coachTurns.week, {
+        ...input,
+        asOf,
+        ...turn,
+      });
+      for (const pair of result.declinedSubstitutions) {
+        refusals.set(pairKey(pair), {
+          kind: "reconsiderSubstitution",
+          ...pair,
+        });
+      }
+      return modelWeek(result);
+    }),
     readProgress: operation(
       z.object({
         start: text,
@@ -236,7 +273,7 @@ function coachTools(
       const result = await ctx.runMutation(internal.proposals.offer, {
         ...turn,
         reason: input.reason,
-        change: input.change as PlanChange,
+        change: resolveChange(input.change),
       });
       return { proposalId: result.id, state: result.state };
     }),
@@ -499,7 +536,7 @@ function continuationTools(
         index,
       });
       completed.add(index);
-      return facts;
+      return "declinedSubstitutions" in facts ? modelWeek(facts) : facts;
     } catch {
       claimed.delete(index);
       return { error: "OPERATION_UNAVAILABLE" };

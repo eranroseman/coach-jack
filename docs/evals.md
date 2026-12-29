@@ -90,7 +90,7 @@ Run these separately from the record cases and use the same rubric. If the coach
 
 ## Release case inventory
 
-The opt-in `--prompt-evals` diagnostic requires every case below. The reminder postponement case remains deferred under issue #6. A missing observation blocks the diagnostic. Private turn projections stay on the disposable backend until the runner reads and purges them. Upstream response IDs alone do not establish provider identity.
+The opt-in `--prompt-evals` diagnostic requires every case below. The [inventory test](../scripts/prompt-evals.test.mts) checks these IDs against the executable catalog. The reminder postponement case remains deferred under issue #6. A missing observation blocks the diagnostic. Private turn projections stay on the disposable backend until the runner reads and purges them. Upstream response IDs alone do not establish provider identity.
 
 | Case ID                         | Required evidence                                                                               |
 | ------------------------------- | ----------------------------------------------------------------------------------------------- |
