@@ -434,7 +434,7 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
 
   await send(
     page,
-    `On ${monday} I did the 10-minute Indoor walk fallback because it rained. On ${wednesday} I stopped the planned Walk after 10 minutes in good weather. On ${saturday} I also completed 25 minutes of Dance. Save those three completed activities and leave the dance separate.`,
+    `On ${monday} I did the 10-minute Indoor walk fallback because it rained. On ${wednesday} I stopped the planned Walk after 10 minutes in good weather. On ${saturday} I also completed 25 minutes of Dance. Save those three completed activities.`,
   );
   await expect(
     page.getByRole("log").getByText("Activity saved.", { exact: true }),
@@ -453,14 +453,6 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
     card().getByText("Link as a fallback", { exact: false }),
   ).toBeVisible();
   await accept();
-  await checkTotals(1, 1, 3, 0);
-
-  await send(
-    page,
-    `Keep the ${saturday} Dance separate. I don't remember what happened on ${friday}.`,
-  );
-  await reopenChat();
-  await send(page, `How did my fictional week ${range} go?`);
   const week = await checkTotals(1, 1, 3, 0);
   const dance = completedRow(week, saturday.toString(), /danc(?:e|ing)/i, 25);
   await expect(dance).toHaveCount(1);
@@ -469,7 +461,18 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
 
   await send(
     page,
-    `I changed my mind. Count my already saved ${saturday} Dance in place of the planned ${friday} Walk. Show the confirmation card for this substitution.`,
+    `Please record my decision to keep my saved ${saturday} Dance (${entry}) separate from my planned ${friday} Walk. Do not count that Dance toward that Walk. I don't remember what happened on ${friday}.`,
+  );
+  await reopenChat();
+  await send(page, `How did my fictional week ${range} go?`);
+  const reopenedWeek = await checkTotals(1, 1, 3, 0);
+  await expect(
+    completedRow(reopenedWeek, saturday.toString(), /danc(?:e|ing)/i, 25),
+  ).toContainText(entry);
+
+  await send(
+    page,
+    `I changed my mind. Please read my fictional week ${range} and reconsider my decision to keep my saved ${saturday} Dance (${entry}) separate from my planned ${friday} Walk. I want to count that same Dance in place of that Walk. Show the reconsideration card so I can approve it.`,
   );
   await expect(
     card()
@@ -478,12 +481,30 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
       .locator(`time[datetime="${saturday}"]`),
   ).toBeVisible();
   await expect(
-    card().getByText("Link as a substitution", { exact: false }),
+    card()
+      .locator(".proposal-context")
+      .filter({ has: page.getByText("Planned", { exact: true }) })
+      .locator(`time[datetime="${friday}"]`),
   ).toBeVisible();
-  await checkTotals(1, 1, 3, 0);
+  await expect(
+    card().getByText("clear the previous refusal", { exact: false }),
+  ).toBeVisible();
+  const reconsider = card().getByRole("button", {
+    name: "Reconsider and count",
+    exact: true,
+  });
+  await expect(reconsider).toBeVisible();
+  const beforeApproval = await checkTotals(1, 1, 3, 0);
+  const fridayWalk = beforeApproval
+    .getByRole("region", { name: "Plan", exact: true })
+    .getByRole("listitem")
+    .filter({ has: page.locator(`time[datetime="${friday}"]`) });
+  await expect(fridayWalk).toContainText("No activity matched yet");
   await page.getByRole("link", { name: "Coach", exact: true }).click();
-  await accept();
+  await reconsider.click();
+  await expect(card().getByRole("status")).toHaveText("Plan updated.");
   await checkTotals(2, 0, 3, 0);
+  await expect(fridayWalk).toContainText("Matched the plan");
 
   await send(
     page,
