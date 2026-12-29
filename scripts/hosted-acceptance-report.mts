@@ -1,3 +1,17 @@
+export const hostedCaseStatuses = [
+  "passed",
+  "failed",
+  "timedOut",
+  "skipped",
+  "interrupted",
+] as const;
+
+export type HostedCase = {
+  id: string;
+  status: (typeof hostedCaseStatuses)[number];
+  durationMs: number;
+};
+
 type Result = {
   status: string;
   duration?: number;
@@ -24,6 +38,30 @@ function* cases(
     }
     yield* cases(suite.suites ?? []);
   }
+}
+
+export function projectRequiredCases(
+  suites: Suite[],
+  required: readonly string[],
+): HostedCase[] {
+  const projected: HostedCase[] = [];
+  for (const { spec, result } of cases(suites)) {
+    if (!required.includes(spec.title)) continue;
+    const status = hostedCaseStatuses.find(
+      (status) => status === result?.status,
+    );
+    const durationMs = result?.duration;
+    if (
+      !status ||
+      typeof durationMs !== "number" ||
+      !Number.isFinite(durationMs) ||
+      durationMs < 0
+    ) {
+      throw new Error("Invalid required hosted browser case result.");
+    }
+    projected.push({ id: spec.title, status, durationMs });
+  }
+  return projected;
 }
 
 export function requiredBrowserCasesPassed(

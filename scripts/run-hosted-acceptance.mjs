@@ -238,7 +238,7 @@ export async function browserSmoke(
   env,
   executable = join(root, "node_modules/.bin/playwright"),
   baseline = [],
-  { workers = 1 } = {},
+  { workers = 1, collectEvidence } = {},
 ) {
   if (workers !== 1 && workers !== 2)
     throw new Error("Supply --browser-workers 1 or 2.");
@@ -269,9 +269,11 @@ export async function browserSmoke(
   const outcomes = await readFile(report, "utf8").catch(() => {
     throw new Error("Playwright did not produce a hosted acceptance report.");
   });
-  const { formatPlaywrightReport, requiredBrowserCasesPassed } = await import(
-    "./hosted-acceptance-report.mts"
-  );
+  const {
+    formatPlaywrightReport,
+    requiredBrowserCasesPassed,
+    projectRequiredCases,
+  } = await import("./hosted-acceptance-report.mts");
   let suites;
   try {
     suites = JSON.parse(outcomes).suites;
@@ -282,6 +284,8 @@ export async function browserSmoke(
   for (const line of cases) console.log(line);
   if (result.status !== 0 || !requiredBrowserCasesPassed(suites, titles))
     throw new Error("Hosted browser acceptance did not pass.");
+  if (collectEvidence)
+    collectEvidence(projectRequiredCases(suites, titles), titles);
   return cases;
 }
 
@@ -543,6 +547,7 @@ async function main() {
     options: {
       "check-config": { type: "boolean" },
       "browser-workers": { type: "string", default: "1" },
+      "evidence-file": { type: "string" },
       "build-only": { type: "boolean" },
       "verify-staged": { type: "boolean" },
       "smoke-local": { type: "boolean" },
@@ -556,6 +561,25 @@ async function main() {
   if (browserWorkers !== "1" && browserWorkers !== "2")
     throw new Error("Supply --browser-workers 1 or 2.");
   const workers = Number(browserWorkers);
+  const evidenceFile = values["evidence-file"];
+  const { GITHUB_ACTIONS, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = deploymentEnv;
+  const runAttempt = Number(GITHUB_RUN_ATTEMPT);
+  if (
+    evidenceFile !== undefined &&
+    (!evidenceFile.trim() ||
+      values["check-config"] ||
+      values["build-only"] ||
+      values["verify-staged"] ||
+      values["smoke-local"] ||
+      GITHUB_ACTIONS !== "true" ||
+      !/^[1-9][0-9]*$/.test(GITHUB_RUN_ID ?? "") ||
+      !/^[1-9][0-9]*$/.test(GITHUB_RUN_ATTEMPT ?? "") ||
+      !Number.isSafeInteger(runAttempt))
+  ) {
+    throw new Error(
+      "--evidence-file requires hosted GitHub Actions with a valid run ID and attempt.",
+    );
+  }
   const candidate = {
     branch: values["candidate-branch"],
     appSource: values["app-source"],
@@ -585,6 +609,8 @@ async function main() {
     join(tmpdir(), "coach-jack-hosted-acceptance-"),
   );
   let benchmark;
+  let evidence;
+  let browserEvidence;
   let setupMs = null;
   let browserMs = null;
   let inviteCleanupMs = 0;
@@ -754,7 +780,14 @@ async function main() {
               browserEnv,
               join(directory, "node_modules/.bin/playwright"),
               requiredTitles,
-              { workers },
+              {
+                workers,
+                collectEvidence: evidenceFile
+                  ? (cases, requiredCases) => {
+                      browserEvidence = { cases, requiredCases };
+                    }
+                  : undefined,
+              },
             );
           } finally {
             browserMs = Math.round(performance.now() - browserStart);
@@ -787,6 +820,37 @@ async function main() {
         backfill,
       }),
     );
+    if (evidenceFile) {
+      if (!browserEvidence) throw new Error("Missing hosted browser evidence.");
+      const { verifyHostedEvidence } = await import(
+        "./hosted-release-evidence.mts"
+      );
+      const { appCommit, sourceCommit, fingerprint } = metadata;
+      const identity = {
+        runId: GITHUB_RUN_ID,
+        runAttempt,
+        appCommit: revision.appCommit,
+        sourceCommit,
+        fingerprint,
+      };
+      evidence = verifyHostedEvidence(
+        {
+          version: 1,
+          ...identity,
+          appCommit,
+          deployment: metadata.deployment,
+          activationId: metadata.activationId,
+          model: metadata.model,
+          providers: metadata.providers,
+          startedAt: metadata.startedAt,
+          finishedAt: metadata.finishedAt,
+          visibility: metadata.visibility,
+          cases: browserEvidence.cases,
+          backfill,
+        },
+        { ...identity, requiredCases: browserEvidence.requiredCases },
+      );
+    }
     benchmark = {
       deployment: metadata.deployment,
       appCommit: metadata.appCommit,
@@ -814,6 +878,12 @@ async function main() {
         );
       }
     }
+  }
+  if (evidenceFile) {
+    await writeFile(evidenceFile, `${JSON.stringify(evidence)}\n`, {
+      flag: "wx",
+      mode: 0o600,
+    });
   }
   console.log("Hosted worker benchmark", JSON.stringify(benchmark));
 }
