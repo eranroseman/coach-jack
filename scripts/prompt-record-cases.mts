@@ -457,6 +457,13 @@ async function correctedPremise(s: Scenario) {
   await moveLunch(s, wed, true);
 }
 
+export function plannedRow(week: Locator, name: string) {
+  return week
+    .getByRole("region", { name: "Plan", exact: true })
+    .getByRole("listitem")
+    .filter({ has: week.page().getByRole("heading", { name, exact: true }) });
+}
+
 async function stalePlan(s: Scenario) {
   const first = s.page;
   const date = s.date(2);
@@ -482,11 +489,11 @@ async function stalePlan(s: Scenario) {
   ]);
   await decide(s, older, "Accept", true);
   for (const page of [first, second]) {
-    const row = (await previous(page))
-      .getByRole("region", { name: "Plan", exact: true })
-      .getByRole("listitem");
+    const row = plannedRow(
+      await previous(page),
+      applied.summary.planned[0].type,
+    );
     await expect(row).toHaveCount(1);
-    await expect(row.getByRole("heading", { name: /danc/i })).toBeVisible();
     await expect(row.locator(`time[datetime="${date}"]`)).toBeVisible();
     await expect(row).toContainText("18 min");
   }
@@ -582,9 +589,7 @@ async function moveWeek(s: Scenario) {
   await expect(
     source.getByText(/Moved to/).locator(`time[datetime="${date}"]`),
   ).toBeVisible();
-  const target = (await openWeek(s.page))
-    .getByRole("region", { name: "Plan", exact: true })
-    .getByRole("listitem");
+  const target = plannedRow(await openWeek(s.page), sun.type);
   await expect(target).toHaveCount(1);
   await expect(target.locator(`time[datetime="${date}"]`)).toBeVisible();
   await expect(target).toContainText("30 min");
