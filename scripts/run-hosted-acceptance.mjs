@@ -292,14 +292,19 @@ async function readRequiredTitles(directory) {
     join(directory, "e2e/required-cases.json"),
     "utf8",
   ).then(JSON.parse);
+  validateRequiredTitles(titles);
+  return titles;
+}
+
+function validateRequiredTitles(titles, allowEmpty = false) {
   if (
     !Array.isArray(titles) ||
-    titles.length === 0 ||
+    (!allowEmpty && titles.length === 0) ||
+    new Set(titles).size !== titles.length ||
     !titles.every((title) => typeof title === "string" && title.trim())
   ) {
     throw new Error("Invalid required hosted browser cases.");
   }
-  return titles;
 }
 
 export async function browserSmoke(
@@ -311,6 +316,7 @@ export async function browserSmoke(
 ) {
   if (workers !== 1 && workers !== 2)
     throw new Error("Supply --browser-workers 1 or 2.");
+  validateRequiredTitles(baseline, true);
   const titles = [
     ...new Set([...baseline, ...(await readRequiredTitles(directory))]),
   ];
@@ -338,24 +344,24 @@ export async function browserSmoke(
   const outcomes = await readFile(report, "utf8").catch(() => {
     throw new Error("Playwright did not produce a hosted acceptance report.");
   });
-  const {
-    formatPlaywrightReport,
-    requiredBrowserCasesPassed,
-    projectRequiredCases,
-  } = await import("./hosted-acceptance-report.mts");
+  const { assessBrowserCases } = await import("./hosted-acceptance-report.mts");
   let suites;
   try {
     suites = JSON.parse(outcomes).suites;
   } catch {
     throw new Error("Invalid Playwright report.");
   }
-  const cases = formatPlaywrightReport(suites, titles);
-  for (const line of cases) console.log(line);
-  if (result.status !== 0 || !requiredBrowserCasesPassed(suites, titles))
+  const { passed, retries, lines, cases } = assessBrowserCases(suites, titles);
+  for (const line of lines) console.log(line);
+  if (retries > 0) console.log(`Required browser retries ${retries}`);
+  if (result.status !== 0 || !passed)
     throw new Error("Hosted browser acceptance did not pass.");
-  if (collectEvidence)
-    collectEvidence(projectRequiredCases(suites, titles), titles);
-  return cases;
+  if (collectEvidence) {
+    if (cases === null)
+      throw new Error("Invalid required hosted browser case result.");
+    collectEvidence(cases, titles);
+  }
+  return lines;
 }
 
 function scope() {

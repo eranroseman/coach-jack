@@ -9,7 +9,7 @@ import { parseEnv } from "node:util";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { preview } from "vite";
-import { requiredBrowserCasesPassed } from "./hosted-acceptance-report.mts";
+import { assessBrowserCases } from "./hosted-acceptance-report.mts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const failure = "Local acceptance did not pass.";
@@ -203,7 +203,7 @@ export async function runLocalAcceptance({
   process.once("SIGINT", interrupt);
   process.once("SIGTERM", interrupt);
   try {
-    await withLocalServices(async (register) => {
+    const retries = await withLocalServices(async (register) => {
       const cliHome = join(directory, "cli-home");
       const cache = join(cliHome, ".cache", "convex");
       await mkdir(cache, { recursive: true });
@@ -334,11 +334,13 @@ export async function runLocalAcceptance({
         signal,
       );
       const { suites } = JSON.parse(await readFile(report, "utf8"));
-      if (!requiredBrowserCasesPassed(suites, requiredCases))
-        throw new Error(failure);
+      const assessment = assessBrowserCases(suites, requiredCases);
+      if (!assessment.passed) throw new Error(failure);
       signal.throwIfAborted();
+      return assessment.retries;
     });
     for (const title of requiredCases) console.log(`passed ${title}`);
+    if (retries > 0) console.log(`Required browser retries ${retries}`);
   } catch {
     throw new Error(failure);
   } finally {

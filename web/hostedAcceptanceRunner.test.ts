@@ -552,7 +552,7 @@ test("a successful browser process must pass every required case in the candidat
     const executable = join(directory, "fake-playwright");
     await writeFile(
       executable,
-      '#!/bin/sh\nprintf "%s" "$REPORT" > "$PLAYWRIGHT_JSON_OUTPUT_FILE"\n',
+      `#!/bin/sh\nprintf "%s" "$REPORT" > "$PLAYWRIGHT_JSON_OUTPUT_FILE"\nexit "\${EXIT_CODE:-0}"\n`,
       { mode: 0o700 },
     );
     await mkdir(join(directory, "e2e"));
@@ -584,6 +584,58 @@ test("a successful browser process must pass every required case in the candidat
     specs.shift();
     await expect(run()).rejects.toThrow(/did not pass/);
   } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("hosted retries stay separate from evidence and cannot mask duplicate tests", async () => {
+  const { browserSmoke } = await import(runnerPath);
+  const directory = await mkdtemp(join(tmpdir(), "acceptance-report-"));
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  try {
+    const executable = join(directory, "fake-playwright");
+    await writeFile(
+      executable,
+      `#!/bin/sh\nprintf "%s" "$REPORT" > "$PLAYWRIGHT_JSON_OUTPUT_FILE"\nexit "\${EXIT_CODE:-0}"\n`,
+      { mode: 0o700 },
+    );
+    await mkdir(join(directory, "e2e"));
+    const manifest = join(directory, "e2e/required-cases.json");
+    const save = (titles: string[]) =>
+      writeFile(manifest, JSON.stringify(titles));
+    const results = [
+      { status: "failed", errors: [{ message: "private-sentinel" }] },
+      { status: "passed", duration: 7 },
+    ];
+    const spec = { title: "week", tests: [{ results }] };
+    const collectEvidence = vi.fn();
+    const check = (specs = [spec], EXIT_CODE = "0", baseline = ["week"]) =>
+      browserSmoke(
+        directory,
+        { REPORT: JSON.stringify({ suites: [{ specs }] }), EXIT_CODE },
+        executable,
+        baseline,
+        { collectEvidence },
+      );
+    await save(["week"]);
+    expect(await check()).toEqual(["passed week 7ms"]);
+    expect(collectEvidence).toHaveBeenCalledWith(
+      [{ id: "week", status: "passed", durationMs: 7 }],
+      ["week"],
+    );
+    expect(log).toHaveBeenCalledWith("Required browser retries 1");
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private-sentinel");
+    await expect(check([spec, spec])).rejects.toThrow(/did not pass/);
+    await expect(check([spec], "1")).rejects.toThrow(/did not pass/);
+    await expect(check([spec], "0", ["week", "week"])).rejects.toThrow(
+      /Invalid required/,
+    );
+    await expect(check([spec], "0", [" "])).rejects.toThrow(/Invalid required/);
+    await save(["week", "week"]);
+    await expect(check()).rejects.toThrow(/Invalid required/);
+    expect(collectEvidence).toHaveBeenCalledTimes(1);
+  } finally {
+    log.mockRestore();
     await rm(directory, { recursive: true, force: true });
   }
 });

@@ -109,42 +109,6 @@ export function assessBrowserCases(
   };
 }
 
-export function projectRequiredCases(
-  suites: Suite[],
-  required: readonly string[],
-): HostedCase[] {
-  const projected = assessBrowserCases(suites, required).cases;
-  if (projected === null) {
-    throw new Error("Invalid required hosted browser case result.");
-  }
-  return projected;
-}
-
-export function requiredBrowserCasesPassed(
-  suites: Suite[],
-  requiredTitles: readonly string[],
-): boolean {
-  const remaining = new Set(requiredTitles);
-  for (const { spec, result } of cases(suites)) {
-    if (!requiredTitles.includes(spec.title)) continue;
-    if (result?.status !== "passed") return false;
-    remaining.delete(spec.title);
-  }
-  return remaining.size === 0;
-}
-
-export function formatPlaywrightReport(
-  suites: Suite[],
-  titles?: readonly string[],
-): string[] {
-  const lines: string[] = [];
-  for (const current of cases(suites)) {
-    if (titles && !titles.includes(current.spec.title)) continue;
-    appendCaseLines(lines, current, current.result?.status);
-  }
-  return lines;
-}
-
 function appendCaseLines(
   lines: string[],
   { spec, result }: TestCase,
