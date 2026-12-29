@@ -571,7 +571,7 @@ test("show more loads the next page and a week change closes the old editor", as
     );
   } finally {
     await act(async () => root.unmount());
-    usePaginatedQuery.mockClear();
+    usePaginatedQuery.mockReset();
     vi.useRealTimers();
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
   }

@@ -228,6 +228,14 @@ export default defineSchema({
     sequence: v.optional(v.number()),
     state: v.optional(turnState),
     activityIds: v.optional(v.array(v.id("activities"))),
+    declineReceipts: v.optional(
+      v.array(
+        v.object({
+          plannedId: v.id("plannedActivities"),
+          activityId: v.id("activities"),
+        }),
+      ),
+    ),
     proposalId: v.optional(v.id("proposals")),
   })
     .index("by_turn", ["recordId", "conversationId", "turnId"])

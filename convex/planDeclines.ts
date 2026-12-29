@@ -118,12 +118,24 @@ export const decline = internalMutation({
   ),
   handler: async (ctx, { plannedId, activityId, ...turn }) => {
     const { record, current } = await running(ctx, turn);
+    const receipts = current.declineReceipts ?? [];
+    if (
+      receipts.some(
+        (pair) =>
+          pair.plannedId === plannedId && pair.activityId === activityId,
+      )
+    )
+      return "unchanged" as const;
     const result = await rememberDecline(
       ctx,
       record._id,
       { plannedId, activityId },
       current._id,
     );
+    if (result !== "alreadyLinked")
+      await ctx.db.patch("coachTurns", current._id, {
+        declineReceipts: [...receipts, { plannedId, activityId }],
+      });
     if (result === "declined")
       await recordChanged(ctx, record, { kind: "substitutionDecision" });
     return result;

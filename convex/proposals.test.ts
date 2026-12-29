@@ -1279,11 +1279,31 @@ test.each(["completed", "planned", "record"] as const)(
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    const { alice, t, recordId, advance, offer, respond, link } = await setup();
+    const {
+      alice,
+      t,
+      recordId,
+      advance,
+      offer,
+      respond,
+      link,
+      mondayId,
+      walkId,
+      turn,
+    } = await setup();
     await respond(await offer(link), "decline");
     const pairs = () =>
       t.run(({ db }) => db.query("declinedSubstitutions").collect());
-    expect(await pairs()).toHaveLength(1);
+    await alice.mutation(internal.planDeclines.decline, {
+      ...turn,
+      plannedId: mondayId,
+      activityId: walkId,
+    });
+    const unrelated = (await pairs()).filter(
+      (row) => row.plannedId === mondayId,
+    );
+    expect(unrelated).toHaveLength(1);
+    expect(await pairs()).toHaveLength(2);
     if (removed === "completed") {
       await alice.mutation(api.activities.remove, {
         recordId,
@@ -1317,7 +1337,7 @@ test.each(["completed", "planned", "record"] as const)(
       ).toBe("deleting");
       await t.finishAllScheduledFunctions(vi.runAllTimers);
     }
-    expect(await pairs()).toHaveLength(0);
+    expect(await pairs()).toEqual(removed === "record" ? [] : unrelated);
   },
 );
 
@@ -1336,6 +1356,70 @@ test("a stored refusal invalidates an ordinary card even with matching versions"
     });
   });
   expect((await respond(card)).state).toBe("stale");
+});
+
+test("a typed refusal retry after reconsideration and unlink preserves the open decision", async () => {
+  const { alice, t, turn, advance, recordId, link, respond, offer } =
+    await setup();
+  const { plannedId, activityId } = link;
+  const decline = (turnId: string) =>
+    alice.mutation(internal.planDeclines.decline, {
+      ...turn,
+      turnId,
+      plannedId,
+      activityId,
+    });
+  expect(await decline(turn.turnId)).toBe("declined");
+  const other = { ...turn, conversationId: "other" };
+  const review = async (
+    turnId: string,
+    sequence: number,
+    change: PlanChange,
+  ) => {
+    await alice.mutation(internal.coachTurns.reserve, {
+      ...other,
+      turnId,
+      sequence,
+      consentVersion: 1,
+    });
+    return alice.mutation(internal.proposals.offer, {
+      ...other,
+      turnId,
+      reason: "Review this pair",
+      change,
+    });
+  };
+  const [refusal] = await t.run(({ db }) =>
+    db.query("declinedSubstitutions").collect(),
+  );
+  const reconsider = await review("reconsider", 1, {
+    kind: "reconsiderSubstitution",
+    plannedId,
+    activityId,
+    declineId: refusal._id,
+  });
+  expect(
+    (await respond(reconsider, "accept", "reconsiderSubstitution")).state,
+  ).toBe("applied");
+  const unlink = await review("unlink", 2, {
+    kind: "unlinkActivity",
+    plannedId,
+    activityId,
+  });
+  expect((await respond(unlink, "accept", "unlinkActivity")).state).toBe(
+    "applied",
+  );
+  const revisions = () =>
+    Promise.all([
+      alice.query(api.records.previewDeletion, { recordId }),
+      t.run((ctx) => weekVersion(ctx, recordId, week)),
+    ]);
+  const before = await revisions();
+  expect(await decline(turn.turnId)).toBe("unchanged");
+  expect(await revisions()).toEqual(before);
+  expect((await offer(link)).state).toBe("pending");
+  await advance("new-refusal");
+  expect(await decline("new-refusal")).toBe("declined");
 });
 
 test("a late tool retry leaves the newer refusal and revision in place", async () => {
@@ -1444,6 +1528,7 @@ test("backfill preserves the first intact decline and stales ordinary cards", as
     return [
       await seed("first-intact", link),
       await seed("duplicate", link),
+      await seed("duplicate", { ...link, activityId: walkId }),
       await seed("stale", { ...link, plannedId: mondayId }, [
         { week, version: beforeVersion - 1 },
       ]),
@@ -1477,14 +1562,14 @@ test("backfill preserves the first intact decline and stales ordinary cards", as
 
   expect(await backfill(true)).toMatchObject({
     isDone: true,
-    eligible: 1,
+    eligible: 2,
     inserted: 0,
   });
   expect(await refusals()).toEqual([]);
   expect(await preview()).toEqual(before);
 
-  const page = await backfill(false, null, 3);
-  expect(page).toMatchObject({ isDone: false, eligible: 1, inserted: 1 });
+  const page = await backfill(false, null, 5);
+  expect(page).toMatchObject({ isDone: false, eligible: 2, inserted: 2 });
   expect(await backfill(false, page.continueCursor)).toMatchObject({
     isDone: true,
     eligible: 0,
@@ -1502,9 +1587,14 @@ test("backfill preserves the first intact decline and stales ordinary cards", as
       activityId: link.activityId,
       sourceTurnId: (await source("first-intact"))?._id,
     },
+    {
+      plannedId: link.plannedId,
+      activityId: walkId,
+      sourceTurnId: (await source("duplicate"))?._id,
+    },
   ]);
   expect(await historicalRows()).toEqual(beforeHistory);
   expect(await version()).toBe(beforeVersion);
-  expect(await preview()).toMatchObject({ revision: before.revision + 1 });
+  expect(await preview()).toMatchObject({ revision: before.revision + 2 });
   expect((await respond(ordinary)).state).toBe("stale");
 });

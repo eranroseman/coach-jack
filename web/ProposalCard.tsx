@@ -114,7 +114,8 @@ function Change({ change }: { change: PlanChange }) {
       return (
         <p>
           Count this completed activity toward the plan and clear the previous
-          refusal.
+          refusal. This replaces any previous link. Completed activities stay
+          saved.
         </p>
       );
     case "linkActivity":

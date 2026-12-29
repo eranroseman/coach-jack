@@ -123,6 +123,7 @@ export const reserve = internalMutation({
         throw new ConvexError("STALE_TURN");
       await ctx.db.patch("coachTurns", previous._id, {
         current: false,
+        declineReceipts: undefined,
         state: previous.state === "running" ? "failed" : previous.state,
       });
       await retire(ctx, record, previous);
@@ -160,7 +161,10 @@ export const expire = internalMutation({
   handler: async (ctx, { id }) => {
     const turn = await ctx.db.get("coachTurns", id);
     if (turn?.state === "running")
-      await ctx.db.patch("coachTurns", id, { state: "failed" });
+      await ctx.db.patch("coachTurns", id, {
+        state: "failed",
+        declineReceipts: undefined,
+      });
     return null;
   },
 });
@@ -178,7 +182,10 @@ export const finish = internalMutation({
     const { record, current } = await requireRunningTurn(ctx, turn);
     const interrupted = acceptedVersion(record) !== current.consentVersion;
     const state = failed || interrupted ? "failed" : "complete";
-    await ctx.db.patch("coachTurns", current._id, { state });
+    await ctx.db.patch("coachTurns", current._id, {
+      state,
+      declineReceipts: undefined,
+    });
     const saved = await result(ctx, { ...current, state });
     return { ...saved, ...(interrupted ? { interrupted: true as const } : {}) };
   },
