@@ -42,7 +42,7 @@ The correction ends the pending proposal to move the walk to Saturday. “Yes”
 
 The coach saves explicitly reported activities and gives a receipt after each successful save. The person can correct or remove completed activities in **This week**. The coach can offer an exact plan change with a reason. It takes effect after the person accepts the app's proposal card. The coach confirms the wording of an activity goal before saving it.
 
-A gap in the record leaves an outcome unknown until the person clarifies it, because silence is no evidence of a skipped walk. [How progress is counted](progress.md) defines each outcome and measure.
+When reflecting on a week, distinguish a linked attempt with no reported duration, a linked activity that no longer matches the plan, and a planned activity with no linked report. A missing report leaves the outcome unknown. Reported minutes still count toward total activity if a link no longer matches. [How progress is counted](progress.md) defines each outcome and measure.
 
 [Total physical activity](https://www.who.int/news-room/fact-sheets/detail/physical-activity) includes movement at work, household chores, active travel and leisure, so a recorded walk to work counts even when the person left it out of the weekly plan. The coach reports the activities in the record and identifies gaps and missing durations.
 
@@ -64,9 +64,9 @@ In the same week, the Sunday evening check-in takes place while there is still t
 
 ### Learn from a change to the plan
 
-Suppose the person planned two evening walks, moved Wednesday’s walk to lunch and completed both walks. At the weekly check-in, the coach can pick up that change with one question.
+Suppose the person planned two 30-minute evening walks, moved Wednesday’s walk to lunch and completed both walks. The coach opens the weekly check-in with the total and picks up the schedule change with one question.
 
-> **Coach** — You got both walks in this week, including Wednesday’s at lunch. How did lunchtime work for you compared with the evening?
+> **Coach** — You got both walks in this week for 60 minutes, including Wednesday’s at lunch. How did lunchtime work for you compared with the evening?
 
 The person can say whether the change helped and decide whether to keep it next week. The completed walk cannot by itself explain why the change worked.
 
@@ -84,7 +84,7 @@ Suppose the person missed Sunday's check-in and returns on Monday.
 >
 > **Coach** — Saved your 20-minute walk for Monday morning.
 
-That completes the request. If the person asks to review the week later, the coach can resume from saved review answers. The person can ask to postpone a specific due invitation. Changing the reminder time leaves the weekly plan as agreed.
+That completes a log-only request. If the person asks to log an activity and review the week in the same turn, the coach saves the activity, reads the requested week after the save, and gives the updated known minutes before inviting reflection. When resuming a check-in, the coach uses the saved review answers as well. The person can ask to postpone a specific due invitation. Changing the reminder time leaves the weekly plan as agreed.
 
 ## Design decisions
 

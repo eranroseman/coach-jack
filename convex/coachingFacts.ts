@@ -6,6 +6,7 @@ import { running } from "./coachTurns";
 import { validateLocalDate, weekBounds } from "./domain/calendar";
 import type { RecordId } from "./records";
 import { answers, turnFields } from "./schema";
+import { readWeek } from "./weekly";
 
 export const profileTopics = [
   "motivation", "background", "goal", "current_activity", "past_experiences", "limitations", "health",
@@ -62,12 +63,45 @@ export const saveAnswers = internalMutation({
 });
 
 export const readReview = internalQuery({
-  args: { ...turnFields, week: v.string() },
-  returns: v.union(v.null(), v.object({ answers, complete: v.boolean() })),
-  handler: async (ctx, { week, ...turn }) => {
+  args: { ...turnFields, week: v.string(), asOf: v.string() },
+  returns: v.object({
+    started: v.boolean(), answers, complete: v.boolean(),
+    summary: v.object({
+      week: v.string(), start: v.string(), end: v.string(), open: v.boolean(),
+      totalActivities: v.number(), activeDays: v.number(), knownMinutes: v.number(), missingDurations: v.number(),
+      counts: v.object({ fulfilled: v.number(), partial: v.number(), skipped: v.number(), unknown: v.number() }),
+      planned: v.array(v.object({
+        type: v.string(), date: v.nullable(v.string()), schedule: v.string(), localTime: v.optional(v.string()),
+        originalTiming: v.optional(v.object({ schedule: v.string(), localTime: v.optional(v.string()) })),
+        outcome: v.object({
+          status: v.union(v.literal("fulfilled"), v.literal("partial"), v.literal("skipped"), v.literal("unknown")),
+          reason: v.optional(v.union(v.literal("no_link"), v.literal("untimed_attempt"), v.literal("incompatible_link"))),
+        }),
+      })),
+    }),
+  }),
+  handler: async (ctx, { week, asOf, ...turn }) => {
     await running(ctx, turn);
-    const saved = await review(ctx, turn.recordId, week);
-    return saved ? { answers: saved.answers, complete: saved.complete } : null;
+    const [saved, summary] = await Promise.all([
+      review(ctx, turn.recordId, week),
+      readWeek(ctx, turn.recordId, week, asOf),
+    ]);
+    const { start, end, open, totalActivities, activeDays, knownMinutes, missingDurations, counts, planned } = summary;
+    const plan = await Promise.all(planned.map(async ({ id, date, type, schedule, localTime, outcome: { status, reason } }) => {
+      const item = await ctx.db.get("plannedActivities", id);
+      const original = item?.original;
+      const originalTiming = original && (original.schedule !== schedule || original.localTime !== localTime)
+        ? { schedule: original.schedule, localTime: original.localTime }
+        : undefined;
+      return { date, type, schedule, localTime, originalTiming, outcome: { status, reason } };
+    }));
+    return {
+      started: saved !== null, answers: saved?.answers ?? {}, complete: saved?.complete ?? false,
+      summary: {
+        week, start, end, open, totalActivities, activeDays, knownMinutes, missingDurations, counts,
+        planned: plan,
+      },
+    };
   },
 });
 

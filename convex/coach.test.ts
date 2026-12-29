@@ -44,12 +44,14 @@ async function setup() {
 
 test("a lost chat response recovers the completed activity receipt", async () => {
   const { alice, turn, send, t } = await setup();
+  const read = vi.spyOn(weekly, "readWeek");
   const fetch = script(log, log, "Saved.");
   const response = await send();
   expect(response).toEqual({ text: "Saved.", receipts: [{ activityId: expect.any(String), status: "saved" }] });
   expect((await send()).receipts).toEqual(response.receipts);
   expect(await alice.query(api.coachTurns.receipt, turn)).toEqual({ state: "complete", receipts: response.receipts });
   expect(await t.run(({ db }) => db.query("activities").collect())).toHaveLength(1);
+  expect(read).not.toHaveBeenCalled();
   expect(fetch).toHaveBeenCalledTimes(3);
   const [url, init] = fetch.mock.calls[0];
   expect(String(url)).toBe("https://ai-gateway.kilo.ai/api/v1/chat/completions");
@@ -135,8 +137,52 @@ test("a failed summary read retries with the saved untimed activity", async () =
     .toMatchObject({ totalActivities: 4, knownMinutes: 45, missingDurations: 1 });
 });
 
+test("a check-in summarizes the requested week after saving the newly reported walk", async () => {
+  const { alice, turn, send } = await setup();
+  await alice.mutation(api.activities.log, {
+    recordId: turn.recordId, submissionId: "first-walk",
+    activity: { type: "Walk", date: "2026-12-16", minutes: 20, notes: "Excluded activity detail" },
+  });
+  const fetch = script(
+    { name: "saveActivities", args: { activities: [{ ...walk, minutes: 20 }] } },
+    { name: "readReview", args: summary.args },
+    "Your saved walks total 40 minutes. What helped you get out for those walks?",
+  );
+
+  const reply = await send("Can we check in for December 14–20, 2026? I also walked for 20 minutes on December 20. Please save that first, then help me reflect on the week.");
+  expect(reply.receipts).toEqual([{ activityId: expect.any(String), status: "saved" }]);
+  expect(reply.text).toMatch(/40 minutes\..*\?$/);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  const request = JSON.parse(String(fetch.mock.calls[2][1].body));
+  const systemPrompt = request.messages.find((message: { role: string }) => message.role === "system").content;
+  expect(systemPrompt).toContain("After saveActivities succeeds, use readWeek for a summary or readReview for a check-in");
+  expect(systemPrompt).toContain("Include the known minutes and any missing durations before the reflection question");
+  const results = request.messages.filter((message: { role: string }) => message.role === "tool")
+    .map((message: { content: string }) => JSON.parse(message.content));
+  expect(results).toEqual([
+    reply.receipts,
+    {
+      started: false, complete: false, answers: {},
+      summary: {
+        week: "2026-W51", start: "2026-12-14", end: "2026-12-20", open: expect.any(Boolean),
+        totalActivities: 2, activeDays: 2, knownMinutes: 40, missingDurations: 0, planned: [],
+        counts: { fulfilled: 0, partial: 0, skipped: 0, unknown: 0 },
+      },
+    },
+  ]);
+});
+
 test("confirmed answers, skips, reviews and reflections resume in another tab without chat text", async () => {
   const { send, turn, alice, t } = await setup();
+  const { wednesdayId } = await seedWeek45(t, turn.recordId);
+  await t.run(async ({ db }) => {
+    const planned = await db.get("plannedActivities", wednesdayId);
+    if (!planned) throw new Error("Missing Wednesday fixture");
+    await db.patch("plannedActivities", wednesdayId, {
+      original: { ...planned.original, schedule: "evening", localTime: "18:00" },
+      effective: { ...planned.effective, schedule: "lunch", localTime: "12:00" },
+    });
+  });
   const answers = { motivation: "Company", health: null };
   const review = { week: "2026-W51", answers: { helped: "Company" }, complete: false };
   script({ name: "saveAnswers", args: { answers } },
@@ -150,7 +196,26 @@ test("confirmed answers, skips, reviews and reflections resume in another tab wi
   expect(body).not.toContain("private original message");
   const results = JSON.parse(body).messages.filter((m: { role: string }) => m.role === "tool")
     .map((m: { content: string }) => JSON.parse(m.content));
-  expect(results).toEqual([answers, { answers: review.answers, complete: false }, [{ date: walk.date, text: "Felt good" }]]);
+  expect(results).toEqual([
+    answers,
+    {
+      started: true, answers: review.answers, complete: false,
+      summary: {
+        week: review.week, start: "2026-12-14", end: "2026-12-20", open: expect.any(Boolean),
+        totalActivities: 3, activeDays: 3, knownMinutes: 45, missingDurations: 0,
+        counts: { fulfilled: 1, partial: 1, skipped: 0, unknown: 1 },
+        planned: [
+          { date: "2026-12-14", type: "Walk", schedule: "", outcome: { status: "fulfilled" } },
+          {
+            date: "2026-12-16", type: "Walk", schedule: "lunch", localTime: "12:00",
+            originalTiming: { schedule: "evening", localTime: "18:00" }, outcome: { status: "partial" },
+          },
+          { date: "2026-12-18", type: "Walk", schedule: "", outcome: { status: "unknown", reason: "no_link" } },
+        ],
+      },
+    },
+    [{ date: walk.date, text: "Felt good" }],
+  ]);
   expect(JSON.stringify(await t.run(({ db }) => db.query("coachTurns").collect()))).not.toContain("private original");
   expect((await alice.query(api.records.previewDeletion, { recordId: turn.recordId })).counts.coachingFacts).toBe(3);
 });

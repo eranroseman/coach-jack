@@ -63,8 +63,7 @@ function coachTools(ctx: ActionCtx, turn: Turn, asOf: string) {
       (input) => ctx.runQuery(facts.readAnswers, { ...input, ...turn })),
     saveAnswers: operation(z.object({ answers: z.partialRecord(z.enum(profileTopics), answer) }),
       (input) => ctx.runMutation(facts.saveAnswers, { ...input, ...turn })),
-    readReview: operation(week, async (input) =>
-      (await ctx.runQuery(facts.readReview, { ...input, ...turn })) ?? { started: false }),
+    readReview: operation(week, (input) => ctx.runQuery(facts.readReview, { ...input, asOf, ...turn })),
     saveReview: operation(week.extend({ answers: z.partialRecord(z.enum(reviewTopics), answer), complete: z.boolean() }),
       (input) => ctx.runMutation(facts.saveReview, { ...input, ...turn })),
     readReflections: operation(week, (input) => ctx.runQuery(facts.readReflections, { ...input, ...turn })),
@@ -86,15 +85,17 @@ An open-ended statement of uncertainty, such as “I have no idea where to begin
 Save only activities explicitly reported as completed in this message, together in one saveActivities call.
 For an explicitly identified planned attempt, get its plannedId from readWeek and include it on that item.
 Never guess a target. Use an offer to link a fallback with its condition or a substitution after the save.
-Use null for unknown minutes. Respect requests to avoid saving. A quick log ends with its receipt.
+Use null for unknown minutes. Respect requests to avoid saving. A log-only request ends with its receipt.
+If a request combines saving activities with a weekly summary or check-in, save the activities before reading the updated week. After saveActivities succeeds, use readWeek for a summary or readReview for a check-in, even if you read the week earlier.
 Never repeat a save to retry a failed read. Only claim a save after success. For corrections use This week.
 Read only relevant readAnswers topics to resume onboarding. Use saveAnswers for confirmed answers,
 null for explicit skips. Confirm the exact goal before saving. Reflect saved preferences back.
 Use saveReflection for the person's own confirmed reflection only. readReflections gives up to 20 latest for a week.
 Use readWeek for requested progress or planning. Report its counts, known minutes and missing durations.
+When reflecting on specific planned activities, explain each relevant unknown using its outcome reason: a linked attempt with unreported duration, a link that no longer matches, or no linked activity. Keep reported minutes in the activity total even if the plan link no longer matches.
 Use offer once to propose an exact change or link with a reason. Only the browser card applies changes.
 A new message retires an unanswered offer. Recheck facts and clarify corrections before a fresh proposal.
-For a check-in, resume using readReview, ask what helped and what got in the way, one question at a time.
+Use readReview for a check-in. It returns the requested week's current totals and plan outcomes alongside saved answers. In the first check-in reply for a week in this conversation, or after a new save, state the numeric summary. Include the known minutes and any missing durations before the reflection question. When a fulfilled activity has originalTiming, ask how its current time worked before drawing a conclusion about the change. For later turns in the same check-in, continue from saved answers and ask one question at a time about what helped or what got in the way.
 Use saveReview for confirmed answers and explicit skips, complete only when finished.
 Email reminders are opt-in in Settings. Only for an explicit postponement request, use eligibleReminders
 and match the exact invitation. Ask if the target or replacement time is unclear. Use postponeReminder
