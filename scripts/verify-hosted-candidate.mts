@@ -1,7 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { verifyHostedEvidence } from "./hosted-release-evidence.mts";
 
 type HostedRun = {
+  id?: number;
   path?: string;
   event?: string;
   head_branch?: string;
@@ -10,6 +15,43 @@ type HostedRun = {
   conclusion?: string;
   run_attempt?: number;
 };
+
+type ReleaseJob = {
+  name?: string;
+  status?: string;
+  conclusion?: string;
+};
+
+export function verifyReleaseRun(
+  run: HostedRun,
+  jobs: readonly ReleaseJob[],
+  expected: { runId: string; attempt: number; commit: string },
+) {
+  if (
+    run.path !== ".github/workflows/release.yml" ||
+    (run.event !== "push" && run.event !== "workflow_dispatch") ||
+    run.head_branch !== "main" ||
+    run.head_sha !== expected.commit ||
+    String(run.id) !== expected.runId ||
+    run.run_attempt !== expected.attempt ||
+    run.status !== "completed" ||
+    run.conclusion !== "success"
+  ) {
+    throw new Error(
+      "Expected a successful Release attempt for the exact main commit.",
+    );
+  }
+  const hosted = jobs.filter(({ name }) => name === "hosted");
+  if (
+    hosted.length !== 1 ||
+    hosted[0].status !== "completed" ||
+    hosted[0].conclusion !== "success"
+  ) {
+    throw new Error(
+      "Expected a successful hosted job in that Release attempt.",
+    );
+  }
+}
 
 function requireSuccessfulRun(run: HostedRun) {
   if (
@@ -98,10 +140,7 @@ function runCommand(command: string, args: string[]) {
   }
 }
 
-function main([runId, source = "HEAD", ...rest]: string[]) {
-  if (!runId || !/^[1-9]\d*$/.test(runId) || rest.length) {
-    throw new Error("Usage: npm run verify:hosted -- <run-id> [candidate-ref]");
-  }
+function committedCandidate(source: string) {
   const commit = runCommand("git", [
     "rev-parse",
     "--verify",
@@ -113,6 +152,96 @@ function main([runId, source = "HEAD", ...rest]: string[]) {
   const fingerprint = createHash("sha256")
     .update(runCommand("git", ["show", `${commit}:prompts/coach-system.md`]))
     .digest("hex");
+  return { commit, fingerprint };
+}
+
+function verifyReleaseArtifact(runId: string, attempt: number, source: string) {
+  const { commit, fingerprint } = committedCandidate(source);
+  const endpoint = `repos/{owner}/{repo}/actions/runs/${runId}/attempts/${attempt}`;
+  const run: HostedRun = JSON.parse(
+    runCommand("gh", ["api", endpoint]).toString(),
+  );
+  const { jobs }: { jobs: ReleaseJob[] } = JSON.parse(
+    runCommand("gh", ["api", `${endpoint}/jobs`]).toString(),
+  );
+  verifyReleaseRun(run, jobs, { runId, attempt, commit });
+  const requiredCases: unknown = JSON.parse(
+    runCommand("git", ["show", `${commit}:e2e/required-cases.json`]).toString(),
+  );
+  if (
+    !Array.isArray(requiredCases) ||
+    !requiredCases.every((title) => typeof title === "string" && title.trim())
+  ) {
+    throw new Error("Invalid committed hosted browser case manifest.");
+  }
+
+  const directory = mkdtempSync(join(tmpdir(), "coach-jack-release-evidence-"));
+  try {
+    runCommand("gh", [
+      "run",
+      "download",
+      runId,
+      "--name",
+      `hosted-evidence-${attempt}`,
+      "--dir",
+      directory,
+    ]);
+    const files = readdirSync(directory);
+    if (files.length !== 1 || files[0] !== "hosted-evidence.json") {
+      throw new Error("Expected exactly one hosted release evidence file.");
+    }
+    let artifact: unknown;
+    try {
+      artifact = JSON.parse(readFileSync(join(directory, files[0]), "utf8"));
+    } catch {
+      throw new Error("Invalid hosted release evidence file.");
+    }
+    const evidence = verifyHostedEvidence(artifact, {
+      runId,
+      runAttempt: attempt,
+      appCommit: commit,
+      sourceCommit: commit,
+      fingerprint,
+      requiredCases,
+    });
+    console.log(
+      JSON.stringify({
+        runId,
+        attempt,
+        commit,
+        fingerprint,
+        passedCases: evidence.cases.length,
+        backfillReplayInserted: evidence.backfill.replay.inserted,
+      }),
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+function main(args: string[]) {
+  if (args[0] === "--release") {
+    const [, runId, attemptText, source] = args;
+    const attempt = Number(attemptText);
+    if (
+      args.length !== 4 ||
+      !/^[1-9]\d*$/.test(runId) ||
+      !/^[1-9]\d*$/.test(attemptText) ||
+      !Number.isSafeInteger(attempt) ||
+      !source
+    ) {
+      throw new Error(
+        "Usage: npm run verify:hosted -- --release <run-id> <attempt> <commit-ref>",
+      );
+    }
+    verifyReleaseArtifact(runId, attempt, source);
+    return;
+  }
+  const [runId, source = "HEAD", ...rest] = args;
+  if (!runId || !/^[1-9]\d*$/.test(runId) || rest.length) {
+    throw new Error("Usage: npm run verify:hosted -- <run-id> [candidate-ref]");
+  }
+  const { commit, fingerprint } = committedCandidate(source);
   const run: HostedRun = JSON.parse(
     runCommand("gh", [
       "api",

@@ -1,5 +1,8 @@
 import { expect, test } from "vitest";
-import { verifyHostedCandidate } from "./verify-hosted-candidate.mjs";
+import {
+  verifyHostedCandidate,
+  verifyReleaseRun,
+} from "./verify-hosted-candidate.mts";
 
 const sha = "a".repeat(40);
 const fingerprint = "c".repeat(64);
@@ -104,4 +107,59 @@ test("requires hosted evidence of an actual legacy decline migration", () => {
       fingerprint,
     ),
   ).toThrow("legacy decline migration");
+});
+
+const releaseRun = {
+  ...run,
+  id: 123,
+  path: ".github/workflows/release.yml",
+  event: "push",
+  head_sha: sha,
+};
+const releaseIdentity = { runId: "123", attempt: 2, commit: sha };
+const hostedJob = {
+  name: "hosted",
+  status: "completed",
+  conclusion: "success",
+};
+
+test("verifies a successful Release attempt on the exact main revision", () => {
+  expect(() =>
+    verifyReleaseRun(releaseRun, [hostedJob], releaseIdentity),
+  ).not.toThrow();
+  expect(() =>
+    verifyReleaseRun(
+      { ...releaseRun, event: "workflow_dispatch" },
+      [hostedJob],
+      releaseIdentity,
+    ),
+  ).not.toThrow();
+});
+
+test.each([
+  { path: run.path },
+  { event: "pull_request" },
+  { head_branch: "candidate" },
+  { id: 124 },
+  { head_sha: run.head_sha },
+  { run_attempt: 1 },
+  { conclusion: "failure" },
+])("rejects incorrect Release attempt metadata (%j)", (change) => {
+  expect(() =>
+    verifyReleaseRun(
+      { ...releaseRun, ...change },
+      [hostedJob],
+      releaseIdentity,
+    ),
+  ).toThrow("successful Release attempt");
+});
+
+test.each([
+  { jobs: [] },
+  { jobs: [hostedJob, hostedJob] },
+  { jobs: [{ ...hostedJob, conclusion: "skipped" }] },
+])("requires a single successful hosted job (%j)", ({ jobs }) => {
+  expect(() => verifyReleaseRun(releaseRun, jobs, releaseIdentity)).toThrow(
+    "successful hosted job",
+  );
 });

@@ -24,6 +24,8 @@ gh run list --workflow tests.yml --event pull_request --limit 100
 gh run view <run-id> --json jobs,createdAt,updatedAt
 ```
 
+The previous 25-run offline baseline was 36 seconds at p50 and 51 seconds at p95. Both reusable checks finished 73 seconds after the first Release push run was created. The PR workflow has no runs yet. [First Release run](https://github.com/eranroseman/coach-jack/actions/runs/52609392202) · [PR timing follow-up](https://github.com/eranroseman/coach-jack/issues/11)
+
 For a local UI and callback routing check, use a fresh checkout and start `npx convex dev` in anonymous local mode. Select the local, account-free option if prompted. Set the local deployment's required `AUTH_GOOGLE_CLIENT_ID` and `AUTH_GOOGLE_CLIENT_SECRET` to fictional placeholders via `npx convex env set` and let the watcher push again. Run `npm run dev` in another terminal and open Vite's URL. The sign-in page should offer **Continue with Google**. A request to the local HTTP Actions URL (typically `http://127.0.0.1:3211`) at `/oauth/google/callback` with no parameters should return the callback error instead of the static page. Placeholders suffice for route checks.
 
 ## Provision the acceptance runner
@@ -57,9 +59,17 @@ Each push to `main` starts **Release**. Its `checks` job calls **Tests** for the
 
 After successful cleanup, the workflow uploads `hosted-evidence-<run-attempt>` with the redacted app and prompt evidence and `prior-release-<run-attempt>` with the verified baseline snapshot (or JSON `null` before bootstrap). A candidate that changes the deployed app and prompt fingerprint also tests the candidate app with the previous approved prompt and uploads `transition-evidence-<run-attempt>`. A manual run with `prompt_evidence` enabled or a push with automatic production enabled requests calibrated review and uploads `prompt-evidence-<run-attempt>` if that review succeeds. Those runs require the downstream `evidence` job to pass before an armed push can reach `production`. The job log reports deployment, fixture provisioning, browser and cleanup times separately.
 
+Verify the redacted hosted artifact from a specific successful Release attempt against the Git commit that triggered it.
+
+```sh
+npm run verify:hosted -- --release <run-id> <attempt> <commit-ref>
+```
+
+The verifier checks the workflow and hosted job, the exact app and prompt commits, the committed prompt fingerprint and case list, visibility, and the disposable decline migration. The first main push passed both reusable jobs and all 12 browser cases. Its migration replay inserted zero rows. Its baseline artifact contained JSON `null` and both calibrated review and production were skipped. [Release run](https://github.com/eranroseman/coach-jack/actions/runs/52609392202/attempts/1)
+
 ### Shadow rollout rehearsal
 
-The GitHub rehearsal is pending an isolated repository with default branch `main` and a `hosted-acceptance` environment authorized for a disposable Convex project and Kilo account. Use the settings above, then push a passing fixture revision to that repository's `main`. Find the **Release** run by the pushed SHA and push event. Watch it through completion and confirm both reusable checks pass before `hosted` runs. Download `hosted-evidence-<run-attempt>` into ignored `.local/` storage. Check that it contains exactly `hosted-evidence.json` and that `appCommit`, `sourceCommit`, `runId` and `runAttempt` match the GitHub run. Download `prior-release-<run-attempt>` and confirm `prior-release.json` matches the verified baseline or contains JSON `null` before bootstrap. If the fixture changes both the deployed app and prompt fingerprint against an existing baseline, verify that `transition-evidence-<run-attempt>` binds the candidate app to the previous approved prompt. Confirm that `evidence` and `production` are skipped and that the default shadow run uploads no prompt-review artifact.
+The GitHub rehearsal is pending an isolated repository with default branch `main` and a `hosted-acceptance` environment authorized for a disposable Convex project and Kilo account. Use the settings above, then push a passing fixture revision to that repository's `main`. Find the **Release** run by the pushed SHA and push event. Watch it through completion and confirm both reusable checks pass before `hosted` runs. Run the attempt-specific verifier above. Download `prior-release-<run-attempt>` into ignored `.local/` storage and confirm `prior-release.json` matches the verified baseline or contains JSON `null` before bootstrap. If the fixture changes both the deployed app and prompt fingerprint against an existing baseline, verify that `transition-evidence-<run-attempt>` binds the candidate app to the previous approved prompt. Confirm that `evidence` and `production` are skipped and that the default shadow run uploads no prompt-review artifact. [Rollout rehearsal](https://github.com/eranroseman/coach-jack/issues/11)
 
 Push a second fixture revision with an intentionally failing offline check. Confirm the push starts **Release**, the check fails, and that `hosted`, `evidence` and `production` are skipped without uploading release artifacts. Record both run links and redacted outcomes before relying on the shadow rollout.
 
@@ -112,13 +122,13 @@ A benchmark row starts with `gateway429: null`. Replace it with a count only whe
 
 Save only the redacted rows in a JSON array with five `{ "serial": row, "parallel": row }` entries under `.local/`. Run `node scripts/compare-hosted-workers.mts .local/hosted-worker-pairs.json`. Record the matched run links, runner class, phase timings, status counts and comparator result in the rollout PR. The comparator requires ten distinct disposable deployment identities. Promote only with at least 20% lower median browser wall time and complete case, cleanup and zero-429 evidence across all runs. Run the full hosted gate again on the reviewed change to the worker default before committing that change.
 
-The worker default remains one. The installed trusted workflow lacks this diagnostic, and the hosted credentials are scoped to the GitHub environment. The five-pair trial is pending installation of the diagnostic and access to complete, run-scoped gateway status evidence.
+The worker default remains one. The diagnostic is installed on `main`. The five-pair trial awaits complete request-status evidence for every gateway attempt in each run window. [Benchmark follow-up](https://github.com/eranroseman/coach-jack/issues/11)
 
 ## Release after hosted acceptance
 
 ### Automatic rollout and baseline
 
-Keep the repository variable `COACH_JACK_AUTOMATIC_PRODUCTION` unset or false. The ordinary `Release` push checks run in shadow mode. A `main` dispatch with `prompt_evidence` enabled exercises the strict gate. Dispatches cannot promote. Automatic delivery remains blocked pending all of the following.
+Keep the repository variable `COACH_JACK_AUTOMATIC_PRODUCTION` unset or false. The ordinary `Release` push checks run in shadow mode. A `main` dispatch with `prompt_evidence` enabled exercises the strict gate. Dispatches cannot promote. Track the rollout prerequisites with the existing issues. [Rollout rehearsal](https://github.com/eranroseman/coach-jack/issues/11) · [Coaching and consent acceptance](https://github.com/eranroseman/coach-jack/issues/8) · [Provider evidence](https://github.com/eranroseman/coach-jack/issues/3)
 
 1. Prove request-correlated provider attribution, approve the dated retention registry and calibrate an independent reviewer. The provider source is still unavailable.
 2. Rehearse with a separately bound disposable target, its own scoped key, fictional data and fake receipts. Exercise a mixed deployment, supersession, failed postcheck, same-run retry and cleanup. The offline adapter tests cover the decisions. The actual hosted rehearsal and GitHub deployment readback remain outstanding. The live command always resolves production.
@@ -145,6 +155,8 @@ Confirm the live deployment’s Google callback, origin, provider settings and i
 ### Carry forward historical substitution declines
 
 Hosted acceptance seeds one fictional record with a historical decline. It checks that the dry run finds it, the migration inserts it once and the replay leaves it unchanged. The runner records aggregate counts and confirms the fixture was purged. Local proposal tests verify how the migration handles a wider range of historical records.
+
+The record-correction release checks verified cross-session declines and reconsideration, unlinking without deleting an activity, undoing a skip, and versioned reflection editing and removal. They also verified migration replay and fictional-record cleanup. [Hosted evidence](https://github.com/eranroseman/coach-jack/actions/runs/52572515235/attempts/2) · [Record-correction verification](https://github.com/eranroseman/coach-jack/issues/8#issuecomment-8193853238)
 
 Run a live pass only under the existing app and prompt release authorization. Deploy the compatible app commit first. Set `decision_deployment` to the `target` reported by `npm run prompt -- status --live`. Start with a dry pass.
 
@@ -240,3 +252,9 @@ If the response is lost, retry with the same request ID and exact arguments.
 If the active prompt changed, refresh `status` and use a new request ID for
 a changed submission. Keep templates, private upload URLs and credentials out
 of release evidence.
+
+### Initial publishing cutover
+
+The inline baseline and the first independently staged prompt each passed hosted acceptance. The bridge at `6aaa3c4` used the committed template with SHA-256 `a83dc62d8006a787586f2df4fd97948dc30bdaa7fd508ff2fde77020be80dc11`. Review `gh-run-52504138778` covered fictional coaching cases and a controlled failed-read retry that preserved one save. [Inline baseline](https://github.com/eranroseman/coach-jack/actions/runs/52453180403) · [Bridge acceptance](https://github.com/eranroseman/coach-jack/actions/runs/52504138778)
+
+The reviewed revision was activated on the app's live Convex deployment, and the operator's synthetic Kilo check passed before the inline fallback was removed. Exact cutover commit `518da50` passed CI, all six hosted browser cases and seven internal-function visibility checks. The deployment then passed `verify-live` again with the same activation and fingerprint. The operator uses the Convex dashboard to recover from a manually deleted revision row. [Live-check acceptance](https://github.com/eranroseman/coach-jack/actions/runs/52510545419) · [Cutover acceptance](https://github.com/eranroseman/coach-jack/actions/runs/52512346945) · [Cutover CI](https://github.com/eranroseman/coach-jack/actions/runs/52512348158) · [Completed publishing issue](https://github.com/eranroseman/coach-jack/issues/9)

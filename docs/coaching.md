@@ -16,5 +16,5 @@ Coach Jack helps people return to physical activity when their circumstances or 
 - [What Bloom and GPTCoach teach us](research/bloom-and-gptcoach.md)
 - [Comparison of coaching plugins](research/similar-plugins.md)
 - [Coaching record and consent](../GLOSSARY.md#coaching-record-and-consent)
-- [Keep planned and completed activities distinct](adr/0003-planned-and-completed-activities.md)
-- [Coach Jack web app design](superpowers/specs/2026-12-28-coach-jack-web-design.md)
+- [Keep planned and completed activities distinct](architecture.md#weekly-plan-views)
+- [Coach Jack architecture](architecture.md)

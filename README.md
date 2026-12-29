@@ -4,7 +4,7 @@ Coach Jack is an invite-only web app for physical activity coaching. Talk with C
 
 If the requested model or allowed providers change, chat pauses until you review the updated notice and consent to continue coaching chat. You can still log activities in **Week** and manage your coaching record in **Settings**. After you agree, each browser tab starts a fresh coaching conversation. Earlier messages stay visible in their original tab.
 
-The [architecture design](docs/superpowers/specs/2026-12-28-coach-jack-architecture-design.md) describes how consent, weekly views, conversation recovery, proposals and deletion previews work together.
+The [architecture](docs/architecture.md) describes how consent, weekly views, conversation recovery, proposals and deletion previews work together.
 
 ## Local development
 
