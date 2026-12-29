@@ -1,6 +1,6 @@
 # Agent instructions
 
-This repository contains the Coach Jack web app and its Convex backend. Use fictional accounts and disposable records for development and evaluation. Keep coaching data, prompts, credentials and browser session files out of Git and review artifacts. Run the hosted checks against an authorized development deployment using the [pilot runbook](docs/coach-jack-pilot.md).
+This repository contains the Coach Jack web app and its Convex backend. Use fictional accounts and disposable records for development and evaluation. Keep coaching data, captured model requests and replies, credentials and browser session files out of Git and review artifacts. Use the [pilot runbook](docs/coach-jack-pilot.md) for hosted acceptance.
 
 ## Git
 
