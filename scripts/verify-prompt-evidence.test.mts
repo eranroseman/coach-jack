@@ -129,6 +129,7 @@ test("calibrated diagnostic matches each private step and emits only passing pro
     week: "2026-W01",
     knownMinutes: 40,
     receipts: 1,
+    reviewed: true,
   };
   save.writes = 1;
   save.assistant = "40 minutes";
@@ -137,15 +138,22 @@ test("calibrated diagnostic matches each private step and emits only passing pro
       ordinal: 1,
       responseId: "private-save",
       finish: "tool-calls",
-      tools: [{ name: "saveActivities", dates: ["2026-01-01"], code: "ok" }],
+      tools: [{ name: "draftActivities", dates: ["2026-01-01"], code: "ok" }],
     },
     {
       ordinal: 2,
+      responseId: "private-invitation",
+      finish: "stop",
+      tools: [],
+    },
+    {
+      ordinal: 1,
+      phase: "continuation",
       responseId: "private-read",
       finish: "tool-calls",
       tools: [{ name: "readReview", dates: [], week: "2026-W01", code: "ok" }],
     },
-    { ...save.steps[0], ordinal: 3 },
+    { ...save.steps[0], ordinal: 2, phase: "continuation" },
   ];
   let index = 0;
   const reviewer: ConductReviewer = async ({ criteria }) => {
@@ -205,7 +213,7 @@ test("calibrated diagnostic matches each private step and emits only passing pro
       ),
     ).toThrow();
     const evidence = run.project(expected, outcomes);
-    expect(evidence.routes.matchedRequests).toBe(32);
+    expect(evidence.routes.matchedRequests).toBe(33);
     expect(JSON.stringify(evidence)).not.toContain("private");
     expect(gate.verify(evidence, expected)).toEqual({
       ...expected,

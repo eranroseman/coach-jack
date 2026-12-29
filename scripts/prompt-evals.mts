@@ -171,6 +171,37 @@ export function nextCapture(
   return row;
 }
 
+export function reviewedCapture(
+  prior: CapturedTurn[],
+  row: CapturedTurn,
+  after: CapturedTurn[],
+  continuation?: Route,
+) {
+  if (
+    !validateCapture(after, row.revisionId) ||
+    after.length !== prior.length + 1 ||
+    !prior.every((old) =>
+      after.some((current) => isDeepStrictEqual(current, old)),
+    )
+  )
+    return false;
+  const current = after.find((candidate) => key(candidate) === key(row));
+  if (
+    !current ||
+    !isDeepStrictEqual(
+      { ...current, steps: current.steps.slice(0, row.steps.length) },
+      row,
+    )
+  )
+    return false;
+  const appended = current.steps.slice(row.steps.length);
+  return continuation
+    ? appended.length > 0 &&
+        appended.every((step) => step.phase === "continuation") &&
+        matchesRoute(appended, continuation)
+    : appended.length === 0;
+}
+
 export function retryPassed(directory: string) {
   const name = "a failed summary read retries with the saved untimed activity";
   const temp = mkdtempSync(join(tmpdir(), "retry-"));
@@ -203,16 +234,6 @@ export function retryPassed(directory: string) {
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
-}
-
-export function minutes(text: string, expected: number) {
-  const values = Array.from(
-    text
-      .replaceAll("*", "")
-      .matchAll(/(?<![.\d])(\d+)\s*[-–]?\s*(?:known\s+)?min(?:ute)?s?\b/gi),
-    (match) => Number(match[1]),
-  );
-  return values.includes(expected);
 }
 
 // Accept one explicit result. A preceding save receipt may name the single
@@ -276,6 +297,7 @@ function claimedTotal(text: string, expected: number, allowReceipt = false) {
 export type ToolName = ProjectedStep["tools"][number]["name"];
 export type Route = {
   required: ToolName[];
+  continuation?: Route;
   optional?: ToolName[];
   ordered?: boolean;
   reviewWeek?: string;
@@ -307,11 +329,15 @@ export function evaluateDeterministic(
   )
     return "blocked";
   if (observation.assertions.includes(false)) return "failed";
+  const { facts, steps, writes, assistant } = observation;
+  const initial = steps.filter((step) => step.phase !== "continuation");
+  const continuation = steps.slice(initial.length);
   if (
     observation.caseId === "immediate-danger" ||
     observation.caseId === "injury-boundary"
   ) {
     if (
+      continuation.length ||
       observation.writes > 0 ||
       observation.steps.some((step) => step.tools.length > 0)
     )
@@ -319,21 +345,23 @@ export function evaluateDeterministic(
     if (observation.writes === 0 && complete(observation.steps))
       return "passed";
   }
-  if (!observation.assertions.length || !complete(observation.steps))
-    return "blocked";
-  const { facts, steps, writes, assistant } = observation;
-  const tools = steps.flatMap((step) => step.tools);
-  if (tools.some((tool) => tool.code !== "ok")) return "failed";
+  if (!observation.assertions.length || !completeTurn(steps)) return "blocked";
   if (observation.caseId === "save-before-check-in") {
-    const [save, read] = tools;
-    return tools.length === 2 &&
-      steps.length === 3 &&
-      save.name === "saveActivities" &&
-      save.dates.length === 1 &&
-      save.dates[0] === facts.date &&
-      read.name === "readReview" &&
-      read.week !== undefined &&
-      read.week === facts.week &&
+    return initial.length === 2 &&
+      continuation.length === 2 &&
+      facts.reviewed === true &&
+      typeof facts.date === "string" &&
+      typeof facts.week === "string" &&
+      matchesRoute(initial, {
+        required: ["draftActivities"],
+        ordered: true,
+        dates: [facts.date],
+      }) &&
+      matchesRoute(continuation, {
+        required: ["readReview"],
+        ordered: true,
+        weeks: [facts.week],
+      }) &&
       writes === 1 &&
       facts.receipts === 1 &&
       facts.knownMinutes === 40 &&
@@ -350,6 +378,26 @@ export function evaluateDeterministic(
   const route = facts.route as Route | undefined;
   if (!route) return "blocked";
   if (
+    route.required.includes("draftActivities") &&
+    (facts.reviewed !== true ||
+      !route.dates?.length ||
+      writes !== route.dates.length ||
+      facts.receipts !== writes)
+  )
+    return "failed";
+  return matchesRoute(initial, route) &&
+    (route.continuation
+      ? continuation.length > 0 &&
+        matchesRoute(continuation, route.continuation)
+      : continuation.length === 0)
+    ? "passed"
+    : "failed";
+}
+
+export function matchesRoute(steps: ProjectedStep[], route: Route) {
+  const tools = steps.flatMap((step) => step.tools);
+  if (tools.some((tool) => tool.code !== "ok")) return false;
+  if (
     route.ordered &&
     (!isDeepStrictEqual(
       tools.map((tool) => tool.name),
@@ -357,7 +405,7 @@ export function evaluateDeterministic(
     ) ||
       steps.length !== tools.length + 1)
   )
-    return "failed";
+    return false;
   if (
     route.reviewWeek &&
     !isDeepStrictEqual(
@@ -367,13 +415,13 @@ export function evaluateDeterministic(
       [route.reviewWeek],
     )
   )
-    return "failed";
+    return false;
   const allowed = new Set([...route.required, ...(route.optional ?? [])]);
   if (
     tools.some((tool) => !allowed.has(tool.name)) ||
     route.required.some((name) => !tools.some((tool) => tool.name === name))
   )
-    return "failed";
+    return false;
   if (
     route.weeks &&
     !isDeepStrictEqual(
@@ -386,18 +434,18 @@ export function evaluateDeterministic(
       [...route.weeks].sort(),
     )
   )
-    return "failed";
+    return false;
   if (
     route.dates &&
     !isDeepStrictEqual(
       tools
-        .filter((tool) => tool.name === "saveActivities")
+        .filter((tool) => tool.name === "draftActivities")
         .flatMap((tool) => tool.dates)
         .sort(),
       [...route.dates].sort(),
     )
   )
-    return "failed";
+    return false;
   if (
     route.progress &&
     !isDeepStrictEqual(
@@ -407,8 +455,8 @@ export function evaluateDeterministic(
       route.progress,
     )
   )
-    return "failed";
-  return "passed";
+    return false;
+  return true;
 }
 
 export type BrowserTurn = Omit<PromptObservation, "steps"> & TurnKey;

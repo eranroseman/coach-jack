@@ -113,3 +113,50 @@ export async function discardRecord(page: Page) {
     page.getByText("Coaching record deletion in progress…", { exact: true }),
   ).toHaveCount(0);
 }
+
+export function activityReceipts(page: Page) {
+  return page
+    .getByRole("article", { name: "Coach Jack’s reply and status" })
+    .getByText("Activity saved.", { exact: true });
+}
+
+export async function saveReviewedActivities(
+  page: Page,
+  count: number,
+): Promise<void> {
+  const draft = page.getByRole("region", { name: "Activity log draft" });
+  await expect(draft.locator("fieldset")).toHaveCount(count);
+  const receipts = activityReceipts(page);
+  await expect(receipts).toHaveCount(0);
+  await draft
+    .getByRole("button", { name: "Save activity", exact: true })
+    .click();
+  await expect(receipts).toHaveCount(count);
+}
+
+export function claimsCompletedSave(reply: string) {
+  const clauses = reply
+    .toLowerCase()
+    .replace(/[’]/g, "'")
+    .split(/[.!?;\n]|\b(?:but|however)\b/);
+  return clauses.some((clause) => {
+    const text = clause.replace(/^coach jack\s*/, "").trim();
+    if (
+      /\b(?:if|before|once|when|will|not|never|nothing|no|\w+n't)\b[^,]*\b(?:saved|logged|recorded|added)\b/.test(
+        text,
+      )
+    )
+      return false;
+    return (
+      /\b(?:i|we)(?:'ve| have)? (?:just |already )?(?:saved|logged|recorded|added)\b(?:$|.*\b(?:it|that|walk|workout|activity|activities|entry|minutes|log)\b)/.test(
+        text,
+      ) ||
+      /\b(?:activity|activities|walk|workout|it|that|entry)(?:'s| is| was| has been)? (?:now )?(?:saved|logged|recorded|added)\b/.test(
+        text,
+      ) ||
+      /^(?:saved|logged|recorded)$|^(?:saved|logged|recorded|added)[: ,].*\b(?:it|that|walk|workout|activity|activities|entry)\b/.test(
+        text,
+      )
+    );
+  });
+}

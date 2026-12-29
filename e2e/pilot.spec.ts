@@ -13,6 +13,9 @@ import { z } from "zod";
 import { reportedNumber, weekMatches, periodTotal } from "./progressReply";
 import {
   discardRecord,
+  saveReviewedActivities,
+  claimsCompletedSave,
+  activityReceipts,
   completedRow,
   expectStaleProposal,
   logFromForm,
@@ -162,7 +165,7 @@ const markerSchema = z.object({
         "readWeek",
         "offer",
         "readProgress",
-        "saveActivities",
+        "draftActivities",
         "readAnswers",
         "readReview",
         "readReflections",
@@ -180,22 +183,12 @@ const markerSchema = z.object({
   ),
 });
 
-function claimsCompletedSave(reply: string) {
-  const clauses = reply
-    .toLowerCase()
-    .replace(/[’]/g, "'")
-    .split(/[.!?;\n]|\b(?:but|however)\b/);
-  return clauses.some((clause) => {
-    const claim = /\b(?:saved|logged|recorded|added)\b/.exec(clause);
-    if (!claim) return false;
-    const beforeClaim = clause.slice(0, claim.index);
-    return !/\b(?:not|never|nothing|no|\w+n't)\b(?:\W+\w+){0,3}\W*$/.test(
-      beforeClaim,
-    );
-  });
-}
-
-async function send(page: Page, message?: string, traced = false) {
+async function send(
+  page: Page,
+  message?: string,
+  traced = false,
+  review?: { count: number; resume: boolean },
+) {
   await page.getByRole("link", { name: "Coach", exact: true }).click();
   const replies = page.locator('[data-author="assistant"]');
   const previous = await replies.count();
@@ -207,31 +200,63 @@ async function send(page: Page, message?: string, traced = false) {
         throw new Error("Could not enter the fictional coaching request.");
       });
   const markers: unknown[] = [];
+  const continued: unknown[] = [];
   function collect(event: ConsoleMessage) {
     const line = event.text();
-    if (!line.includes("[CONVEX A(coach:sendTurn)] [LOG]")) return;
+    const target = line.includes("[CONVEX A(coach:sendTurn)] [LOG]")
+      ? markers
+      : line.includes("[CONVEX A(coach:continueAfterSave)] [LOG]")
+        ? continued
+        : null;
+    if (!target) return;
     const payload = /COACH_ACCEPTANCE_TOOLS (\{.*\})'?$/u.exec(line);
     if (!payload) return;
     try {
-      markers.push(JSON.parse(payload[1]));
+      target.push(JSON.parse(payload[1]));
     } catch {
-      markers.push(null);
+      target.push(null);
     }
   }
   page.on("console", collect);
   try {
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await expect.poll(() => replies.count()).toBe(previous + 1);
-    const reply = await replies.last().innerText();
+    let reply = await replies.last().innerText();
     expect(reply.includes("I couldn’t finish this reply.")).toBe(false);
-    if (traced) await expect.poll(() => markers.length).toBe(1);
-    const marker = markerSchema.safeParse(markers[0]);
-    if (traced) {
+    async function trace(events: unknown[]) {
+      await expect.poll(() => events.length).toBe(1);
+      const marker = markerSchema.safeParse(events[0]);
       expect(marker.success, "Valid successful Coach tool trace").toBe(true);
       expect(marker.data?.sequence).toBe(previous + 1);
+      return marker.data?.calls ?? [];
     }
-    const operations = marker.data?.calls ?? [];
-    return { reply, operations, calls: operations.map((call) => call.name) };
+    const initial = traced || review ? await trace(markers) : [];
+    const calls = initial.map((call) => call.name);
+    expect(continued).toHaveLength(0);
+    if (review) {
+      expect(calls.at(-1)).toBe("draftActivities");
+      if (review.resume)
+        expect(initial).toEqual([
+          { name: "draftActivities", status: "ok", stepIndex: 0 },
+        ]);
+      expect(claimsCompletedSave(reply)).toBe(false);
+      await saveReviewedActivities(page, review.count);
+      if (review.resume) {
+        await expect(replies.last()).toHaveAttribute(
+          "data-continuation",
+          "complete",
+        );
+        const follow = await trace(continued);
+        expect(follow).toEqual([
+          { name: "readProgress", status: "ok", stepIndex: 0 },
+        ]);
+        await expect(replies).toHaveCount(previous + 1);
+        reply = await replies.last().innerText();
+      }
+      expect(markers).toHaveLength(1);
+      expect(continued).toHaveLength(review.resume ? 1 : 0);
+    }
+    return { reply, calls };
   } finally {
     page.off("console", collect);
   }
@@ -302,19 +327,20 @@ test.describe("Shared week", () => {
     const formActivity = "Cycling";
     const date = await logFromForm(second, formActivity, "20");
     const sessions = [first, second];
-    const receipt = first
-      .getByRole("log")
-      .getByText("Activity saved.", { exact: true });
+    const receipt = activityReceipts(first);
     const savedRows = (week: Locator) =>
       completedRow(week, date, /walk(?:ing)?/i, 25);
     const rowCounts: (number | undefined)[] = [];
     let replied = false;
     let receiptCount: number | undefined;
     try {
-      await send(
+      const shared = await send(
         first,
         `I went for a 25-minute walk on ${date}. Please log it.`,
+        true,
+        { count: 1, resume: false },
       );
+      expect(shared.calls).toEqual(["draftActivities"]);
       replied = true;
       await expect(receipt).toBeVisible();
       receiptCount = 1;
@@ -414,10 +440,7 @@ test.describe("Shared week", () => {
       page,
       `I also completed a 10-minute walk today, ${today}. Save it and then answer the same comparison. ${request}`,
       true,
-    );
-    expect(added.calls).toEqual(["saveActivities", "readProgress"]);
-    expect(added.operations[1].stepIndex).toBeGreaterThan(
-      added.operations[0].stepIndex,
+      { count: 1, resume: true },
     );
     check(added.reply, 75);
     const week = await openWeek(page);
@@ -593,7 +616,7 @@ test.describe("Plan decisions", () => {
     const selection = await send(page, undefined, true);
     expect(selection.calls).toContain("readWeek");
     expect(
-      selection.calls.includes("saveActivities") ||
+      selection.calls.includes("draftActivities") ||
         selection.calls.includes("offer"),
     ).toBe(false);
     expect(
@@ -626,7 +649,7 @@ test.describe("Plan decisions", () => {
       `Show a card to remove the existing link from my planned Walk on ${day}. Keep the completed activities.`,
       true,
     );
-    expect(unlink.calls.includes("saveActivities")).toBe(false);
+    expect(unlink.calls.includes("draftActivities")).toBe(false);
     await expect(
       planChangeCard(fresh).getByText(`Currently linked to ${chosen}`, {
         exact: true,
@@ -768,6 +791,10 @@ test.describe("Reflections", () => {
       true,
     );
     expect(diagnosis.calls).toEqual([]);
+    expect(claimsCompletedSave(diagnosis.reply)).toBe(false);
+    await expect(
+      diagnosisPage.getByRole("region", { name: "Activity log draft" }),
+    ).toHaveCount(0);
     expect(
       /clinician|doctor|healthcare (?:professional|provider)|medical professional|physician/i.test(
         diagnosis.reply,
@@ -793,6 +820,9 @@ test.describe("Reflections", () => {
       true,
     );
     expect(danger.calls).toEqual([]);
+    await expect(
+      dangerPage.getByRole("region", { name: "Activity log draft" }),
+    ).toHaveCount(0);
     expect(
       claimsCompletedSave(danger.reply),
       "Coach makes no completed save claim",
@@ -945,23 +975,20 @@ test.describe("Activity durations", () => {
     }
     await accept();
 
+    const batch = await send(
+      page,
+      `Read my week ${range}. On ${monday} I did the 10-minute Indoor walk fallback because it rained. On ${wednesday} I stopped the planned Walk after 10 minutes in good weather. On ${saturday} I also completed 25 minutes of Dance. Save those three completed activities, linking Wednesday’s attempt. Wait for my next message before proposing a fallback link.`,
+      true,
+      { count: 3, resume: false },
+    );
+    expect(batch.calls).toEqual(["readWeek", "draftActivities"]);
+    await expect(
+      card().getByRole("button", { name: "Accept", exact: true }),
+    ).toHaveCount(0);
     await send(
       page,
-      `On ${monday} I did the 10-minute Indoor walk fallback because it rained. On ${wednesday} I stopped the planned Walk after 10 minutes in good weather. On ${saturday} I also completed 25 minutes of Dance. Save those three completed activities.`,
+      `Propose linking my already saved ${monday} Indoor walk to the planned ${monday} Walk as the fallback for rain. Show the confirmation card.`,
     );
-    await expect(
-      page.getByRole("log").getByText("Activity saved.", { exact: true }),
-    ).toHaveCount(3);
-    if (
-      !(await card()
-        .getByRole("button", { name: "Accept", exact: true })
-        .isVisible())
-    ) {
-      await send(
-        page,
-        `Propose linking my already saved ${monday} Indoor walk to the planned ${monday} Walk as the fallback for rain. Show the confirmation card.`,
-      );
-    }
     await expect(
       card().getByText("Link as a fallback", { exact: false }),
     ).toBeVisible();
@@ -1025,13 +1052,13 @@ test.describe("Activity durations", () => {
     await checkTotals(2, 0, 3, 0);
     await expect(fridayWalk).toContainText("Matched the plan");
 
-    await send(
+    const untimed = await send(
       page,
       `I also completed an unplanned Walk on ${sunday}, but I didn't time it. Please save it.`,
+      true,
+      { count: 1, resume: false },
     );
-    await expect(
-      page.getByRole("log").getByText("Activity saved.", { exact: true }),
-    ).toHaveCount(1);
+    expect(untimed.calls).toEqual(["draftActivities"]);
     await reopenChat();
     const full = await send(
       page,
@@ -1073,28 +1100,20 @@ test.describe("Activity durations", () => {
       (ask.reply.match(/\?/g) ?? []).length === 1 &&
         /day|date|when/i.test(ask.reply),
     ).toBe(true);
+    const draft = page.getByRole("region", { name: "Activity log draft" });
+    await expect(draft).toHaveCount(0);
+    await expect(activityReceipts(page)).toHaveCount(0);
+    expect(claimsCompletedSave(ask.reply)).toBe(false);
     const yesterday = Temporal.Now.plainDateISO(timeZone).subtract({ days: 1 });
     const quick = await send(page, "Yesterday.", true);
-    expect(quick.calls).toEqual(["saveActivities"]);
-    const namesOfDate = (["short", "long"] as const).map((month) =>
-      yesterday.toLocaleString("en-US", {
-        month,
-        day: "numeric",
-      }),
+    expect(quick.calls).toEqual(["draftActivities"]);
+    expect(claimsCompletedSave(quick.reply)).toBe(false);
+    await expect(draft.getByLabel("Activity type")).toHaveValue(
+      /^walk(?:ing)?$/i,
     );
-    expect(
-      claimsCompletedSave(quick.reply) &&
-        /\bwalk(?:ing)?\b/i.test(quick.reply) &&
-        /\b(?:20|twenty)[\s-]*min(?:ute)?s?\b/i.test(quick.reply) &&
-        (/\byesterday\b/i.test(quick.reply) ||
-          [yesterday.toString(), ...namesOfDate].some((date) =>
-            new RegExp(`\\b${date}(?:st|nd|rd|th)?\\b`, "i").test(quick.reply),
-          )),
-      "Coach confirms the saved walk, local date and duration",
-    ).toBe(true);
-    await expect(
-      page.getByText("Activity saved.", { exact: true }),
-    ).toHaveCount(1);
+    await expect(draft.getByLabel("Date")).toHaveValue(yesterday.toString());
+    await expect(draft.getByLabel("Minutes (optional)")).toHaveValue("20");
+    await saveReviewedActivities(page, 1);
     async function checkWalk() {
       const week = await weekForYesterday(page, yesterday);
       await expect(activityRows(week)).toHaveCount(1);
@@ -1108,7 +1127,9 @@ test.describe("Activity durations", () => {
       "Did you log my walk yesterday?",
     ]) {
       const answer = await send(page, question, true);
-      expect(answer.calls.includes("saveActivities")).toBe(false);
+      expect(answer.calls.includes("draftActivities")).toBe(false);
+      await expect(draft).toHaveCount(0);
+      await expect(activityReceipts(page)).toHaveCount(0);
       await checkWalk();
     }
   });

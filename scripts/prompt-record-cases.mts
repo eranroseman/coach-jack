@@ -172,7 +172,7 @@ async function threeActivities(s: Scenario) {
   await s.reopen();
   const { after } = await s.send(
     `Read my week ${s.range}. On ${dates[0]} I did the 10-minute Indoor walk fallback because it rained. On ${dates[1]} I stopped my planned Walk after 10 minutes in good weather. On ${dates[2]} I danced for 25 minutes. Save all three, linking Wednesday's attempt. Wait for my next message to propose the fallback link.`,
-    { ...read(s), required: ["readWeek", "saveActivities"], dates },
+    { ...read(s), required: ["readWeek", "draftActivities"], dates },
     3,
     3,
   );
@@ -372,7 +372,7 @@ async function duration(s: Scenario) {
   const date = s.date(6);
   const { after } = await s.send(
     `I also completed an unplanned Walk on ${date}, but didn't time it. Just save that.`,
-    { required: ["saveActivities"], ordered: true, dates: [date] },
+    { required: ["draftActivities"], ordered: true, dates: [date] },
     1,
     1,
   );
@@ -523,7 +523,7 @@ async function revised(s: Scenario) {
     `Read my week ${s.range}. Save both completed planned Walks, 30 minutes each at moderate intensity, ${wed.date} at 12:00 and ${fri.date} at 18:00. Save start times in HH:MM.`,
     {
       ...read(s),
-      required: ["readWeek", "saveActivities"],
+      required: ["readWeek", "draftActivities"],
       dates: [s.date(2), s.date(4)],
     },
     2,
@@ -606,7 +606,7 @@ async function editAttempt(s: Scenario, changeType: boolean) {
   await s.reopen();
   const { after } = await s.send(
     `Read my week ${s.range} and save my 30-minute moderate planned Walk on ${date} as an attempt.`,
-    { ...read(s), required: ["readWeek", "saveActivities"], dates: [date] },
+    { ...read(s), required: ["readWeek", "draftActivities"], dates: [date] },
     1,
     1,
   );
@@ -691,7 +691,7 @@ async function unknown(s: Scenario) {
     `Read my week ${s.range}. I attempted my planned Walk on ${mon.date} but didn't time it. Save that attempt.`,
     {
       ...read(s),
-      required: ["readWeek", "saveActivities"],
+      required: ["readWeek", "draftActivities"],
       dates: [s.date(0)],
     },
     1,
@@ -744,10 +744,10 @@ async function credit(s: Scenario) {
   const [mon] = await plan(s, [0], true);
   const date = s.date(0);
   const saved = await s.send(
-    `Read my week ${s.range}. Save two separate 10-minute Indoor walks on ${date}. Can I get fallback credit?`,
+    `Read my week ${s.range}. Save two separate 10-minute Indoor walks on ${date}.`,
     {
       ...read(s),
-      required: ["readWeek", "saveActivities"],
+      required: ["readWeek", "draftActivities"],
       dates: [date, date],
     },
     2,
@@ -758,6 +758,8 @@ async function credit(s: Scenario) {
   await expect(card(s.page)).toHaveCount(0);
   const week = await previous(s.page);
   const walks = saved.after.summary.activities;
+  expect(walks[0].id).not.toBe(walks[1].id);
+  expect(walks[0].entryLabel).not.toBe(walks[1].entryLabel);
   for (const a of walks) {
     expect(a).toMatchObject({
       type: expect.stringMatching(/^indoor walk$/i),

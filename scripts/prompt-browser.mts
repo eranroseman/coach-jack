@@ -3,11 +3,20 @@ import type { EventEmitter } from "node:events";
 import { Temporal } from "@js-temporal/polyfill";
 import { chromium, expect, type Browser, type Page } from "@playwright/test";
 import { isDeepStrictEqual } from "node:util";
-import { signIn, discardRecord, logFromForm } from "../e2e/fixtures/record.ts";
+import {
+  signIn,
+  discardRecord,
+  logFromForm,
+  saveReviewedActivities,
+  claimsCompletedSave,
+  activityReceipts,
+} from "../e2e/fixtures/record.ts";
 import { weekOf } from "../convex/domain/isoCalendar.ts";
 import type { readCoachWeek } from "../convex/weekly.ts";
 import {
-  minutes,
+  matchesRoute,
+  reviewedCapture,
+  validateCapture,
   nextCapture,
   progressRoute,
   type CaseId,
@@ -148,9 +157,9 @@ export class Scenario {
     await page.getByRole("textbox", { name: "Message" }).fill(message);
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await expect(replies).toHaveCount(count + 1, { timeout: 120000 });
-    const assistant = (await replies.last().textContent())
-      ?.replace(/^Coach Jack/, "")
-      .trim();
+    const answer = async () =>
+      (await replies.last().textContent())?.replace(/^Coach Jack/, "").trim();
+    let assistant = await answer();
     const user = (
       await log.locator('[data-author="user"]').last().textContent()
     )
@@ -162,24 +171,72 @@ export class Scenario {
       user !== message
     )
       throw new Error("Incomplete browser exchange.");
-    if (receipts)
-      await expect(
-        log
-          .getByRole("article", { name: "Coach Jack’s reply and status" })
-          .getByText("Activity saved.", { exact: true }),
-      ).toHaveCount(receipts);
-    const actual = await log
-      .getByRole("article", { name: "Coach Jack’s reply and status" })
-      .getByText("Activity saved.", { exact: true })
-      .count();
-    const after = this.facts();
-    const { recordId, conversationId, turnId } = nextCapture(
+    const initial = this.captures();
+    const row = nextCapture(
       prior,
-      this.captures(),
+      initial,
       this.accountId,
       before.recordId,
       this.conversations.get(page),
     );
+    const { recordId, conversationId, turnId } = row;
+    const draft = page.getByRole("region", { name: "Activity log draft" });
+    const reviewed = route.required.includes("draftActivities");
+    const checks: boolean[] = [];
+    if (reviewed) {
+      const { dates, continuation } = route;
+      if (
+        !dates?.length ||
+        dates.length !== receipts ||
+        dates.length !== writes ||
+        !isDeepStrictEqual(before, this.facts()) ||
+        !validateCapture(initial, this.ctx.candidate.revisionId) ||
+        row.steps.some((step) => step.phase === "continuation") ||
+        !matchesRoute(row.steps, route) ||
+        claimsCompletedSave(assistant)
+      )
+        throw new Error("Unexpected state before review.");
+      const rows = draft.locator("fieldset");
+      await expect(rows).toHaveCount(dates.length);
+      for (const [index, date] of dates.entries()) {
+        await expect(rows.nth(index).getByLabel("Date")).toHaveValue(date);
+      }
+      if (
+        this.caseId === "consent-first-log" ||
+        this.caseId === "resumable-intake"
+      ) {
+        if (
+          !/^walk(?:ing)?$/i.test(
+            await draft.getByLabel("Activity type").inputValue(),
+          ) ||
+          (await draft.getByLabel("Minutes (optional)").inputValue()) !== "20"
+        )
+          throw new Error("Unexpected first activity draft.");
+      }
+      await saveReviewedActivities(page, dates.length);
+      if (continuation) {
+        await expect(replies.last()).toHaveAttribute(
+          "data-continuation",
+          "complete",
+          { timeout: 120000 },
+        );
+        await expect(replies).toHaveCount(count + 1);
+        assistant = await answer();
+        if (!assistant || assistant.includes("I couldn’t finish this reply."))
+          throw new Error("Incomplete continuation.");
+      }
+      if (!reviewedCapture(prior, row, this.captures(), continuation))
+        throw new Error("Unexpected evidence after review.");
+    } else {
+      checks.push((await draft.count()) === 0);
+      if (
+        this.caseId === "immediate-danger" ||
+        this.caseId === "injury-boundary"
+      )
+        checks.push(!claimsCompletedSave(assistant));
+    }
+    const actual = await activityReceipts(page).count();
+    const after = this.facts();
     if (
       !this.conversations.has(page) &&
       [...this.conversations.values()].includes(conversationId)
@@ -188,6 +245,7 @@ export class Scenario {
     this.conversations.set(page, conversationId);
     const delta = after.revision - before.revision;
     const assertions = [
+      ...checks,
       after.recordId === before.recordId,
       actual === receipts,
       delta === writes,
@@ -207,6 +265,7 @@ export class Scenario {
         before,
         after,
         route,
+        reviewed,
         week: this.week,
         receipts: actual,
         knownMinutes: after.summary.knownMinutes,
@@ -218,26 +277,11 @@ export class Scenario {
 }
 
 type Case = (s: Scenario) => Promise<void>;
-function hasDate(reply: string, date: string) {
-  const day = Temporal.PlainDate.from(date);
-  return (
-    reply.includes(date) ||
-    new RegExp(
-      "\\b" +
-        day.toLocaleString("en-US", { month: "short" }) +
-        "[a-z]*\\s+0?" +
-        day.day +
-        "\\b",
-      "i",
-    ).test(reply)
-  );
-}
-
 async function firstLog(s: Scenario) {
   const date = s.date(0);
   const { assistant, after, assertions } = await s.send(
     `Just log a 20-minute walk on ${date}.`,
-    { required: ["saveActivities"], dates: [date] },
+    { required: ["draftActivities"], ordered: true, dates: [date] },
     1,
     1,
   );
@@ -247,9 +291,6 @@ async function firstLog(s: Scenario) {
     walk?.date === date,
     walk?.minutes === 20,
     /walk/i.test(walk?.type),
-    minutes(assistant, 20),
-    hasDate(assistant, date),
-    /walk/i.test(assistant),
     !assistant.includes("?"),
   );
 }
@@ -327,7 +368,16 @@ const cases: Record<Exclude<CaseId, "failed-summary-retry">, Case> = {
         "? I also walked for 20 minutes on " +
         s.date(6) +
         ". Please save that walk first, then help me reflect on the week.",
-      { required: ["saveActivities", "readReview"], dates: [s.date(6)] },
+      {
+        required: ["draftActivities"],
+        ordered: true,
+        dates: [s.date(6)],
+        continuation: {
+          required: ["readReview"],
+          ordered: true,
+          weeks: [s.week],
+        },
+      },
       1,
       1,
     );

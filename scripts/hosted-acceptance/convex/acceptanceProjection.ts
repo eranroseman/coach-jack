@@ -5,7 +5,7 @@ const names = [
   "postponeReminder",
   "readWeek",
   "readProgress",
-  "saveActivities",
+  "draftActivities",
   "readAnswers",
   "saveAnswers",
   "readReview",

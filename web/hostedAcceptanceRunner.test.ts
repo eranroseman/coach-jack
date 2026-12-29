@@ -17,7 +17,7 @@ test("only the disposable Coach evidence adapter emits tool order", async () => 
   try {
     const save = {
       type: "tool-call",
-      toolName: "saveActivities",
+      toolName: "draftActivities",
       toolCallId: "private-save-id",
       input: "private-tool-input",
     } as const;
@@ -53,7 +53,7 @@ test("only the disposable Coach evidence adapter emits tool order", async () => 
       ],
       toolResults: [],
     };
-    const toolNames = ["saveActivities", "readProgress"];
+    const toolNames = ["draftActivities", "readProgress"];
     disposable.coachToolEvidence.onTurn?.(
       2,
       [firstStep, secondStep],
@@ -76,7 +76,7 @@ test("only the disposable Coach evidence adapter emits tool order", async () => 
     expect(marker).toEqual({
       sequence: 2,
       calls: [
-        { stepIndex: 0, name: "saveActivities", status: "ok" },
+        { stepIndex: 0, name: "draftActivities", status: "ok" },
         { stepIndex: 0, name: "readProgress", status: "unavailable" },
         { stepIndex: 1, name: "unknown", status: "no_result" },
       ],
