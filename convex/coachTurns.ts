@@ -117,11 +117,10 @@ export async function continuationDigest({
 }
 
 async function boundContinuation(ctx: QueryCtx, args: Continuation) {
-  const { record, current, selection } = await requireContinuation(ctx, args);
+  const { current, selection } = await requireContinuation(ctx, args);
   if ((await continuationDigest(args)) !== current.continuationDigest)
     throw new ConvexError("INVALID_CONTINUATION");
-  const today = localDateAt(Math.floor(current._creationTime), record.timeZone);
-  return { current, selection, today };
+  return { current, selection, today: current.reservationDate! };
 }
 
 export const continuationAccess = internalQuery({
@@ -312,7 +311,9 @@ export const reserve = internalMutation({
       turn,
       prompt?.revisionId,
     );
+    const today = localDateAt(Date.now(), record.timeZone);
     const id = await ctx.db.insert("coachTurns", {
+      reservationDate: today,
       ...turn,
       promptRevisionId: prompt?.revisionId,
       consentVersion,
@@ -325,7 +326,7 @@ export const reserve = internalMutation({
       id,
     });
     return {
-      today: localDateAt(Date.now(), record.timeZone),
+      today,
       selection,
       prompt,
     };

@@ -51,6 +51,7 @@ export async function requireContinuation(
     !current.draftOffered ||
     !current.activityIds?.length ||
     !current.continuationDigest ||
+    !current.reservationDate ||
     !current.promptRevisionId ||
     current.consentVersion === undefined ||
     current.sequence === undefined

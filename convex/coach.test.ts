@@ -1643,3 +1643,48 @@ test("continuations bind the indexed reads and retry only unfinished reads in an
     saved,
   );
 });
+
+test("continuation keeps the reservation date across a time-zone and week boundary", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-12-21T01:00:00Z"));
+    const { alice, turn } = await setup("", "A {{localDate}} {{isoWeek}}");
+    const scope = {
+      reads: [{ ...summary, name: "readWeek" as const }],
+      messages: [
+        { role: "user" as const, content: "Log the walk and show my week." },
+      ],
+    };
+    const reserved = await alice.mutation(internal.coachTurns.reserve, {
+      ...turn,
+      sequence: 1,
+      consentVersion: 1,
+    });
+    expect(reserved).toMatchObject({ today: "2026-12-20" });
+    await alice.mutation(api.reminders.update, {
+      recordId: turn.recordId,
+      timeZone: "UTC",
+    });
+    await alice.mutation(internal.coachTurns.finish, {
+      ...turn,
+      failed: false,
+      draftOffered: true,
+      continuation: scope,
+    });
+    await alice.mutation(api.coachTurns.confirmActivities, {
+      ...turn,
+      activities: [walk],
+    });
+    const read = vi.spyOn(weekly, "readCoachWeek");
+    const fetch = script(summary, "Done.");
+    await expect(
+      alice.action(api.coach.continueAfterSave, { ...turn, ...scope }),
+    ).resolves.toEqual({ text: "Done." });
+    expect(
+      JSON.parse(String(fetch.mock.calls[0][1].body)).messages[0].content,
+    ).toMatch(/^A 2026-12-20 2026-W51/);
+    expect(read.mock.calls[0][3]).toBe("2026-12-20");
+  } finally {
+    vi.useRealTimers();
+  }
+});
