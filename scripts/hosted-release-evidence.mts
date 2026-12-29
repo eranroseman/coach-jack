@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { hostedCaseStatuses } from "./hosted-acceptance-report.mts";
+import {
+  hostedCaseStatuses,
+  requiredCasesPassed,
+} from "./hosted-acceptance-report.mts";
 
 const counts = z.strictObject({
   pages: z.int().positive(),
@@ -36,14 +39,10 @@ export type HostedEvidence = z.infer<typeof evidenceSchema>;
 
 export function verifyHostedEvidence(
   input: unknown,
-  expected: {
-    runId: string;
-    runAttempt: number;
-    appCommit: string;
-    sourceCommit: string;
-    fingerprint: string;
-    requiredCases: readonly string[];
-  },
+  expected: Pick<
+    HostedEvidence,
+    "runId" | "runAttempt" | "appCommit" | "sourceCommit" | "fingerprint"
+  > & { requiredCases: readonly string[] },
 ): HostedEvidence {
   const parsed = evidenceSchema.safeParse(input);
   if (!parsed.success) throw new Error("Invalid hosted release evidence.");
@@ -66,15 +65,7 @@ export function verifyHostedEvidence(
     throw new Error("Hosted release evidence timestamps are out of order.");
   }
 
-  const remaining = new Set(expected.requiredCases);
-  if (
-    remaining.size === 0 ||
-    remaining.size !== expected.requiredCases.length ||
-    evidence.cases.some(
-      ({ id, status }) => status !== "passed" || !remaining.delete(id),
-    ) ||
-    remaining.size !== 0
-  ) {
+  if (!requiredCasesPassed(expected.requiredCases, evidence.cases)) {
     throw new Error(
       "Hosted release evidence requires each passing browser case exactly once.",
     );

@@ -120,3 +120,28 @@ test("the runner rejects an evidence path outside a valid hosted CI run", () => 
     expect(result.stderr).toContain("requires hosted GitHub Actions");
   }
 });
+
+test("release rechecks the exact inventory independently", () => {
+  const extra = { ...week, id: "optional" };
+  for (const cases of [
+    [login, extra],
+    [login, week, extra],
+  ]) {
+    expect(() => verifyHostedEvidence({ ...valid, cases }, expected)).toThrow(
+      /exactly once/,
+    );
+  }
+  for (const requiredCases of [[], ["login", "week", "week"]]) {
+    expect(() =>
+      verifyHostedEvidence(valid, { ...expected, requiredCases }),
+    ).toThrow(/exactly once/);
+  }
+});
+
+test("release rejects a blank required browser title even when present", () => {
+  const requiredCases = ["login", " "];
+  const cases = [login, { ...week, id: " " }];
+  expect(() =>
+    verifyHostedEvidence({ ...valid, cases }, { ...expected, requiredCases }),
+  ).toThrow(/exactly once/);
+});

@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import {
+  assessBrowserCases,
   formatPlaywrightReport,
   projectRequiredCases,
   requiredBrowserCasesPassed,
@@ -81,4 +82,66 @@ test("a skipped or absent required case blocks the browser gate", () => {
     true,
   );
   expect(formatPlaywrightReport(suites("passed")).join(" ")).toContain("123ms");
+});
+
+test("one final attempt qualifies, two tests with the same title do not", () => {
+  const run = (status: string) => ({ status, duration: 3 });
+  const spec = (title: string, ...results: ReturnType<typeof run>[]) => ({
+    title,
+    file: "pilot.spec.ts",
+    tests: [{ results }],
+  });
+  const first = spec("week", run("failed"), run("passed"));
+  const report = (specs: (typeof first)[]) =>
+    assessBrowserCases([{ specs }], ["week"]);
+  expect(report([first, spec("optional", run("passed"))])).toMatchObject({
+    passed: true,
+    retries: 1,
+    cases: [{ id: "week", status: "passed", durationMs: 3 }],
+  });
+  expect(
+    assessBrowserCases(
+      [{ specs: [first], suites: [{ specs: [first] }] }],
+      ["week"],
+    ).passed,
+  ).toBe(false);
+  expect(
+    report([{ ...first, tests: [...first.tests, ...first.tests] }]).passed,
+  ).toBe(false);
+  expect(report([spec("week", run("passed"), run("skipped"))]).passed).toBe(
+    false,
+  );
+  expect(report([spec("week")]).passed).toBe(false);
+  expect(report([spec("optional", run("passed"))]).passed).toBe(false);
+});
+
+test("smoke can judge a final status without a publishable duration", () => {
+  const report = (status: string, duration?: number) =>
+    assessBrowserCases(
+      [
+        {
+          specs: [
+            {
+              title: "week",
+              file: "pilot.spec.ts",
+              tests: [{ results: [{ status, duration }] }],
+            },
+          ],
+        },
+      ],
+      ["week"],
+    );
+  expect(report("passed")).toMatchObject({ passed: true, cases: null });
+  for (const duration of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    expect(report("passed", duration)).toMatchObject({
+      passed: true,
+      cases: null,
+    });
+  }
+  expect(report("fixture-private status", 3)).toEqual({
+    passed: false,
+    retries: 0,
+    lines: ["missing week 3ms"],
+    cases: null,
+  });
 });
