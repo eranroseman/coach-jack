@@ -1,4 +1,7 @@
-import { useOauth, useSignInWithGoogle } from "@convex-dev/auth/methods/google/react";
+import {
+  useOauth,
+  useSignInWithGoogle,
+} from "@convex-dev/auth/methods/google/react";
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import { useState } from "react";
@@ -31,7 +34,12 @@ function SignIn() {
       {(failed || (flowError && !pending)) && (
         <p role="alert">Google sign-in didn’t complete. Please try again.</p>
       )}
-      <button className="button-primary" type="button" onClick={continueWithGoogle} disabled={pending}>
+      <button
+        className="button-primary"
+        type="button"
+        onClick={continueWithGoogle}
+        disabled={pending}
+      >
         Continue with Google
       </button>
     </section>
@@ -50,24 +58,42 @@ function CoachingRecord() {
 
   return (
     <>
-      {record === null ? <Consent selection={selection} start={(timeZone) => {
-        setPage("Coach");
-        return start({ timeZone, selection });
-      }} /> : (
+      {record === null ? (
+        <Consent
+          selection={selection}
+          start={(timeZone) => {
+            setPage("Coach");
+            return start({ timeZone, selection });
+          }}
+        />
+      ) : (
         <>
           <nav className="record-nav" aria-label="Coaching record">
             {["Coach", "This week", "Settings"].map((name) => (
-              <button key={name} type="button" aria-pressed={page === name} onClick={() => setPage(name)}>
+              <button
+                key={name}
+                type="button"
+                aria-pressed={page === name}
+                onClick={() => setPage(name)}
+              >
                 {name}
               </button>
             ))}
           </nav>
           <div hidden={page !== "Coach"}>
-            {consentVersion === null && <Consent selection={selection}
-              renew={() => renew({ recordId: record.recordId, selection })} />}
+            {consentVersion === null && (
+              <Consent
+                selection={selection}
+                renew={() => renew({ recordId: record.recordId, selection })}
+              />
+            )}
             <Coach recordId={record.recordId} consentVersion={consentVersion} />
           </div>
-          <div key={record.recordId} className="week-layout" hidden={page !== "This week"}>
+          <div
+            key={record.recordId}
+            className="week-layout"
+            hidden={page !== "This week"}
+          >
             {page === "This week" && <ThisWeek {...record} />}
             <ActivityForm {...record} save={save} />
           </div>
@@ -89,20 +115,35 @@ function PilotAccess() {
   return (
     <>
       {viewer.status === "invitationRequired" ? (
-        <section className="panel access-panel" aria-labelledby="invitation-heading">
+        <section
+          className="panel access-panel"
+          aria-labelledby="invitation-heading"
+        >
           <h2 id="invitation-heading">Invitation required</h2>
-          <p>Sign out and use the Google account that received your invitation.</p>
+          <p>
+            Sign out and use the Google account that received your invitation.
+          </p>
         </section>
-      ) : <CoachingRecord />}
-      <button className="sign-out" type="button" onClick={async () => {
-        setSignOutFailed(false);
-        try {
-          await signOut();
-        } catch {
-          setSignOutFailed(true);
-        }
-      }}>Sign out</button>
-      {signOutFailed && <p role="alert">Sign-out didn’t complete. Please try again.</p>}
+      ) : (
+        <CoachingRecord />
+      )}
+      <button
+        className="sign-out"
+        type="button"
+        onClick={async () => {
+          setSignOutFailed(false);
+          try {
+            await signOut();
+          } catch {
+            setSignOutFailed(true);
+          }
+        }}
+      >
+        Sign out
+      </button>
+      {signOutFailed && (
+        <p role="alert">Sign-out didn’t complete. Please try again.</p>
+      )}
     </>
   );
 }
@@ -112,9 +153,15 @@ export default function App() {
 
   return (
     <main className="app-shell">
-      <header className="app-header"><h1>Coach Jack</h1></header>
-      {isLoading ? <p role="status">Checking your session…</p> : (
-        isAuthenticated ? <PilotAccess /> : <SignIn />
+      <header className="app-header">
+        <h1>Coach Jack</h1>
+      </header>
+      {isLoading ? (
+        <p role="status">Checking your session…</p>
+      ) : isAuthenticated ? (
+        <PilotAccess />
+      ) : (
+        <SignIn />
       )}
     </main>
   );

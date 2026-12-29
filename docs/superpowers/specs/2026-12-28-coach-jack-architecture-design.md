@@ -6,13 +6,13 @@ This design extends the [web app design](2026-12-28-coach-jack-web-design.md)
 and uses the [coaching glossary](../../../GLOSSARY.md). Five modules own
 the decisions that callers previously shared.
 
-| Module | Interface |
-| --- | --- |
-| Coaching record | Start, renew consent, preview and confirm deletion |
-| Weekly plan | Select one of four views of the week |
-| Coaching conversation | Send, retry and stop waiting |
-| Coaching turn | Reserve, check eligibility, finish and observe |
-| Pending proposal | Offer, respond and retire |
+| Module                | Interface                                          |
+| --------------------- | -------------------------------------------------- |
+| Coaching record       | Start, renew consent, preview and confirm deletion |
+| Weekly plan           | Select one of four views of the week               |
+| Coaching conversation | Send, retry and stop waiting                       |
+| Coaching turn         | Reserve, check eligibility, finish and observe     |
+| Pending proposal      | Offer, respond and retire                          |
 
 Tests use the same operations as the app. Each weekly view returns only the
 facts its caller needs. The coaching record module maintains revisions and
@@ -61,12 +61,12 @@ latest agreed week, date, local time and schedule while the planned activity
 is available. Compare the week even if both dates are open. A complete
 reversal leaves no timing change. Keep duration separate from time of day.
 
-| View | Included facts |
-| --- | --- |
-| This week | Plan, moves out, outcomes, totals and editable activities |
-| Coach summary | Totals, outcomes, move count and facts for planning or links |
-| Weekly check-in | Totals, plan adherence, outcomes and timing changes |
-| Activity follow-up | Planned activity ID, date, local time and outcome |
+| View               | Included facts                                               |
+| ------------------ | ------------------------------------------------------------ |
+| This week          | Plan, moves out, outcomes, totals and editable activities    |
+| Coach summary      | Totals, outcomes, move count and facts for planning or links |
+| Weekly check-in    | Totals, plan adherence, outcomes and timing changes          |
+| Activity follow-up | Planned activity ID, date, local time and outcome            |
 
 Each view explicitly selects its fields. The caller's authorized operation
 chooses the view. Only This week exposes private notes and editing details.
@@ -99,14 +99,14 @@ A turn is identified by record, conversation and turn IDs. The
 to a duplicate send and to the existing receipt query. The original reply
 text travels with the original response and stays out of persistent storage.
 
-| Event | Browser behavior |
-| --- | --- |
-| Send | Observe immediately. A missing turn can still be starting. |
-| Running | Show each saved receipt once, keeping pending proposals hidden. |
-| Reply lost | Retry the same turn only under the original valid consent. |
-| Complete or failed | Show receipts and any still-pending proposal. |
-| Stop waiting | End observation and keep receipts. The turn continues. |
-| Access revoked | Clear protected results and stop recovery. |
+| Event              | Browser behavior                                                |
+| ------------------ | --------------------------------------------------------------- |
+| Send               | Observe immediately. A missing turn can still be starting.      |
+| Running            | Show each saved receipt once, keeping pending proposals hidden. |
+| Reply lost         | Retry the same turn only under the original valid consent.      |
+| Complete or failed | Show receipts and any still-pending proposal.                   |
+| Stop waiting       | End observation and keep receipts. The turn continues.          |
+| Access revoked     | Clear protected results and stop recovery.                      |
 
 Merge updates by activity ID, including later removals from earlier turns
 with visible receipts. Resume observation
@@ -157,14 +157,14 @@ review. A small internal operation in the coaching record module takes the
 kind of change and any quantities it needs. It owns the revision increment
 and count arithmetic in the writer's transaction.
 
-| Change | Advances revision | Leaves revision unchanged |
-| --- | --- | --- |
-| Completed activity | Log, correct or remove | Retry or identical correction |
-| Coaching facts | New or changed facts | Identical answers |
-| Reminders | Preferences or postponement change | Delivery or retry |
-| Consent | New agreement | Same agreement |
-| Proposal | Offer or close | Repeat decision |
-| Turn | Only when a proposal changes | Routine transitions |
+| Change             | Advances revision                  | Leaves revision unchanged     |
+| ------------------ | ---------------------------------- | ----------------------------- |
+| Completed activity | Log, correct or remove             | Retry or identical correction |
+| Coaching facts     | New or changed facts               | Identical answers             |
+| Reminders          | Preferences or postponement change | Delivery or retry             |
+| Consent            | New agreement                      | Same agreement                |
+| Proposal           | Offer or close                     | Repeat decision               |
+| Turn               | Only when a proposal changes       | Routine transitions           |
 
 Coaching facts include profile answers, weekly reviews and self-reflections.
 Closing a proposal includes applying it, declining it, retiring it or marking

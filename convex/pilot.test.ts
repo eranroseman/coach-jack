@@ -11,20 +11,29 @@ test("admits only verified invited accounts", async () => {
     emailVerified: true,
   });
 
-  await expect(t.query(api.pilot.viewer, {})).resolves.toEqual({ status: "signedOut" });
+  await expect(t.query(api.pilot.viewer, {})).resolves.toEqual({
+    status: "signedOut",
+  });
   await expect(uninvited.query(api.pilot.viewer, {})).resolves.toEqual({
     status: "invitationRequired",
   });
   await expect(unverified.query(api.pilot.viewer, {})).resolves.toEqual({
     status: "invitationRequired",
   });
-  await expect(alice.query(api.pilot.viewer, {})).resolves.toEqual({ status: "admitted" });
+  await expect(alice.query(api.pilot.viewer, {})).resolves.toEqual({
+    status: "admitted",
+  });
 });
 
 test("revokes a live session’s access", async () => {
   const { t, alice } = await newPilot();
-  await expect(alice.query(api.pilot.viewer, {})).resolves.toEqual({ status: "admitted" });
-  await t.mutation(internal.pilot.setInvite, { email: "ALICE@example.test", enabled: false });
+  await expect(alice.query(api.pilot.viewer, {})).resolves.toEqual({
+    status: "admitted",
+  });
+  await t.mutation(internal.pilot.setInvite, {
+    email: "ALICE@example.test",
+    enabled: false,
+  });
   await expect(alice.query(api.pilot.viewer, {})).resolves.toEqual({
     status: "invitationRequired",
   });
@@ -42,11 +51,16 @@ test("uses the latest verified Google address for admission", async () => {
   const caller = t.withIdentity({ subject: userId });
 
   await t.mutation(internal.auth.syncGoogleEmail, { userId, method });
-  await expect(caller.query(api.pilot.viewer, {})).resolves.toEqual({ status: "admitted" });
+  await expect(caller.query(api.pilot.viewer, {})).resolves.toEqual({
+    status: "admitted",
+  });
 
   await t.mutation(internal.auth.syncGoogleEmail, {
     userId,
-    method: { ...method, profile: { ...verifiedProfile, email: "changed@example.test" } },
+    method: {
+      ...method,
+      profile: { ...verifiedProfile, email: "changed@example.test" },
+    },
   });
   await expect(caller.query(api.pilot.viewer, {})).resolves.toEqual({
     status: "invitationRequired",
@@ -55,12 +69,15 @@ test("uses the latest verified Google address for admission", async () => {
   await t.mutation(internal.auth.syncGoogleEmail, { userId, method });
   await t.mutation(internal.auth.syncGoogleEmail, {
     userId,
-    method: { ...method, profile: { ...verifiedProfile, emailVerified: false } },
+    method: {
+      ...method,
+      profile: { ...verifiedProfile, emailVerified: false },
+    },
   });
   await expect(caller.query(api.pilot.viewer, {})).resolves.toEqual({
     status: "invitationRequired",
   });
-  await expect(t.run((ctx) => ctx.db.get("users", userId))).resolves.not.toHaveProperty(
-    "verifiedEmail",
-  );
+  await expect(
+    t.run((ctx) => ctx.db.get("users", userId)),
+  ).resolves.not.toHaveProperty("verifiedEmail");
 });

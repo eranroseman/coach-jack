@@ -24,13 +24,18 @@ afterEach(async () => {
 });
 
 test.each(["", "evaluated-model"])(
-  "the first save notice matches the gateway request with model override %j", async (override) => {
+  "the first save notice matches the gateway request with model override %j",
+  async (override) => {
     vi.stubEnv("COACH_MODEL", override);
     vi.stubEnv("KILO_API_KEY", "fictional-key");
     const { alice } = await newPilot();
     const { selection } = await alice.query(api.records.current);
-    const start = vi.fn((timeZone: string) => alice.mutation(api.records.start, { timeZone, selection }));
-    await act(async () => root.render(<Consent selection={selection} start={start} />));
+    const start = vi.fn((timeZone: string) =>
+      alice.mutation(api.records.start, { timeZone, selection }),
+    );
+    await act(async () =>
+      root.render(<Consent selection={selection} start={start} />),
+    );
     expect(container.textContent).toContain("Your private coaching record");
     expect(container.textContent).toContain("Convex");
     expect(container.textContent).toContain("Kilo AI Gateway");
@@ -44,36 +49,67 @@ test.each(["", "evaluated-model"])(
     await act(async () => button!.click());
     expect(start).toHaveBeenCalledExactlyOnceWith("America/Chicago");
     const { record, consentVersion } = await alice.query(api.records.current);
-    let route;
+    let route: typeof selection | undefined;
     vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
       const { model, provider } = JSON.parse(String(init.body));
       route = { model, providers: provider.only };
-      return Response.json({ id: "test", model, created: 0, object: "chat.completion",
-        choices: [{ index: 0, message: { role: "assistant", content: "Hello" }, finish_reason: "stop" }] });
+      return Response.json({
+        id: "test",
+        model,
+        created: 0,
+        object: "chat.completion",
+        choices: [
+          {
+            index: 0,
+            message: { role: "assistant", content: "Hello" },
+            finish_reason: "stop",
+          },
+        ],
+      });
     });
     await alice.action(api.coach.sendTurn, {
-      recordId: record!.recordId, consentVersion: consentVersion!, conversationId: "tab", turnId: "one", sequence: 1,
+      recordId: record!.recordId,
+      consentVersion: consentVersion!,
+      conversationId: "tab",
+      turnId: "one",
+      sequence: 1,
       messages: [{ role: "user", content: "Hello" }],
     });
     expect(route).toEqual(selection);
-    expect(container.querySelector("strong")?.textContent).toBe(override || "openai/gpt-6-luna");
-    expect(container.textContent).toContain("Amazon Bedrock, Azure, or Google Vertex only");
+    expect(container.querySelector("strong")?.textContent).toBe(
+      override || "openai/gpt-6-luna",
+    );
+    expect(container.textContent).toContain(
+      "Amazon Bedrock, Azure, or Google Vertex only",
+    );
   },
 );
 
 test("a stale notice needs another explicit agreement with the updated providers", async () => {
-  const renew = vi.fn().mockRejectedValueOnce(new ConvexError("CONSENT_REQUIRED")).mockResolvedValue(null);
-  const show = (providers: string[]) => act(async () => root.render(
-    <Consent selection={{ model: "chosen-model", providers }} renew={renew} />,
-  ));
+  const renew = vi
+    .fn()
+    .mockRejectedValueOnce(new ConvexError("CONSENT_REQUIRED"))
+    .mockResolvedValue(null);
+  const show = (providers: string[]) =>
+    act(async () =>
+      root.render(
+        <Consent
+          selection={{ model: "chosen-model", providers }}
+          renew={renew}
+        />,
+      ),
+    );
   await show(["azure"]);
   expect(container.querySelector("input")).toBeNull();
   expect(container.textContent).toContain("Azure only");
   expect(container.textContent).not.toContain("Amazon Bedrock");
-  const agree = () => act(async () => container.querySelector("button")!.click());
+  const agree = () =>
+    act(async () => container.querySelector("button")!.click());
   await agree();
   await show(["another-provider"]);
-  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Review the updated notice");
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    "Review the updated notice",
+  );
   expect(container.textContent).toContain("another-provider only");
   expect(container.textContent).not.toContain("Azure");
   expect(renew).toHaveBeenCalledTimes(1);

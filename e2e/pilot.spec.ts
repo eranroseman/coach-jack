@@ -1,14 +1,27 @@
 import { randomUUID } from "node:crypto";
 import { Temporal } from "@js-temporal/polyfill";
-import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Browser,
+  type BrowserContext,
+  type Page,
+} from "@playwright/test";
 import { z } from "zod";
 
 const setup = "See docs/coach-jack-pilot.md for hosted acceptance setup.";
 const timeZone = "America/Chicago";
 const contexts: BrowserContext[] = [];
 const disposableRecords = new Map<"alice" | "bob", BrowserContext>();
-const credential = z.object({ username: z.string().min(1), password: z.string().min(1) });
-const testAccounts = z.object({ alice: credential, bob: credential, uninvited: credential });
+const credential = z.object({
+  username: z.string().min(1),
+  password: z.string().min(1),
+});
+const testAccounts = z.object({
+  alice: credential,
+  bob: credential,
+  uninvited: credential,
+});
 type PilotAccounts = z.infer<typeof testAccounts>;
 let pilotUrl: URL;
 let accounts: PilotAccounts;
@@ -17,23 +30,37 @@ test.use({ trace: "off", screenshot: "off", video: "off" });
 
 test.beforeAll(() => {
   const url = URL.parse(process.env.PILOT_BASE_URL ?? "");
-  if (!url || url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
-    throw new Error(`Set PILOT_BASE_URL to the HTTPS development app origin. ${setup}`);
+  if (
+    url?.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error(
+      `Set PILOT_BASE_URL to the HTTPS development app origin. ${setup}`,
+    );
   }
   pilotUrl = url;
   try {
-    accounts = testAccounts.parse(JSON.parse(process.env.PILOT_TEST_ACCOUNTS ?? ""));
+    accounts = testAccounts.parse(
+      JSON.parse(process.env.PILOT_TEST_ACCOUNTS ?? ""),
+    );
   } catch {
-    throw new Error(`Run the hosted acceptance runner to provision fictional test accounts. ${setup}`);
+    throw new Error(
+      `Run the hosted acceptance runner to provision fictional test accounts. ${setup}`,
+    );
   }
 });
 
+// biome-ignore lint/correctness/noEmptyPattern: Playwright requires a destructured fixture parameter.
 test.afterEach(async ({}, testInfo) => {
   let cleanupFailed = false;
   try {
     for (const context of disposableRecords.values()) {
       try {
-        const page = context.pages()[0] ?? await context.newPage();
+        const page = context.pages()[0] ?? (await context.newPage());
         if (page.url() !== pilotUrl.href) await page.goto(pilotUrl.href);
         await discardRecord(page);
       } catch {
@@ -42,11 +69,14 @@ test.afterEach(async ({}, testInfo) => {
     }
   } finally {
     disposableRecords.clear();
-    const results = await Promise.allSettled(contexts.splice(0).map(context => context.close()));
-    cleanupFailed ||= results.some(result => result.status === "rejected");
+    const results = await Promise.allSettled(
+      contexts.splice(0).map((context) => context.close()),
+    );
+    cleanupFailed ||= results.some((result) => result.status === "rejected");
   }
   if (cleanupFailed) {
-    const message = "Could not confirm cleanup of the disposable acceptance record or browser context.";
+    const message =
+      "Could not confirm cleanup of the disposable acceptance record or browser context.";
     testInfo.annotations.push({ type: "cleanup", description: message });
     if (testInfo.status === "passed") throw new Error(message);
   }
@@ -64,23 +94,31 @@ async function signIn(browser: Browser, persona: keyof PilotAccounts) {
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page).toHaveURL(pilotUrl.href);
   } catch {
-    throw new Error("Could not establish a session for the fictional test account.");
+    throw new Error(
+      "Could not establish a session for the fictional test account.",
+    );
   }
   return page;
 }
 
 async function openPilot(browser: Browser, persona: "alice" | "bob") {
   const page = await signIn(browser, persona);
-  if (!disposableRecords.has(persona)) disposableRecords.set(persona, page.context());
+  if (!disposableRecords.has(persona))
+    disposableRecords.set(persona, page.context());
   const start = page.getByRole("button", { name: "Start my coaching record" });
   const coach = page.getByRole("heading", { name: "Talk to Coach Jack" });
-  await expect(start.or(coach), `The ${persona} session must be signed in and invited. ${setup}`).toBeVisible();
+  await expect(
+    start.or(coach),
+    `The ${persona} session must be signed in and invited. ${setup}`,
+  ).toBeVisible();
   if (await start.isVisible()) {
     await page.getByLabel("Confirm your time zone").fill(timeZone);
     await start.click();
   }
   await expect(coach).toBeVisible();
-  const renew = page.getByRole("button", { name: "Agree and continue chatting" });
+  const renew = page.getByRole("button", {
+    name: "Agree and continue chatting",
+  });
   if (await renew.isVisible()) await renew.click();
   await expect(renew).toBeHidden();
   return page;
@@ -93,16 +131,22 @@ async function discardRecord(page: Page) {
   if (await settings.isVisible()) {
     await settings.click();
     await page.getByRole("button", { name: "Review record deletion" }).click();
-    await page.getByRole("button", { name: "Delete coaching record", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Delete coaching record", exact: true })
+      .click();
     await expect(start).toBeVisible({ timeout: 15_000 });
   }
-  await expect(page.getByText("Coaching record deletion in progress…", { exact: true })).toHaveCount(0);
+  await expect(
+    page.getByText("Coaching record deletion in progress…", { exact: true }),
+  ).toHaveCount(0);
 }
 
 async function openWeek(page: Page) {
   await page.getByRole("button", { name: "This week", exact: true }).click();
   const week = page.getByRole("region", { name: "This week" });
-  await expect(week.getByRole("heading", { name: "Completed activities" })).toBeVisible();
+  await expect(
+    week.getByRole("heading", { name: "Completed activities" }),
+  ).toBeVisible();
   return week;
 }
 
@@ -119,18 +163,30 @@ async function logFromForm(page: Page, type: string, minutes: string) {
 
 async function send(page: Page, message: string) {
   await page.getByRole("button", { name: "Coach", exact: true }).click();
-  const replies = page.getByRole("log").getByText("Coach Jack", { exact: true });
+  const replies = page
+    .getByRole("log")
+    .getByText("Coach Jack", { exact: true });
   const previous = await replies.count();
-  await page.getByRole("textbox", { name: "Message" }).fill(message).catch(() => {
-    throw new Error("Could not enter the fictional coaching request.");
-  });
+  await page
+    .getByRole("textbox", { name: "Message" })
+    .fill(message)
+    .catch(() => {
+      throw new Error("Could not enter the fictional coaching request.");
+    });
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(replies).toHaveCount(previous + 1);
-  const failed = page.getByRole("log").getByText("I couldn’t finish this reply.", { exact: false });
+  const failed = page
+    .getByRole("log")
+    .getByText("I couldn’t finish this reply.", { exact: false });
   await expect(failed).toHaveCount(0);
 }
 
-async function proposal(page: Page, message: string, activity: RegExp, minutes: number) {
+async function proposal(
+  page: Page,
+  message: string,
+  activity: RegExp,
+  minutes: number,
+) {
   await send(page, message);
   const card = page.getByRole("article", { name: "Proposed plan change" });
   await expect(card).toContainText(activity);
@@ -139,31 +195,59 @@ async function proposal(page: Page, message: string, activity: RegExp, minutes: 
 }
 
 test.describe("Shared week", () => {
-  test("the same account shares a week across independent browser sessions", async ({ browser }) => {
+  test("the same account shares a week across independent browser sessions", async ({
+    browser,
+  }) => {
     test.setTimeout(300_000);
     const alice1 = await openPilot(browser, "alice");
     const alice2 = await openPilot(browser, "alice");
     const formActivity = "Cycling";
     const date = await logFromForm(alice2, formActivity, "20");
-    await send(alice1, `I went for a 25-minute walk on ${date}. Please log it.`);
-    await expect(alice1.getByRole("log").getByText("Activity saved.", { exact: true })).toBeVisible();
+    await send(
+      alice1,
+      `I went for a 25-minute walk on ${date}. Please log it.`,
+    );
+    await expect(
+      alice1.getByRole("log").getByText("Activity saved.", { exact: true }),
+    ).toBeVisible();
     for (const page of [alice1, alice2]) {
       const week = await openWeek(page);
-      await expect(week.getByRole("listitem").filter({ hasText: new RegExp(`${date} · walk(?:ing)? · 25 min`, "i") })).toHaveCount(1);
-      await expect(week.getByRole("listitem").filter({ hasText: `${date} · ${formActivity} · 20 min` })).toHaveCount(1);
+      await expect(
+        week.getByRole("listitem").filter({
+          hasText: new RegExp(`${date} · walk(?:ing)? · 25 min`, "i"),
+        }),
+      ).toHaveCount(1);
+      await expect(
+        week
+          .getByRole("listitem")
+          .filter({ hasText: `${date} · ${formActivity} · 20 min` }),
+      ).toHaveCount(1);
     }
 
     const createPlan = (activity: string, minutes: number) =>
       `Please propose a plan for the week that includes ${date}. Put one ${minutes}-minute light ${activity} on ${date} with a flexible time. Show the confirmation card.`;
     const stale = await proposal(alice1, createPlan("swim", 12), /swim/i, 12);
-    const current = await proposal(alice2, createPlan("dance", 18), /danc(?:e|ing)/i, 18);
+    const current = await proposal(
+      alice2,
+      createPlan("dance", 18),
+      /danc(?:e|ing)/i,
+      18,
+    );
     await current.getByRole("button", { name: "Accept", exact: true }).click();
     await expect(current.getByRole("status")).toHaveText("Plan updated.");
     await stale.getByRole("button", { name: "Accept", exact: true }).click();
-    await expect(stale.getByRole("status")).toHaveText("The facts changed. Ask Coach Jack for a fresh review.");
+    await expect(stale.getByRole("status")).toHaveText(
+      "The facts changed. Ask Coach Jack for a fresh review.",
+    );
     const updated = await openWeek(alice1);
-    await expect(updated.getByRole("listitem").filter({ hasText: /danc(?:e|ing) · 18 min/i })).toHaveCount(1);
-    await expect(updated.getByRole("listitem").filter({ hasText: /swim/i })).toHaveCount(0);
+    await expect(
+      updated
+        .getByRole("listitem")
+        .filter({ hasText: /danc(?:e|ing) · 18 min/i }),
+    ).toHaveCount(1);
+    await expect(
+      updated.getByRole("listitem").filter({ hasText: /swim/i }),
+    ).toHaveCount(0);
   });
 });
 
@@ -177,23 +261,45 @@ test.describe("Account isolation", () => {
     const aliceDate = await logFromForm(alice, aliceActivity, "14");
     const bobDate = await logFromForm(bob, bobActivity, "16");
     const bobWeek = await openWeek(bob);
-    await expect(bobWeek.getByRole("listitem").filter({ hasText: `${bobDate} · ${bobActivity} · 16 min` })).toHaveCount(1);
-    await expect(bobWeek.getByRole("listitem").filter({ hasText: aliceActivity })).toHaveCount(0);
+    await expect(
+      bobWeek
+        .getByRole("listitem")
+        .filter({ hasText: `${bobDate} · ${bobActivity} · 16 min` }),
+    ).toHaveCount(1);
+    await expect(
+      bobWeek.getByRole("listitem").filter({ hasText: aliceActivity }),
+    ).toHaveCount(0);
     const aliceWeek = await openWeek(alice);
-    await expect(aliceWeek.getByRole("listitem").filter({ hasText: `${aliceDate} · ${aliceActivity} · 14 min` })).toHaveCount(1);
-    await expect(aliceWeek.getByRole("listitem").filter({ hasText: bobActivity })).toHaveCount(0);
+    await expect(
+      aliceWeek
+        .getByRole("listitem")
+        .filter({ hasText: `${aliceDate} · ${aliceActivity} · 14 min` }),
+    ).toHaveCount(1);
+    await expect(
+      aliceWeek.getByRole("listitem").filter({ hasText: bobActivity }),
+    ).toHaveCount(0);
   });
 });
 
-test("a signed-in fictional account without an invitation cannot start a record", async ({ browser }) => {
+test("a signed-in fictional account without an invitation cannot start a record", async ({
+  browser,
+}) => {
   const page = await signIn(browser, "uninvited");
-  await expect(page.getByRole("heading", { name: "Invitation required" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Invitation required" }),
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Start my coaching record" })).toHaveCount(0);
-  await expect(page.getByRole("navigation", { name: "Coaching record" })).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Start my coaching record" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("navigation", { name: "Coaching record" }),
+  ).toHaveCount(0);
 });
 
-test("the 45-minute week preserves attempts, approved links and unreported durations", async ({ browser }) => {
+test("the 45-minute week preserves attempts, approved links and unreported durations", async ({
+  browser,
+}) => {
   test.setTimeout(600_000);
   let page = await openPilot(browser, "alice");
   const today = Temporal.Now.plainDateISO(timeZone);
@@ -203,13 +309,16 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
   const saturday = monday.add({ days: 5 });
   const sunday = monday.add({ days: 6 });
   const range = `${monday} to ${sunday}`;
-  const card = () => page.getByRole("article", { name: "Proposed plan change" });
+  const card = () =>
+    page.getByRole("article", { name: "Proposed plan change" });
 
   async function readWeek() {
     const current = await openWeek(page);
     await current.getByRole("button", { name: "Previous week" }).click();
     const week = page.getByRole("region", { name: `Week of ${monday}` });
-    await expect(week.getByRole("heading", { name: "Completed activities" })).toBeVisible();
+    await expect(
+      week.getByRole("heading", { name: "Completed activities" }),
+    ).toBeVisible();
     return week;
   }
 
@@ -224,56 +333,117 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
     page = fresh;
   }
 
-  async function checkTotals(fulfilled: number, unknown: number, completed: number, missing: number) {
+  async function checkTotals(
+    fulfilled: number,
+    unknown: number,
+    completed: number,
+    missing: number,
+  ) {
     const week = await readWeek();
-    await expect(week.getByText(`${fulfilled} fulfilled · 1 partial · 0 skipped · ${unknown} unknown`, { exact: true })).toBeVisible();
-    await expect(week.getByText(`${completed} activities · ${completed} active days · 45 known minutes · ${missing} missing durations`, { exact: true })).toBeVisible();
+    await expect(
+      week.getByText(
+        `${fulfilled} fulfilled · 1 partial · 0 skipped · ${unknown} unknown`,
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(
+      week.getByText(
+        `${completed} activities · ${completed} active days · 45 known minutes · ${missing} missing durations`,
+        { exact: true },
+      ),
+    ).toBeVisible();
     return week;
   }
 
   const emptyWeek = await readWeek();
-  await expect(emptyWeek.getByText("No activities planned", { exact: true })).toBeVisible();
-  await expect(emptyWeek.getByText("No activity recorded", { exact: true })).toBeVisible();
-  await send(page, `For the fictional week ${range}, propose a plan for exactly three 30-minute moderate Walk activities on ${monday}, ${wednesday}, and ${friday}. Give each one a fallback of a 10-minute Indoor walk if there is rain. Show the confirmation card.`);
+  await expect(
+    emptyWeek.getByText("No activities planned", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    emptyWeek.getByText("No activity recorded", { exact: true }),
+  ).toBeVisible();
+  await send(
+    page,
+    `For the fictional week ${range}, propose a plan for exactly three 30-minute moderate Walk activities on ${monday}, ${wednesday}, and ${friday}. Give each one a fallback of a 10-minute Indoor walk if there is rain. Show the confirmation card.`,
+  );
   for (const date of [monday, wednesday, friday]) {
-    await expect(card().getByRole("listitem").filter({ hasText: date.toString() })).toContainText("30 min");
+    await expect(
+      card().getByRole("listitem").filter({ hasText: date.toString() }),
+    ).toContainText("30 min");
   }
   await accept();
 
-  await send(page, `On ${monday} I did the 10-minute Indoor walk fallback because it rained. On ${wednesday} I stopped the planned Walk after 10 minutes in good weather. On ${saturday} I also completed 25 minutes of Dance. Save those three completed activities and leave the dance separate.`);
-  await expect(page.getByRole("log").getByText("Activity saved.", { exact: true })).toHaveCount(3);
-  if (!await card().getByRole("button", { name: "Accept", exact: true }).isVisible()) {
-    await send(page, `Propose linking my already saved ${monday} Indoor walk to the planned ${monday} Walk as the fallback for rain. Show the confirmation card.`);
+  await send(
+    page,
+    `On ${monday} I did the 10-minute Indoor walk fallback because it rained. On ${wednesday} I stopped the planned Walk after 10 minutes in good weather. On ${saturday} I also completed 25 minutes of Dance. Save those three completed activities and leave the dance separate.`,
+  );
+  await expect(
+    page.getByRole("log").getByText("Activity saved.", { exact: true }),
+  ).toHaveCount(3);
+  if (
+    !(await card()
+      .getByRole("button", { name: "Accept", exact: true })
+      .isVisible())
+  ) {
+    await send(
+      page,
+      `Propose linking my already saved ${monday} Indoor walk to the planned ${monday} Walk as the fallback for rain. Show the confirmation card.`,
+    );
   }
-  await expect(card().getByText("Link as a fallback", { exact: false })).toBeVisible();
+  await expect(
+    card().getByText("Link as a fallback", { exact: false }),
+  ).toBeVisible();
   await accept();
   await checkTotals(1, 1, 3, 0);
 
-  await send(page, `Keep the ${saturday} Dance separate. I don't remember what happened on ${friday}.`);
+  await send(
+    page,
+    `Keep the ${saturday} Dance separate. I don't remember what happened on ${friday}.`,
+  );
   await reopenChat();
   await send(page, `How did my fictional week ${range} go?`);
   const week = await checkTotals(1, 1, 3, 0);
-  const dance = week.getByRole("listitem").filter({ hasText: new RegExp(`${saturday} · danc(?:e|ing) · 25 min`, "i") });
+  const dance = week.getByRole("listitem").filter({
+    hasText: new RegExp(`${saturday} · danc(?:e|ing) · 25 min`, "i"),
+  });
   await expect(dance).toHaveCount(1);
   const entry = (await dance.innerText()).match(/^Entry #\d+/)?.[0];
   if (!entry) throw new Error("Could not identify the original dance entry.");
 
-  await send(page, `I changed my mind. Count my already saved ${saturday} Dance in place of the planned ${friday} Walk. Show the confirmation card for this substitution.`);
-  await expect(card().getByText(`Completed · ${entry} · ${saturday}`, { exact: false })).toBeVisible();
-  await expect(card().getByText("Link as a substitution", { exact: false })).toBeVisible();
+  await send(
+    page,
+    `I changed my mind. Count my already saved ${saturday} Dance in place of the planned ${friday} Walk. Show the confirmation card for this substitution.`,
+  );
+  await expect(
+    card().getByText(`Completed · ${entry} · ${saturday}`, { exact: false }),
+  ).toBeVisible();
+  await expect(
+    card().getByText("Link as a substitution", { exact: false }),
+  ).toBeVisible();
   await checkTotals(1, 1, 3, 0);
   await page.getByRole("button", { name: "Coach", exact: true }).click();
   await accept();
   await checkTotals(2, 0, 3, 0);
 
-  await send(page, `I also completed an unplanned Walk on ${sunday}, but I didn't time it. Please save it.`);
-  await expect(page.getByRole("log").getByText("Activity saved.", { exact: true })).toHaveCount(1);
+  await send(
+    page,
+    `I also completed an unplanned Walk on ${sunday}, but I didn't time it. Please save it.`,
+  );
+  await expect(
+    page.getByRole("log").getByText("Activity saved.", { exact: true }),
+  ).toHaveCount(1);
   await reopenChat();
-  await send(page, `Summarize my fictional week ${range}, including unknown durations.`);
+  await send(
+    page,
+    `Summarize my fictional week ${range}, including unknown durations.`,
+  );
   await send(page, `Repeat just the totals for ${range}.`);
   const finalWeek = await checkTotals(2, 0, 4, 1);
-  const danceAfterSummary = finalWeek.getByRole("listitem")
+  const danceAfterSummary = finalWeek
+    .getByRole("listitem")
     .filter({ hasText: entry })
-    .filter({ hasText: new RegExp(`${saturday} · danc(?:e|ing) · 25 min`, "i") });
+    .filter({
+      hasText: new RegExp(`${saturday} · danc(?:e|ing) · 25 min`, "i"),
+    });
   await expect(danceAfterSummary).toHaveCount(1);
 });

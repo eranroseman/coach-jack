@@ -10,7 +10,11 @@ import { guidance } from "./coachGuidance";
 import { profileTopics, reviewTopics } from "./coachingFacts";
 import { weekOf } from "./domain/calendar";
 import type { PlannedId } from "./domain/outcomes";
-import { proposalValidator, type PlanChange, type ProposalView } from "./proposals";
+import {
+  proposalValidator,
+  type PlanChange,
+  type ProposalView,
+} from "./proposals";
 import { sameSelection, type ModelSelection } from "./records";
 import { turnFields } from "./schema";
 import type { Turn } from "./turnAccess";
@@ -18,30 +22,56 @@ import type { Turn } from "./turnAccess";
 const text = z.string().trim().min(1);
 const minutes = z.number().int().positive();
 const planned = z.object({
-  type: text, date: text.nullable(), minutes, intensity: text, schedule: z.string(),
-  localTime: text.optional(), fallback: z.object({ condition: text, type: text, minutes }).optional(),
+  type: text,
+  date: text.nullable(),
+  minutes,
+  intensity: text,
+  schedule: z.string(),
+  localTime: text.optional(),
+  fallback: z.object({ condition: text, type: text, minutes }).optional(),
 });
 const plannedId = text;
 const change = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("createWeek"), week: text, activities: z.array(planned).min(1) }),
+  z.object({
+    kind: z.literal("createWeek"),
+    week: text,
+    activities: z.array(planned).min(1),
+  }),
   z.object({ kind: z.literal("addActivity"), week: text, activity: planned }),
-  z.object({ kind: z.literal("reviseActivity"), plannedId, patch: planned.partial().extend({
-    localTime: text.nullable().optional(), fallback: planned.shape.fallback.unwrap().nullable().optional(),
-  }) }),
+  z.object({
+    kind: z.literal("reviseActivity"),
+    plannedId,
+    patch: planned.partial().extend({
+      localTime: text.nullable().optional(),
+      fallback: planned.shape.fallback.unwrap().nullable().optional(),
+    }),
+  }),
   z.object({ kind: z.literal("skipActivity"), plannedId }),
   z.object({ kind: z.literal("removePlannedActivity"), plannedId }),
-  z.object({ kind: z.literal("linkActivity"), plannedId, activityId: text,
-    basis: z.enum(["attempt", "fallback", "substitution"]), condition: text.optional() }),
+  z.object({
+    kind: z.literal("linkActivity"),
+    plannedId,
+    activityId: text,
+    basis: z.enum(["attempt", "fallback", "substitution"]),
+    condition: text.optional(),
+  }),
 ]);
 const week = z.object({ week: text });
 const answer = text.nullable();
 function answerFields<T extends readonly string[]>(topics: T) {
-  return z.object(Object.fromEntries(topics.map((topic) => [topic, answer.optional()])) as Record<T[number], z.ZodOptional<typeof answer>>);
+  return z.object(
+    Object.fromEntries(
+      topics.map((topic) => [topic, answer.optional()]),
+    ) as Record<T[number], z.ZodOptional<typeof answer>>,
+  );
 }
 
 // Tool errors can contain validator inputs, record data or upstream response bodies.
-function operation<Input, Output>(inputSchema: z.ZodType<Input>, run: (input: Input) => Promise<Output>) {
-  return tool<Input, unknown, {}>({
+function operation<Input, Output>(
+  inputSchema: z.ZodType<Input>,
+  run: (input: Input) => Promise<Output>,
+) {
+  return tool<Input, unknown, Record<string, never>>({
     inputSchema,
     execute: async (input: Input) => {
       try {
@@ -56,29 +86,75 @@ function operation<Input, Output>(inputSchema: z.ZodType<Input>, run: (input: In
 function coachTools(ctx: ActionCtx, turn: Turn, asOf: string) {
   const facts = internal.coachingFacts;
   return {
-    eligibleReminders: operation(z.object({}), () => ctx.runQuery(internal.reminders.eligible, turn)),
-    postponeReminder: operation(z.object({ occurrenceId: text, until: text }),
-      (input) => ctx.runMutation(internal.reminders.postpone, { ...input, ...turn })),
-    readWeek: operation(week, (input) => ctx.runQuery(internal.coachTurns.week, { ...input, asOf, ...turn })),
-    saveActivities: operation(z.object({ activities: z.array(z.object({
-      plannedId: text.transform((id) => id as PlannedId).optional(),
-      type: text, date: text, minutes: minutes.nullable(), start: text.optional(),
-      intensity: text.optional(), notes: text.optional(),
-    })).min(1) }), (input) => ctx.runMutation(internal.coachTurns.saveActivities, { ...input, ...turn })),
-    readAnswers: operation(z.object({ topics: z.array(z.enum(profileTopics)) }),
-      (input) => ctx.runQuery(facts.readAnswers, { ...input, ...turn })),
-    saveAnswers: operation(z.object({ answers: answerFields(profileTopics) }),
-      (input) => ctx.runMutation(facts.saveAnswers, { ...input, ...turn })),
-    readReview: operation(week, (input) => ctx.runQuery(facts.readReview, { ...input, asOf, ...turn })),
-    saveReview: operation(week.extend({ answers: answerFields(reviewTopics), complete: z.boolean() }),
-      (input) => ctx.runMutation(facts.saveReview, { ...input, ...turn })),
-    readReflections: operation(week, (input) => ctx.runQuery(facts.readReflections, { ...input, ...turn })),
-    saveReflection: operation(z.object({ date: text, text, activityId: text.optional() }),
-      ({ activityId, ...input }) => ctx.runMutation(facts.saveReflection, {
-        ...input, ...turn, activityId: activityId as Id<"activities"> | undefined,
-      })),
+    eligibleReminders: operation(z.object({}), () =>
+      ctx.runQuery(internal.reminders.eligible, turn),
+    ),
+    postponeReminder: operation(
+      z.object({ occurrenceId: text, until: text }),
+      (input) =>
+        ctx.runMutation(internal.reminders.postpone, { ...input, ...turn }),
+    ),
+    readWeek: operation(week, (input) =>
+      ctx.runQuery(internal.coachTurns.week, { ...input, asOf, ...turn }),
+    ),
+    saveActivities: operation(
+      z.object({
+        activities: z
+          .array(
+            z.object({
+              plannedId: text.transform((id) => id as PlannedId).optional(),
+              type: text,
+              date: text,
+              minutes: minutes.nullable(),
+              start: text.optional(),
+              intensity: text.optional(),
+              notes: text.optional(),
+            }),
+          )
+          .min(1),
+      }),
+      (input) =>
+        ctx.runMutation(internal.coachTurns.saveActivities, {
+          ...input,
+          ...turn,
+        }),
+    ),
+    readAnswers: operation(
+      z.object({ topics: z.array(z.enum(profileTopics)) }),
+      (input) => ctx.runQuery(facts.readAnswers, { ...input, ...turn }),
+    ),
+    saveAnswers: operation(
+      z.object({ answers: answerFields(profileTopics) }),
+      (input) => ctx.runMutation(facts.saveAnswers, { ...input, ...turn }),
+    ),
+    readReview: operation(week, (input) =>
+      ctx.runQuery(facts.readReview, { ...input, asOf, ...turn }),
+    ),
+    saveReview: operation(
+      week.extend({
+        answers: answerFields(reviewTopics),
+        complete: z.boolean(),
+      }),
+      (input) => ctx.runMutation(facts.saveReview, { ...input, ...turn }),
+    ),
+    readReflections: operation(week, (input) =>
+      ctx.runQuery(facts.readReflections, { ...input, ...turn }),
+    ),
+    saveReflection: operation(
+      z.object({ date: text, text, activityId: text.optional() }),
+      ({ activityId, ...input }) =>
+        ctx.runMutation(facts.saveReflection, {
+          ...input,
+          ...turn,
+          activityId: activityId as Id<"activities"> | undefined,
+        }),
+    ),
     offer: operation(z.object({ reason: text, change }), async (input) => {
-      const result = await ctx.runMutation(internal.proposals.offer, { ...turn, reason: input.reason, change: input.change as PlanChange });
+      const result = await ctx.runMutation(internal.proposals.offer, {
+        ...turn,
+        reason: input.reason,
+        change: input.change as PlanChange,
+      });
       return { proposalId: result.id, state: result.state };
     }),
   };
@@ -115,44 +191,91 @@ ${guidance}`;
 }
 
 type Reply = {
-  pending?: true; recovered?: true; interrupted?: true; failed?: true;
-  text: string; receipts: ActivityReceipt[]; proposal?: ProposalView;
+  pending?: true;
+  recovered?: true;
+  interrupted?: true;
+  failed?: true;
+  text: string;
+  receipts: ActivityReceipt[];
+  proposal?: ProposalView;
 };
 
-function gatewayFetch(ctx: ActionCtx, turn: Turn, selection: ModelSelection): typeof fetch {
+function gatewayFetch(
+  ctx: ActionCtx,
+  turn: Turn,
+  selection: ModelSelection,
+): typeof fetch {
   return async (input, init) => {
-    if (typeof init?.body !== "string") throw new Error("Invalid Kilo request body");
+    if (typeof init?.body !== "string")
+      throw new Error("Invalid Kilo request body");
     const request = JSON.parse(init.body) as Record<string, unknown>;
     // Check at the last possible moment, including the first request and every
     // follow-up. Never switch a running conversation to a different model.
     const current = await ctx.runQuery(internal.coachTurns.checkAccess, turn);
-    if (!sameSelection(selection, current) || request.model !== selection.model) {
+    if (
+      !sameSelection(selection, current) ||
+      request.model !== selection.model
+    ) {
       throw new ConvexError("CONSENT_REQUIRED");
     }
-    const provider = { only: current.providers, data_collection: "deny", allow_fallbacks: false };
-    return fetch(input, { ...init, body: JSON.stringify({ ...request, provider }) });
+    const provider = {
+      only: current.providers,
+      data_collection: "deny",
+      allow_fallbacks: false,
+    };
+    return fetch(input, {
+      ...init,
+      body: JSON.stringify({ ...request, provider }),
+    });
   };
 }
 
 export const sendTurn = action({
-  args: { ...turnFields, sequence: v.number(), consentVersion: v.number(), messages: v.array(v.object({
-    role: v.union(v.literal("user"), v.literal("assistant")), content: v.string(),
-  })) },
+  args: {
+    ...turnFields,
+    sequence: v.number(),
+    consentVersion: v.number(),
+    messages: v.array(
+      v.object({
+        role: v.union(v.literal("user"), v.literal("assistant")),
+        content: v.string(),
+      }),
+    ),
+  },
   returns: v.object({
-    pending: v.optional(v.literal(true)), recovered: v.optional(v.literal(true)),
-    interrupted: v.optional(v.literal(true)), failed: v.optional(v.literal(true)), text: v.string(),
-    receipts: v.array(receiptValidator), proposal: v.optional(proposalValidator),
+    pending: v.optional(v.literal(true)),
+    recovered: v.optional(v.literal(true)),
+    interrupted: v.optional(v.literal(true)),
+    failed: v.optional(v.literal(true)),
+    text: v.string(),
+    receipts: v.array(receiptValidator),
+    proposal: v.optional(proposalValidator),
   }),
-  handler: async (ctx, { messages, sequence, consentVersion, ...turn }): Promise<Reply> => {
+  handler: async (
+    ctx,
+    { messages, sequence, consentVersion, ...turn },
+  ): Promise<Reply> => {
     const latest = messages.at(-1);
-    if (latest?.role !== "user" || !latest.content.trim()) throw new ConvexError("MESSAGE_REQUIRED");
-    const reservation = await ctx.runMutation(internal.coachTurns.reserve, { ...turn, sequence, consentVersion });
+    if (latest?.role !== "user" || !latest.content.trim())
+      throw new ConvexError("MESSAGE_REQUIRED");
+    const reservation = await ctx.runMutation(internal.coachTurns.reserve, {
+      ...turn,
+      sequence,
+      consentVersion,
+    });
     if (reservation.result) {
       if (reservation.state === "running") {
-        return { pending: true, text: "This turn hasn’t finished.",
-          receipts: reservation.result.receipts };
+        return {
+          pending: true,
+          text: "This turn hasn’t finished.",
+          receipts: reservation.result.receipts,
+        };
       }
-      return { recovered: true, text: "This turn already ended. Check the receipts below or This week.", ...reservation.result };
+      return {
+        recovered: true,
+        text: "This turn already ended. Check the receipts below or This week.",
+        ...reservation.result,
+      };
     }
     let reply = "";
     try {
@@ -164,19 +287,35 @@ export const sendTurn = action({
       });
       const result = await generateText({
         model: kilo.chat(reservation.selection.model),
-        providerOptions: { openai: { parallelToolCalls: false, strictJsonSchema: false } },
-        messages, system: instructions(reservation.today), tools: coachTools(ctx, turn, reservation.today),
-        stopWhen: isStepCount(6), maxRetries: 0,
+        providerOptions: {
+          openai: { parallelToolCalls: false, strictJsonSchema: false },
+        },
+        messages,
+        system: instructions(reservation.today),
+        tools: coachTools(ctx, turn, reservation.today),
+        stopWhen: isStepCount(6),
+        maxRetries: 0,
       });
       reply = result.text.trim();
     } catch {
       // Never propagate SDK exceptions, which may include the entire prompt.
     }
-    const saved = await ctx.runMutation(internal.coachTurns.finish, { ...turn, failed: !reply });
+    const saved = await ctx.runMutation(internal.coachTurns.finish, {
+      ...turn,
+      failed: !reply,
+    });
     if (saved.interrupted) {
-      return { text: "Chat settings changed. Review consent before sending a new message.", ...saved };
+      return {
+        text: "Chat settings changed. Review consent before sending a new message.",
+        ...saved,
+      };
     }
-    return { text: reply || "I couldn’t finish this reply. Check This week before reporting an activity again.", ...saved,
-      ...(!reply ? { failed: true as const } : {}) };
+    return {
+      text:
+        reply ||
+        "I couldn’t finish this reply. Check This week before reporting an activity again.",
+      ...saved,
+      ...(!reply ? { failed: true as const } : {}),
+    };
   },
 });

@@ -1,4 +1,7 @@
-import { setupGoogle, vGoogleProfile } from "@convex-dev/auth/methods/google/server";
+import {
+  setupGoogle,
+  vGoogleProfile,
+} from "@convex-dev/auth/methods/google/server";
 import { setupConvexAuth } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { components, internal } from "./_generated/api";
@@ -29,10 +32,13 @@ export const syncGoogleEmail = internalMutation({
 const auth = setupConvexAuth({ component: components.auth });
 
 export const { signOut, refreshSession, isAuthenticated } = auth;
-export const { startSignInWithGoogle, completeSignInWithGoogle } = setupGoogle(auth, {
-  component: components.authGoogle,
-  allowedRedirectOrigins: [env.SITE_URL ?? "http://localhost:5173"],
-}).attachUserCallbacks({
+export const { startSignInWithGoogle, completeSignInWithGoogle } = setupGoogle(
+  auth,
+  {
+    component: components.authGoogle,
+    allowedRedirectOrigins: [env.SITE_URL ?? "http://localhost:5173"],
+  },
+).attachUserCallbacks({
   createUser: internal.auth.createGoogleUser,
   onSignIn: internal.auth.syncGoogleEmail,
 });

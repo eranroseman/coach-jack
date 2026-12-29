@@ -2,21 +2,34 @@ import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { newPilot, startFixtureRecord } from "./test.setup";
 
-afterEach(() => { vi.unstubAllEnvs(); });
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 test("consent starts one private record", async () => {
   const { alice, bob } = await newPilot();
-  await expect(alice.query(api.records.current)).resolves.toMatchObject({ record: null, consentVersion: null });
+  await expect(alice.query(api.records.current)).resolves.toMatchObject({
+    record: null,
+    consentVersion: null,
+  });
   const { selection } = await alice.query(api.records.current);
-  await expect(alice.mutation(api.records.start, { timeZone: "Mars/Olympus", selection })).rejects.toThrow(
-    "INVALID_TIME_ZONE",
-  );
-  const ids = await Promise.all([startFixtureRecord(alice), startFixtureRecord(alice)]);
+  await expect(
+    alice.mutation(api.records.start, { timeZone: "Mars/Olympus", selection }),
+  ).rejects.toThrow("INVALID_TIME_ZONE");
+  const ids = await Promise.all([
+    startFixtureRecord(alice),
+    startFixtureRecord(alice),
+  ]);
   expect(new Set(ids).size).toBe(1);
   await expect(alice.query(api.records.current)).resolves.toEqual({
-    record: { recordId: ids[0], timeZone: "America/Chicago" }, selection, consentVersion: 1,
+    record: { recordId: ids[0], timeZone: "America/Chicago" },
+    selection,
+    consentVersion: 1,
   });
-  await expect(bob.query(api.records.current)).resolves.toMatchObject({ record: null, consentVersion: null });
+  await expect(bob.query(api.records.current)).resolves.toMatchObject({
+    record: null,
+    consentVersion: null,
+  });
 });
 
 test("first save and renewal require the selection shown, even across tabs", async () => {
@@ -25,8 +38,12 @@ test("first save and renewal require the selection shown, even across tabs", asy
   const timeZone = "America/Chicago";
   const { selection } = await alice.query(api.records.current);
   vi.stubEnv("COACH_MODEL", "second-model");
-  await expect(alice.mutation(api.records.start, { timeZone, selection })).rejects.toThrow("CONSENT_REQUIRED");
-  await expect(alice.query(api.records.current)).resolves.toMatchObject({ record: null });
+  await expect(
+    alice.mutation(api.records.start, { timeZone, selection }),
+  ).rejects.toThrow("CONSENT_REQUIRED");
+  await expect(alice.query(api.records.current)).resolves.toMatchObject({
+    record: null,
+  });
   const recordId = await startFixtureRecord(alice);
   const before = await alice.query(api.records.previewDeletion, { recordId });
   const old = await other.query(api.records.current);
@@ -34,47 +51,103 @@ test("first save and renewal require the selection shown, even across tabs", asy
   vi.stubEnv("COACH_MODEL", "third-model");
   const next = await alice.query(api.records.current);
   expect(next.consentVersion).toBeNull();
-  await expect(other.mutation(api.records.renewConsent, { recordId, selection: old.selection }))
-    .rejects.toThrow("CONSENT_REQUIRED");
-  await expect(bob.mutation(api.records.renewConsent, { recordId, selection: next.selection }))
-    .rejects.toThrow("ACTIVE_RECORD_REQUIRED");
-  await alice.mutation(api.records.renewConsent, { recordId, selection: next.selection });
-  await expect(other.query(api.records.current)).resolves.toEqual({ ...next, consentVersion: 2 });
-  await expect(other.mutation(api.records.confirmDeletion, { recordId, revision: before.revision }))
-    .resolves.toBe("stale");
+  await expect(
+    other.mutation(api.records.renewConsent, {
+      recordId,
+      selection: old.selection,
+    }),
+  ).rejects.toThrow("CONSENT_REQUIRED");
+  await expect(
+    bob.mutation(api.records.renewConsent, {
+      recordId,
+      selection: next.selection,
+    }),
+  ).rejects.toThrow("ACTIVE_RECORD_REQUIRED");
+  await alice.mutation(api.records.renewConsent, {
+    recordId,
+    selection: next.selection,
+  });
+  await expect(other.query(api.records.current)).resolves.toEqual({
+    ...next,
+    consentVersion: 2,
+  });
+  await expect(
+    other.mutation(api.records.confirmDeletion, {
+      recordId,
+      revision: before.revision,
+    }),
+  ).resolves.toBe("stale");
   const after = await alice.query(api.records.previewDeletion, { recordId });
   expect(after.counts).toEqual(before.counts);
   await other.mutation(api.records.renewConsent, {
-    recordId, selection: { ...next.selection, providers: next.selection.providers.slice().reverse() },
+    recordId,
+    selection: {
+      ...next.selection,
+      providers: next.selection.providers.slice().reverse(),
+    },
   });
-  expect(await alice.query(api.records.previewDeletion, { recordId })).toEqual(after);
-  await expect(other.mutation(internal.coachTurns.reserve, {
-    recordId, conversationId: "other", turnId: "old", consentVersion: 1, sequence: 1,
-  })).rejects.toThrow("CONSENT_REQUIRED");
+  expect(await alice.query(api.records.previewDeletion, { recordId })).toEqual(
+    after,
+  );
+  await expect(
+    other.mutation(internal.coachTurns.reserve, {
+      recordId,
+      conversationId: "other",
+      turnId: "old",
+      consentVersion: 1,
+      sequence: 1,
+    }),
+  ).rejects.toThrow("CONSENT_REQUIRED");
 });
 
-test.each(["missing", "changed providers"])("a record with %s consent can still log directly", async (reason) => {
-  const { t, alice } = await newPilot();
-  const recordId = await startFixtureRecord(alice);
-  const { selection } = await alice.query(api.records.current);
-  // Simulate a record saved under the earlier schema or provider policy.
-  await t.run(({ db }) => db.patch("records", recordId, {
-    consent: reason === "missing" ? undefined : {
-      version: 1, selection: { ...selection, providers: selection.providers.slice(1) },
-    },
-  }));
-  expect((await alice.query(api.records.current)).consentVersion).toBeNull();
-  const turn = { recordId, conversationId: "tab", turnId: "one", consentVersion: 1, sequence: 1 };
-  await expect(alice.mutation(internal.coachTurns.reserve, turn)).rejects.toThrow("CONSENT_REQUIRED");
-  await alice.mutation(api.activities.log, {
-    recordId, submissionId: "direct", activity: { date: "2026-12-18", type: "Walk", minutes: null },
-  });
-  expect((await alice.query(api.records.previewDeletion, { recordId })).counts.activities).toBe(1);
-  await alice.mutation(api.records.renewConsent, { recordId, selection });
-  const consentVersion = reason === "missing" ? 1 : 2;
-  await expect(alice.mutation(internal.coachTurns.reserve, { ...turn, consentVersion }))
-    .resolves.toMatchObject({ selection });
-});
+test.each(["missing", "changed providers"])(
+  "a record with %s consent can still log directly",
+  async (reason) => {
+    const { t, alice } = await newPilot();
+    const recordId = await startFixtureRecord(alice);
+    const { selection } = await alice.query(api.records.current);
+    // Simulate a record saved under the earlier schema or provider policy.
+    await t.run(({ db }) =>
+      db.patch("records", recordId, {
+        consent:
+          reason === "missing"
+            ? undefined
+            : {
+                version: 1,
+                selection: {
+                  ...selection,
+                  providers: selection.providers.slice(1),
+                },
+              },
+      }),
+    );
+    expect((await alice.query(api.records.current)).consentVersion).toBeNull();
+    const turn = {
+      recordId,
+      conversationId: "tab",
+      turnId: "one",
+      consentVersion: 1,
+      sequence: 1,
+    };
+    await expect(
+      alice.mutation(internal.coachTurns.reserve, turn),
+    ).rejects.toThrow("CONSENT_REQUIRED");
+    await alice.mutation(api.activities.log, {
+      recordId,
+      submissionId: "direct",
+      activity: { date: "2026-12-18", type: "Walk", minutes: null },
+    });
+    expect(
+      (await alice.query(api.records.previewDeletion, { recordId })).counts
+        .activities,
+    ).toBe(1);
+    await alice.mutation(api.records.renewConsent, { recordId, selection });
+    const consentVersion = reason === "missing" ? 1 : 2;
+    await expect(
+      alice.mutation(internal.coachTurns.reserve, { ...turn, consentVersion }),
+    ).resolves.toMatchObject({ selection });
+  },
+);
 
 test("only changes to saved facts or preferences invalidate the preview", async () => {
   const { alice } = await newPilot();
@@ -82,27 +155,59 @@ test("only changes to saved facts or preferences invalidate the preview", async 
   const preview = () => alice.query(api.records.previewDeletion, { recordId });
   const turn = { recordId, turnId: "first", conversationId: "browser" };
   const first = await preview();
-  await alice.mutation(internal.coachTurns.reserve, { ...turn, consentVersion: 1, sequence: 1 });
+  await alice.mutation(internal.coachTurns.reserve, {
+    ...turn,
+    consentVersion: 1,
+    sequence: 1,
+  });
   const defaults = await alice.query(api.reminders.preferences);
   await alice.mutation(api.reminders.update, defaults);
   expect(await preview()).toEqual(first);
 
   const preferences = { ...defaults, timeZone: "America/Denver" };
   await alice.mutation(api.reminders.update, preferences);
-  await expect(alice.mutation(api.records.confirmDeletion, { recordId, revision: first.revision }))
-    .resolves.toBe("stale");
+  await expect(
+    alice.mutation(api.records.confirmDeletion, {
+      recordId,
+      revision: first.revision,
+    }),
+  ).resolves.toBe("stale");
   const week = "2026-W51";
-  await alice.mutation(internal.coachingFacts.saveAnswers, { ...turn, answers: { goal: null, preferences: null } });
+  await alice.mutation(internal.coachingFacts.saveAnswers, {
+    ...turn,
+    answers: { goal: null, preferences: null },
+  });
   await alice.mutation(internal.coachingFacts.saveReview, {
-    ...turn, week, answers: { helped: null, changes: null }, complete: false,
+    ...turn,
+    week,
+    answers: { helped: null, changes: null },
+    complete: false,
   });
   const prior = await preview();
   await alice.mutation(api.reminders.update, preferences);
-  await alice.mutation(internal.coachingFacts.saveAnswers, { ...turn, answers: { goal: null } });
-  await alice.mutation(internal.coachingFacts.saveReview, { ...turn, week, answers: { helped: null }, complete: false });
+  await alice.mutation(internal.coachingFacts.saveAnswers, {
+    ...turn,
+    answers: { goal: null },
+  });
+  await alice.mutation(internal.coachingFacts.saveReview, {
+    ...turn,
+    week,
+    answers: { helped: null },
+    complete: false,
+  });
   expect(await preview()).toEqual(prior);
-  await alice.mutation(internal.coachingFacts.saveReview, { ...turn, week, answers: {}, complete: true });
-  await expect(alice.mutation(api.records.confirmDeletion, { recordId, revision: prior.revision })).resolves.toBe("stale");
+  await alice.mutation(internal.coachingFacts.saveReview, {
+    ...turn,
+    week,
+    answers: {},
+    complete: true,
+  });
+  await expect(
+    alice.mutation(api.records.confirmDeletion, {
+      recordId,
+      revision: prior.revision,
+    }),
+  ).resolves.toBe("stale");
   const completed = await preview();
   expect(completed.counts).toEqual(prior.counts);
   await alice.mutation(internal.coachTurns.finish, { ...turn, failed: false });
@@ -115,40 +220,69 @@ test("deletion retires the exact active record", async () => {
     const { t, alice, bob } = await newPilot();
     const recordId = await startFixtureRecord(alice);
     const bobsRecordId = await startFixtureRecord(bob);
-    const preview = await alice.query(api.records.previewDeletion, { recordId });
+    const preview = await alice.query(api.records.previewDeletion, {
+      recordId,
+    });
     expect(preview.counts).toEqual({ records: 1, activities: 0 });
-    await expect(bob.query(api.records.previewDeletion, { recordId })).rejects.toThrow(
-      "ACTIVE_RECORD_REQUIRED",
-    );
-    await expect(bob.mutation(api.records.confirmDeletion, {
-      recordId, revision: preview.revision,
-    })).rejects.toThrow("ACTIVE_RECORD_REQUIRED");
+    await expect(
+      bob.query(api.records.previewDeletion, { recordId }),
+    ).rejects.toThrow("ACTIVE_RECORD_REQUIRED");
+    await expect(
+      bob.mutation(api.records.confirmDeletion, {
+        recordId,
+        revision: preview.revision,
+      }),
+    ).rejects.toThrow("ACTIVE_RECORD_REQUIRED");
 
     const preferences = await alice.query(api.reminders.preferences);
-    await alice.mutation(api.reminders.update, { ...preferences, timeZone: "America/New_York" });
-    await expect(alice.mutation(api.records.confirmDeletion, {
-      recordId, revision: preview.revision,
-    })).resolves.toBe("stale");
+    await alice.mutation(api.reminders.update, {
+      ...preferences,
+      timeZone: "America/New_York",
+    });
+    await expect(
+      alice.mutation(api.records.confirmDeletion, {
+        recordId,
+        revision: preview.revision,
+      }),
+    ).resolves.toBe("stale");
 
     const fresh = await alice.query(api.records.previewDeletion, { recordId });
     expect(fresh.counts).toEqual(preview.counts);
-    await alice.mutation(api.reminders.update, { ...preferences, timeZone: "America/New_York" });
-    await expect(alice.mutation(api.records.confirmDeletion, {
-      recordId, revision: fresh.revision,
-    })).resolves.toBe("deleting");
-    await expect(alice.query(api.records.current)).resolves.toMatchObject({ record: null, consentVersion: null });
-    await expect(alice.query(api.records.deletionStatus, {})).resolves.toBe("deleting");
+    await alice.mutation(api.reminders.update, {
+      ...preferences,
+      timeZone: "America/New_York",
+    });
+    await expect(
+      alice.mutation(api.records.confirmDeletion, {
+        recordId,
+        revision: fresh.revision,
+      }),
+    ).resolves.toBe("deleting");
+    await expect(alice.query(api.records.current)).resolves.toMatchObject({
+      record: null,
+      consentVersion: null,
+    });
+    await expect(alice.query(api.records.deletionStatus, {})).resolves.toBe(
+      "deleting",
+    );
     await expect(bob.query(api.records.deletionStatus, {})).resolves.toBeNull();
 
     const replacementId = await startFixtureRecord(alice);
     expect(replacementId).not.toBe(recordId);
-    await expect(alice.mutation(api.records.confirmDeletion, {
-      recordId, revision: fresh.revision,
-    })).rejects.toThrow("ACTIVE_RECORD_REQUIRED");
+    await expect(
+      alice.mutation(api.records.confirmDeletion, {
+        recordId,
+        revision: fresh.revision,
+      }),
+    ).rejects.toThrow("ACTIVE_RECORD_REQUIRED");
 
     await t.finishAllScheduledFunctions(vi.runAllTimers);
-    await expect(alice.query(api.records.deletionStatus, {})).resolves.toBeNull();
-    await expect(t.run((ctx) => ctx.db.get("records", recordId))).resolves.toBeNull();
+    await expect(
+      alice.query(api.records.deletionStatus, {}),
+    ).resolves.toBeNull();
+    await expect(
+      t.run((ctx) => ctx.db.get("records", recordId)),
+    ).resolves.toBeNull();
     await expect(alice.query(api.records.current, {})).resolves.toMatchObject({
       record: { recordId: replacementId },
     });
@@ -163,10 +297,17 @@ test("deletion retires the exact active record", async () => {
 test("a revoked invitation blocks access to an existing record", async () => {
   const { t, alice } = await newPilot();
   const recordId = await startFixtureRecord(alice);
-  await expect(alice.query(api.records.current, {})).resolves.toMatchObject({ record: { recordId } });
-  await t.mutation(internal.pilot.setInvite, { email: "alice@example.test", enabled: false });
-  await expect(alice.query(api.records.current, {})).rejects.toThrow("INVITATION_REQUIRED");
-  await expect(alice.query(api.records.previewDeletion, { recordId })).rejects.toThrow(
+  await expect(alice.query(api.records.current, {})).resolves.toMatchObject({
+    record: { recordId },
+  });
+  await t.mutation(internal.pilot.setInvite, {
+    email: "alice@example.test",
+    enabled: false,
+  });
+  await expect(alice.query(api.records.current, {})).rejects.toThrow(
     "INVITATION_REQUIRED",
   );
+  await expect(
+    alice.query(api.records.previewDeletion, { recordId }),
+  ).rejects.toThrow("INVITATION_REQUIRED");
 });

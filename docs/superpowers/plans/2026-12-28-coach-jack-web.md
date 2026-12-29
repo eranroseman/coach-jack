@@ -32,16 +32,16 @@ This plan records the initial implementation. See the [review closeout](#review-
 
 ## File structure and shared contracts
 
-| Files | Responsibility |
-| --- | --- |
-| Root `package.json`, `package-lock.json`, `index.html`, `tsconfig.json`, `vite.config.ts`, `vitest.config.ts` | One npm workspace root for the web app and backend tooling. |
-| `convex/auth.ts`, `convex/auth.config.ts`, `convex/convex.config.ts`, `convex/http.ts`, `convex/pilot.ts` | Google OAuth, frontend hosting, admission and account identity. |
-| `convex/schema.ts`, `convex/records.ts`, `convex/coachingFacts.ts` | Private record lifecycle, consent and persisted onboarding and check-in answers. |
+| Files                                                                                                                       | Responsibility                                                                                    |
+| --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Root `package.json`, `package-lock.json`, `index.html`, `tsconfig.json`, `vite.config.ts`, `vitest.config.ts`               | One npm workspace root for the web app and backend tooling.                                       |
+| `convex/auth.ts`, `convex/auth.config.ts`, `convex/convex.config.ts`, `convex/http.ts`, `convex/pilot.ts`                   | Google OAuth, frontend hosting, admission and account identity.                                   |
+| `convex/schema.ts`, `convex/records.ts`, `convex/coachingFacts.ts`                                                          | Private record lifecycle, consent and persisted onboarding and check-in answers.                  |
 | `convex/domain/calendar.ts`, `convex/domain/outcomes.ts`, `convex/activities.ts`, `convex/weekly.ts`, `convex/proposals.ts` | Calendar and outcome rules, completed activities, one weekly projection, and versioned proposals. |
-| `convex/coach.ts`, `convex/coachTurns.ts`, `convex/coachGuidance.ts`, `scripts/build-coach-guidance.mjs` | Coaching tools, minimal turn metadata and guidance compiled from the repository’s Markdown. |
-| `convex/crons.ts`, `convex/reminders.ts`, `convex/reminderDelivery.ts` | Due-time lookup, reservation, retry and provider acceptance. |
-| `web/main.tsx`, `web/App.tsx`, `web/Coach.tsx`, `web/ThisWeek.tsx`, `web/ActivityForm.tsx`, `web/Settings.tsx` | Authenticated web shell, tab-local chat, weekly view, completed activity form and settings. |
-| `convex/test.setup.ts`, `convex/*.test.ts`, `web/*.test.tsx`, `e2e/pilot.spec.ts` | Convex behavior and account tests, interface tests, and a real hosted pilot smoke. |
+| `convex/coach.ts`, `convex/coachTurns.ts`, `convex/coachGuidance.ts`, `scripts/build-coach-guidance.mjs`                    | Coaching tools, minimal turn metadata and guidance compiled from the repository’s Markdown.       |
+| `convex/crons.ts`, `convex/reminders.ts`, `convex/reminderDelivery.ts`                                                      | Due-time lookup, reservation, retry and provider acceptance.                                      |
+| `web/main.tsx`, `web/App.tsx`, `web/Coach.tsx`, `web/ThisWeek.tsx`, `web/ActivityForm.tsx`, `web/Settings.tsx`              | Authenticated web shell, tab-local chat, weekly view, completed activity form and settings.       |
+| `convex/test.setup.ts`, `convex/*.test.ts`, `web/*.test.tsx`, `e2e/pilot.spec.ts`                                           | Convex behavior and account tests, interface tests, and a real hosted pilot smoke.                |
 
 - `RecordId` is `Id<"records">`, `ActivityId` is `Id<"activities">`, and `PlannedId` is `Id<"plannedActivities">`.
 - `LocalDate` is a validated `YYYY-MM-DD` string. `IsoWeek` is a validated `YYYY-Www` string. Use `@js-temporal/polyfill` for ISO weeks and IANA time zones. Weeks run Monday through Sunday.
@@ -108,11 +108,20 @@ This plan records the initial implementation. See the [review closeout](#review-
 type PlanChange =
   | { kind: "createWeek"; week: IsoWeek; activities: PlannedDraft[] }
   | { kind: "addActivity"; week: IsoWeek; activity: PlannedDraft }
-  | { kind: "reviseActivity"; plannedId: PlannedId; patch: Partial<PlannedDraft> }
+  | {
+      kind: "reviseActivity";
+      plannedId: PlannedId;
+      patch: Partial<PlannedDraft>;
+    }
   | { kind: "skipActivity"; plannedId: PlannedId }
   | { kind: "removePlannedActivity"; plannedId: PlannedId }
-  | { kind: "linkActivity"; plannedId: PlannedId; activityId: ActivityId;
-      basis: "attempt" | "fallback" | "substitution"; condition?: string };
+  | {
+      kind: "linkActivity";
+      plannedId: PlannedId;
+      activityId: ActivityId;
+      basis: "attempt" | "fallback" | "substitution";
+      condition?: string;
+    };
 ```
 
 - [ ] Add `"a confirmed substitution reuses the dance without double counting"`, `"only the current turn can offer a change"`, and `"only a caller's current proposal can be accepted"`. Assert `knownMinutes === 45` before and after, the existing dance ID is linked, and the new counts include `fulfilled: 2, partial: 1`. Assert an unrelated-week log still permits `state: "applied"` and a relevant edit yields `"stale"`. If a new turn commits first, assert the old approval is `"retired"` and an offer from the old turn rejects. If approval commits first, assert the change applies once and the new turn observes it. Assert a second accept equals the first receipt and Bob’s accept rejects. Assert a note correction preserves approval, a change to approved activity facts invalidates it, and removal returns the outcome to unknown.
@@ -161,15 +170,15 @@ type PlanChange =
 
 The final whole-branch review verified the fixes for weekly note privacy, stale activity edits, prior-week editing and removal, local-day form defaults, identical-outing references, and reminder postponements after a schedule change. The [reviewed implementation](https://github.com/eranroseman/physical-activity/commit/19b39000a0521686627a6561ac7ee4cb4c2a4bc9) passed 89 tests, guidance validation, type checking, the production build, and discovery of two hosted Playwright tests. A local Chromium smoke check found the invited Google sign-in control on the built app.
 
-| Minor finding | Disposition |
-| --- | --- |
-| Invitation revocation only tested through the viewer | Resolved. The [record tests](../../../convex/records.test.ts) exercise revocation through an existing record query and deletion preview. |
-| npm lifecycle-script warning for esbuild | Informational. A clean Linux install with Node 24 and npm 12 reproduced the warning. The locked platform binary transformed TypeScript and the app verification suite passed with the default script policy. |
-| ISO year boundary | Resolved. [Calendar tests](../../../convex/activities.test.ts) cover the supported date range. [Week navigation tests](../../../web/ThisWeek.test.tsx) reach the first and last supported weeks. |
-| Stale deletion preview | Resolved. The [settings test](../../../web/Settings.test.tsx) checks refreshed counts and a second explicit confirmation. |
-| Stale activity editor | Resolved. The [week view test](../../../web/ThisWeek.test.tsx) checks that a draft keeps its original version until the person reopens the latest entry. |
-| Identical completed outings | Resolved. Week rows and proposal cards share a stable reference, with a fallback for older rows. The [proposal tests](../../../convex/proposals.test.ts) check replacing a link between identical outings. |
-| CSV and evaluation excerpts in production guidance | Resolved. The [Kilo adapter test](../../../convex/coach.test.ts) checks the actual outgoing guidance in a simulated gateway request. |
-| Real Kilo coaching quality | Hosted acceptance pending. The [pilot runbook](../../coach-jack-pilot.md#check-coaching-and-delivery-on-hosted-development) requires human review of empathy, autonomy, and clinical boundaries with fictional accounts. |
+| Minor finding                                        | Disposition                                                                                                                                                                                                              |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Invitation revocation only tested through the viewer | Resolved. The [record tests](../../../convex/records.test.ts) exercise revocation through an existing record query and deletion preview.                                                                                 |
+| npm lifecycle-script warning for esbuild             | Informational. A clean Linux install with Node 24 and npm 12 reproduced the warning. The locked platform binary transformed TypeScript and the app verification suite passed with the default script policy.             |
+| ISO year boundary                                    | Resolved. [Calendar tests](../../../convex/activities.test.ts) cover the supported date range. [Week navigation tests](../../../web/ThisWeek.test.tsx) reach the first and last supported weeks.                         |
+| Stale deletion preview                               | Resolved. The [settings test](../../../web/Settings.test.tsx) checks refreshed counts and a second explicit confirmation.                                                                                                |
+| Stale activity editor                                | Resolved. The [week view test](../../../web/ThisWeek.test.tsx) checks that a draft keeps its original version until the person reopens the latest entry.                                                                 |
+| Identical completed outings                          | Resolved. Week rows and proposal cards share a stable reference, with a fallback for older rows. The [proposal tests](../../../convex/proposals.test.ts) check replacing a link between identical outings.               |
+| CSV and evaluation excerpts in production guidance   | Resolved. The [Kilo adapter test](../../../convex/coach.test.ts) checks the actual outgoing guidance in a simulated gateway request.                                                                                     |
+| Real Kilo coaching quality                           | Hosted acceptance pending. The [pilot runbook](../../coach-jack-pilot.md#check-coaching-and-delivery-on-hosted-development) requires human review of empathy, autonomy, and clinical boundaries with fictional accounts. |
 
 The [pilot runbook](../../coach-jack-pilot.md) records the hosted checks for Google sign-in, cross-device and cross-account behavior, Kilo routing and retention, and Resend delivery. Those checks require an authorized development deployment and the fictional test setup. Production publication follows hosted acceptance.

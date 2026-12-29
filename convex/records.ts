@@ -2,7 +2,14 @@ import { Temporal } from "@js-temporal/polyfill";
 import { ConvexError, v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { env, internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import {
+  env,
+  internalMutation,
+  mutation,
+  query,
+  type MutationCtx,
+  type QueryCtx,
+} from "./_generated/server";
 import { requirePilot } from "./pilot";
 import { modelSelection } from "./schema";
 
@@ -19,7 +26,11 @@ function requestedModel(): ModelSelection {
 export function sameSelection(a: ModelSelection, b: ModelSelection) {
   const left = new Set(a.providers);
   const right = new Set(b.providers);
-  return a.model === b.model && left.size === right.size && [...left].every((p) => right.has(p));
+  return (
+    a.model === b.model &&
+    left.size === right.size &&
+    [...left].every((p) => right.has(p))
+  );
 }
 
 function confirmSelection(shown: ModelSelection) {
@@ -28,14 +39,23 @@ function confirmSelection(shown: ModelSelection) {
   return current;
 }
 
-export function acceptedVersion(record: Doc<"records"> | null, selection = requestedModel()) {
+export function acceptedVersion(
+  record: Doc<"records"> | null,
+  selection = requestedModel(),
+) {
   const agreed = record?.consent;
-  return agreed && sameSelection(agreed.selection, selection) ? agreed.version : null;
+  return agreed && sameSelection(agreed.selection, selection)
+    ? agreed.version
+    : null;
 }
 
-export function requireConsent(record: Doc<"records">, version: number | undefined): ModelSelection {
+export function requireConsent(
+  record: Doc<"records">,
+  version: number | undefined,
+): ModelSelection {
   const selection = requestedModel();
-  if (acceptedVersion(record, selection) !== version) throw new ConvexError("CONSENT_REQUIRED");
+  if (acceptedVersion(record, selection) !== version)
+    throw new ConvexError("CONSENT_REQUIRED");
   return selection;
 }
 
@@ -48,25 +68,38 @@ type RecordChange =
 
 // The writer has already compared the saved facts. Keep counters and the
 // revision in its transaction, including one entry number per new activity.
-export async function recordChanged(ctx: MutationCtx, record: Doc<"records">, change: RecordChange) {
+export async function recordChanged(
+  ctx: MutationCtx,
+  record: Doc<"records">,
+  change: RecordChange,
+) {
   const revision = record.revision + 1;
   const patch: Partial<Doc<"records">> = { revision };
   switch (change.kind) {
     case "activityLogged":
     case "activityRemoved":
-      patch.completedActivityCount = Math.max(0,
-        (record.completedActivityCount ?? 0) + (change.kind === "activityLogged" ? 1 : -1));
+      patch.completedActivityCount = Math.max(
+        0,
+        (record.completedActivityCount ?? 0) +
+          (change.kind === "activityLogged" ? 1 : -1),
+      );
       break;
     case "coachingFact":
-      if (change.added) patch.coachingFactCount = (record.coachingFactCount ?? 0) + 1;
+      if (change.added)
+        patch.coachingFactCount = (record.coachingFactCount ?? 0) + 1;
       break;
     case "proposalOffered":
       patch.proposalCount = (record.proposalCount ?? 0) + 1;
       break;
     case "proposalClosed":
-      if (change.weeklyPlans) patch.weeklyPlanCount = (record.weeklyPlanCount ?? 0) + change.weeklyPlans;
+      if (change.weeklyPlans)
+        patch.weeklyPlanCount =
+          (record.weeklyPlanCount ?? 0) + change.weeklyPlans;
       if (change.plannedActivities) {
-        patch.plannedActivityCount = Math.max(0, (record.plannedActivityCount ?? 0) + change.plannedActivities);
+        patch.plannedActivityCount = Math.max(
+          0,
+          (record.plannedActivityCount ?? 0) + change.plannedActivities,
+        );
       }
       break;
   }
@@ -79,19 +112,26 @@ function recordsByState(
   accountId: Id<"users">,
   state: Doc<"records">["state"],
 ) {
-  return ctx.db.query("records").withIndex("by_account_state", (q) =>
-    q.eq("accountId", accountId).eq("state", state),
-  );
+  return ctx.db
+    .query("records")
+    .withIndex("by_account_state", (q) =>
+      q.eq("accountId", accountId).eq("state", state),
+    );
 }
 
 export async function requireActiveRecord(
   ctx: QueryCtx | MutationCtx,
   expectedRecordId?: RecordId,
-  mismatchError: "ACTIVE_RECORD_REQUIRED" | "STALE_RECORD" = "ACTIVE_RECORD_REQUIRED",
+  mismatchError:
+    | "ACTIVE_RECORD_REQUIRED"
+    | "STALE_RECORD" = "ACTIVE_RECORD_REQUIRED",
 ) {
   const { accountId } = await requirePilot(ctx);
   const record = await recordsByState(ctx, accountId, "active").unique();
-  if (!record || (expectedRecordId !== undefined && record._id !== expectedRecordId)) {
+  if (
+    !record ||
+    (expectedRecordId !== undefined && record._id !== expectedRecordId)
+  ) {
     throw new ConvexError(mismatchError);
   }
   return record;
@@ -100,16 +140,22 @@ export async function requireActiveRecord(
 export const current = query({
   args: {},
   returns: v.object({
-    record: v.nullable(v.object({ recordId: v.id("records"), timeZone: v.string() })),
-    selection: modelSelection, consentVersion: v.nullable(v.number()),
+    record: v.nullable(
+      v.object({ recordId: v.id("records"), timeZone: v.string() }),
+    ),
+    selection: modelSelection,
+    consentVersion: v.nullable(v.number()),
   }),
   handler: async (ctx) => {
     const { accountId } = await requirePilot(ctx);
     const record = await recordsByState(ctx, accountId, "active").unique();
     const selection = requestedModel();
     return {
-      record: record ? { recordId: record._id, timeZone: record.timeZone } : null,
-      selection, consentVersion: acceptedVersion(record, selection),
+      record: record
+        ? { recordId: record._id, timeZone: record.timeZone }
+        : null,
+      selection,
+      consentVersion: acceptedVersion(record, selection),
     };
   },
 });
@@ -122,7 +168,10 @@ export const renewConsent = mutation({
     const current = confirmSelection(selection);
     if (acceptedVersion(record, current) !== null) return;
     await ctx.db.patch("records", recordId, {
-      consent: { selection: current, version: (record.consent?.version ?? 0) + 1 },
+      consent: {
+        selection: current,
+        version: (record.consent?.version ?? 0) + 1,
+      },
     });
     await recordChanged(ctx, record, { kind: "consent" });
   },
@@ -131,9 +180,9 @@ export const renewConsent = mutation({
 export function validateTimeZone(timeZone: string) {
   let confirmedTimeZone: string;
   try {
-    confirmedTimeZone = Temporal.Instant.fromEpochMilliseconds(0).toZonedDateTimeISO(
-      timeZone.trim(),
-    ).timeZoneId;
+    confirmedTimeZone = Temporal.Instant.fromEpochMilliseconds(
+      0,
+    ).toZonedDateTimeISO(timeZone.trim()).timeZoneId;
   } catch {
     throw new ConvexError("INVALID_TIME_ZONE");
   }
@@ -164,22 +213,50 @@ export const start = mutation({
 
 function recordChildren(ctx: MutationCtx, recordId: RecordId) {
   return [
-    ctx.db.query("activities").withIndex("by_record_date", (q) => q.eq("recordId", recordId)),
-    ctx.db.query("activityReceipts").withIndex(
-      "by_record_submission", (q) => q.eq("recordId", recordId),
-    ),
-    ctx.db.query("reminderSlots").withIndex("by_record_slot", (q) => q.eq("recordId", recordId)),
-    ctx.db.query("reminderDeliveries").withIndex("by_record", (q) => q.eq("recordId", recordId)),
-    ctx.db.query("profiles").withIndex("by_record", (q) => q.eq("recordId", recordId)),
-    ctx.db.query("reviews").withIndex("by_record_week", (q) => q.eq("recordId", recordId)),
-    ctx.db.query("reflections").withIndex("by_record_date", (q) => q.eq("recordId", recordId)),
-    ctx.db.query("coachTurns").withIndex("by_turn", (q) => q.eq("recordId", recordId)),
-    ctx.db.query("proposals").withIndex("by_record", (q) => q.eq("recordId", recordId)),
-    ctx.db.query("weeklyPlans").withIndex("by_record_week", (q) => q.eq("recordId", recordId)),
-    ctx.db.query("plannedActivities").withIndex("by_record_original_week", (q) => q.eq("recordId", recordId)),
-    ctx.db.query("planRevisions").withIndex("by_record_planned_version", (q) => q.eq("recordId", recordId)),
-    ctx.db.query("activityLinks").withIndex("by_record_planned", (q) => q.eq("recordId", recordId)),
-    ctx.db.query("weekVersions").withIndex("by_record_week", (q) => q.eq("recordId", recordId)),
+    ctx.db
+      .query("activities")
+      .withIndex("by_record_date", (q) => q.eq("recordId", recordId)),
+    ctx.db
+      .query("activityReceipts")
+      .withIndex("by_record_submission", (q) => q.eq("recordId", recordId)),
+    ctx.db
+      .query("reminderSlots")
+      .withIndex("by_record_slot", (q) => q.eq("recordId", recordId)),
+    ctx.db
+      .query("reminderDeliveries")
+      .withIndex("by_record", (q) => q.eq("recordId", recordId)),
+    ctx.db
+      .query("profiles")
+      .withIndex("by_record", (q) => q.eq("recordId", recordId)),
+    ctx.db
+      .query("reviews")
+      .withIndex("by_record_week", (q) => q.eq("recordId", recordId)),
+    ctx.db
+      .query("reflections")
+      .withIndex("by_record_date", (q) => q.eq("recordId", recordId)),
+    ctx.db
+      .query("coachTurns")
+      .withIndex("by_turn", (q) => q.eq("recordId", recordId)),
+    ctx.db
+      .query("proposals")
+      .withIndex("by_record", (q) => q.eq("recordId", recordId)),
+    ctx.db
+      .query("weeklyPlans")
+      .withIndex("by_record_week", (q) => q.eq("recordId", recordId)),
+    ctx.db
+      .query("plannedActivities")
+      .withIndex("by_record_original_week", (q) => q.eq("recordId", recordId)),
+    ctx.db
+      .query("planRevisions")
+      .withIndex("by_record_planned_version", (q) =>
+        q.eq("recordId", recordId),
+      ),
+    ctx.db
+      .query("activityLinks")
+      .withIndex("by_record_planned", (q) => q.eq("recordId", recordId)),
+    ctx.db
+      .query("weekVersions")
+      .withIndex("by_record_week", (q) => q.eq("recordId", recordId)),
   ];
 }
 
@@ -198,10 +275,16 @@ export const previewDeletion = query({
       counts: {
         records: 1,
         activities: record.completedActivityCount ?? 0,
-        ...(record.coachingFactCount ? { coachingFacts: record.coachingFactCount } : {}),
+        ...(record.coachingFactCount
+          ? { coachingFacts: record.coachingFactCount }
+          : {}),
         ...(record.proposalCount ? { proposals: record.proposalCount } : {}),
-        ...(record.weeklyPlanCount ? { weeklyPlans: record.weeklyPlanCount } : {}),
-        ...(record.plannedActivityCount ? { plannedActivities: record.plannedActivityCount } : {}),
+        ...(record.weeklyPlanCount
+          ? { weeklyPlans: record.weeklyPlanCount }
+          : {}),
+        ...(record.plannedActivityCount
+          ? { plannedActivities: record.plannedActivityCount }
+          : {}),
       },
     };
   },
@@ -210,7 +293,10 @@ export const previewDeletion = query({
 export const confirmDeletion = mutation({
   args: { recordId: v.id("records"), revision: v.number() },
   returns: v.union(v.literal("deleting"), v.literal("stale")),
-  handler: async (ctx, { recordId, revision }): Promise<"deleting" | "stale"> => {
+  handler: async (
+    ctx,
+    { recordId, revision },
+  ): Promise<"deleting" | "stale"> => {
     const record = await requireActiveRecord(ctx, recordId);
     if (record.revision !== revision) return "stale";
 
@@ -226,7 +312,7 @@ export const deletionStatus = query({
   handler: async (ctx) => {
     const { accountId } = await requirePilot(ctx);
     const pending = await recordsByState(ctx, accountId, "deleting").first();
-    return pending ? "deleting" as const : null;
+    return pending ? ("deleting" as const) : null;
   },
 });
 

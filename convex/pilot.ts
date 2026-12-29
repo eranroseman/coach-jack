@@ -1,7 +1,12 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { ConvexError, v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
-import { internalMutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import {
+  internalMutation,
+  query,
+  type MutationCtx,
+  type QueryCtx,
+} from "./_generated/server";
 
 type Pilot = { accountId: Id<"users">; verifiedEmail: string };
 type Viewer = { status: "signedOut" | "invitationRequired" | "admitted" };
@@ -26,7 +31,9 @@ export async function getPilotForUser(
   return invite?.enabled ? { accountId: userId, verifiedEmail } : null;
 }
 
-export async function requirePilot(ctx: QueryCtx | MutationCtx): Promise<Pilot> {
+export async function requirePilot(
+  ctx: QueryCtx | MutationCtx,
+): Promise<Pilot> {
   const userId = await getAuthUserId(ctx);
   if (!userId) throw new ConvexError("SIGN_IN_REQUIRED");
 
@@ -38,7 +45,11 @@ export async function requirePilot(ctx: QueryCtx | MutationCtx): Promise<Pilot> 
 export const viewer = query({
   args: {},
   returns: v.object({
-    status: v.union(v.literal("signedOut"), v.literal("invitationRequired"), v.literal("admitted")),
+    status: v.union(
+      v.literal("signedOut"),
+      v.literal("invitationRequired"),
+      v.literal("admitted"),
+    ),
   }),
   handler: async (ctx): Promise<Viewer> => {
     const userId = await getAuthUserId(ctx);

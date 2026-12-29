@@ -2,38 +2,87 @@ import { useMutation } from "convex/react";
 import { useState } from "react";
 import { api } from "../convex/_generated/api";
 import type { PlannedDraft } from "../convex/domain/outcomes";
-import type { PlanChange, ProposalReceipt, ProposalView } from "../convex/proposals";
+import type {
+  PlanChange,
+  ProposalReceipt,
+  ProposalView,
+} from "../convex/proposals";
 import type { RecordId } from "../convex/records";
 
 type DetailFields = Omit<Partial<PlannedDraft>, "localTime" | "fallback"> & {
-  localTime?: string | null; fallback?: PlannedDraft["fallback"] | null;
+  localTime?: string | null;
+  fallback?: PlannedDraft["fallback"] | null;
 };
-function details({ type, minutes, intensity, date, schedule, localTime, fallback }: DetailFields) {
+function details({
+  type,
+  minutes,
+  intensity,
+  date,
+  schedule,
+  localTime,
+  fallback,
+}: DetailFields) {
   return [
-    date === null ? "Day open" : date, localTime === null ? "Remove time" : localTime, type, minutes && minutes + " min", intensity,
+    date === null ? "Day open" : date,
+    localTime === null ? "Remove time" : localTime,
+    type,
+    minutes && minutes + " min",
+    intensity,
     schedule === "" ? "No schedule" : schedule,
-    fallback === null ? "Remove fallback" : fallback && `If ${fallback.condition}, ${fallback.type} for ${fallback.minutes} min`,
-  ].filter(Boolean).join(" · ");
+    fallback === null
+      ? "Remove fallback"
+      : fallback &&
+        `If ${fallback.condition}, ${fallback.type} for ${fallback.minutes} min`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function Change({ change }: { change: PlanChange }) {
   switch (change.kind) {
     case "createWeek":
-      return <>
-        <p>Create a plan for {change.week}</p>
-        <ul>{change.activities.map((item, index) => <li key={index}>{details(item)}</li>)}</ul>
-      </>;
+      return (
+        <>
+          <p>Create a plan for {change.week}</p>
+          <ul>
+            {change.activities.map((item, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: Proposed activities have no IDs and this list is immutable.
+              <li key={index}>{details(item)}</li>
+            ))}
+          </ul>
+        </>
+      );
     case "addActivity":
-      return <p>Add to {change.week} · {details(change.activity)}</p>;
+      return (
+        <p>
+          Add to {change.week} · {details(change.activity)}
+        </p>
+      );
     case "reviseActivity":
       return <p>Update · {details(change.patch)}</p>;
     case "skipActivity":
-      return <p>Mark this planned activity as skipped and clear any link. Completed activities stay saved.</p>;
+      return (
+        <p>
+          Mark this planned activity as skipped and clear any link. Completed
+          activities stay saved.
+        </p>
+      );
     case "removePlannedActivity":
-      return <p>Remove this planned activity and clear any link. Completed activities stay saved.</p>;
+      return (
+        <p>
+          Remove this planned activity and clear any link. Completed activities
+          stay saved.
+        </p>
+      );
     case "linkActivity":
-      return <p>Link as {change.basis === "attempt" ? "an attempt" : "a " + change.basis}{change.condition && " for " + change.condition}.
-        This replaces any previous link. Completed activities stay saved.</p>;
+      return (
+        <p>
+          Link as{" "}
+          {change.basis === "attempt" ? "an attempt" : "a " + change.basis}
+          {change.condition && " for " + change.condition}. This replaces any
+          previous link. Completed activities stay saved.
+        </p>
+      );
   }
 }
 
@@ -61,7 +110,9 @@ function Card({ recordId, proposal }: Props) {
     setBusy(true);
     setFailed(false);
     try {
-      setReceipt(await respond({ recordId, proposalId: proposal.id, decision }));
+      setReceipt(
+        await respond({ recordId, proposalId: proposal.id, decision }),
+      );
     } catch {
       setFailed(true);
     } finally {
@@ -72,14 +123,35 @@ function Card({ recordId, proposal }: Props) {
   return (
     <article className="proposal" aria-label="Proposed plan change">
       <h3>Proposed plan change</h3>
-      {proposal.context?.map((line) => <p key={line}>{line}</p>)}
+      {proposal.context?.map((line) => (
+        <p key={line}>{line}</p>
+      ))}
       <Change change={proposal.change} />
       <p>{proposal.reason}</p>
-      {state === "pending" ? <>
-        <button className="button-primary" type="button" disabled={busy} onClick={() => void decide("accept")}>Accept</button>
-        <button type="button" disabled={busy} onClick={() => void decide("decline")}>Decline</button>
-        {failed && <p role="alert">Couldn’t confirm the decision. Please try again.</p>}
-      </> : <p role="status">{messages[state]}</p>}
+      {state === "pending" ? (
+        <>
+          <button
+            className="button-primary"
+            type="button"
+            disabled={busy}
+            onClick={() => void decide("accept")}
+          >
+            Accept
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void decide("decline")}
+          >
+            Decline
+          </button>
+          {failed && (
+            <p role="alert">Couldn’t confirm the decision. Please try again.</p>
+          )}
+        </>
+      ) : (
+        <p role="status">{messages[state]}</p>
+      )}
     </article>
   );
 }

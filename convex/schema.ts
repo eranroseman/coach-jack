@@ -10,7 +10,11 @@ export const activityFields = {
   notes: v.optional(v.string()),
 };
 
-const fallback = v.object({ condition: v.string(), type: v.string(), minutes: v.number() });
+const fallback = v.object({
+  condition: v.string(),
+  type: v.string(),
+  minutes: v.number(),
+});
 export const plannedFields = {
   type: v.string(),
   intensity: v.string(),
@@ -21,7 +25,11 @@ export const plannedFields = {
   fallback: v.optional(fallback),
 };
 
-const planState = v.union(v.literal("active"), v.literal("skipped"), v.literal("removed"));
+const planState = v.union(
+  v.literal("active"),
+  v.literal("skipped"),
+  v.literal("removed"),
+);
 const planProjection = {
   effective: v.object(plannedFields),
   effectiveWeek: v.string(),
@@ -37,62 +45,130 @@ export const linkDecision = v.union(
 
 const plannedId = v.id("plannedActivities");
 const planned = v.object(plannedFields);
-const revision = v.object({ ...plannedFields,
-  localTime: v.optional(v.union(v.string(), v.null())),
-  fallback: v.optional(v.union(fallback, v.null())),
-}).partial();
+const revision = v
+  .object({
+    ...plannedFields,
+    localTime: v.optional(v.union(v.string(), v.null())),
+    fallback: v.optional(v.union(fallback, v.null())),
+  })
+  .partial();
 export const planChange = v.union(
-  v.object({ kind: v.literal("createWeek"), week: v.string(), activities: v.array(planned) }),
-  v.object({ kind: v.literal("addActivity"), week: v.string(), activity: planned }),
+  v.object({
+    kind: v.literal("createWeek"),
+    week: v.string(),
+    activities: v.array(planned),
+  }),
+  v.object({
+    kind: v.literal("addActivity"),
+    week: v.string(),
+    activity: planned,
+  }),
   v.object({ kind: v.literal("reviseActivity"), plannedId, patch: revision }),
   v.object({ kind: v.literal("skipActivity"), plannedId }),
   v.object({ kind: v.literal("removePlannedActivity"), plannedId }),
   v.object({
-    kind: v.literal("linkActivity"), plannedId, activityId: v.id("activities"),
-    basis: v.union(v.literal("attempt"), v.literal("fallback"), v.literal("substitution")),
+    kind: v.literal("linkActivity"),
+    plannedId,
+    activityId: v.id("activities"),
+    basis: v.union(
+      v.literal("attempt"),
+      v.literal("fallback"),
+      v.literal("substitution"),
+    ),
     condition: v.optional(v.string()),
   }),
 );
 
-export const turnFields = { recordId: v.id("records"), conversationId: v.string(), turnId: v.string() };
-export const modelSelection = v.object({ model: v.string(), providers: v.array(v.string()) });
+export const turnFields = {
+  recordId: v.id("records"),
+  conversationId: v.string(),
+  turnId: v.string(),
+};
+export const modelSelection = v.object({
+  model: v.string(),
+  providers: v.array(v.string()),
+});
 export const closedState = v.union(
-  v.literal("applied"), v.literal("declined"), v.literal("stale"), v.literal("retired"),
+  v.literal("applied"),
+  v.literal("declined"),
+  v.literal("stale"),
+  v.literal("retired"),
 );
 
 export const answers = v.record(v.string(), v.union(v.string(), v.null()));
-export const turnState = v.union(v.literal("running"), v.literal("complete"), v.literal("failed"));
+export const turnState = v.union(
+  v.literal("running"),
+  v.literal("complete"),
+  v.literal("failed"),
+);
 
 export const reminderFields = {
-  weekly: v.object({ enabled: v.boolean(), weekday: v.number(), time: v.string() }),
-  daily: v.object({ enabled: v.boolean(), fallbackTime: v.optional(v.string()) }),
+  weekly: v.object({
+    enabled: v.boolean(),
+    weekday: v.number(),
+    time: v.string(),
+  }),
+  daily: v.object({
+    enabled: v.boolean(),
+    fallbackTime: v.optional(v.string()),
+  }),
 };
 export const mailRequest = v.object({
-  to: v.string(), appUrl: v.string(), body: v.string(), occurrenceKey: v.string(),
+  to: v.string(),
+  appUrl: v.string(),
+  body: v.string(),
+  occurrenceKey: v.string(),
 });
 
 export default defineSchema({
   reminderSlots: defineTable({
-    recordId: v.id("records"), occurrenceId: v.string(), date: v.string(),
+    recordId: v.id("records"),
+    occurrenceId: v.string(),
+    date: v.string(),
     plannedId: v.optional(v.id("plannedActivities")),
-    until: v.optional(v.string()), postponedEnd: v.optional(v.string()),
+    until: v.optional(v.string()),
+    postponedEnd: v.optional(v.string()),
     deliveryId: v.optional(v.id("reminderDeliveries")),
-  }).index("by_record_slot", ["recordId", "occurrenceId"])
+  })
+    .index("by_record_slot", ["recordId", "occurrenceId"])
     .index("by_record_end", ["recordId", "postponedEnd"]),
   reminderDeliveries: defineTable({
-    recordId: v.id("records"), slots: v.array(v.string()),
-    status: v.union(v.literal("pending"), v.literal("sent"), v.literal("failed"), v.literal("uncertain")),
-    request: v.optional(mailRequest), providerId: v.optional(v.string()),
-    queued: v.optional(v.boolean()), deadline: v.number(), retryAt: v.optional(v.number()), attempts: v.number(),
-  }).index("by_record", ["recordId"]).index("by_retry", ["retryAt"]),
-  profiles: defineTable({ recordId: v.id("records"), answers }).index("by_record", ["recordId"]),
+    recordId: v.id("records"),
+    slots: v.array(v.string()),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("sent"),
+      v.literal("failed"),
+      v.literal("uncertain"),
+    ),
+    request: v.optional(mailRequest),
+    providerId: v.optional(v.string()),
+    queued: v.optional(v.boolean()),
+    deadline: v.number(),
+    retryAt: v.optional(v.number()),
+    attempts: v.number(),
+  })
+    .index("by_record", ["recordId"])
+    .index("by_retry", ["retryAt"]),
+  profiles: defineTable({ recordId: v.id("records"), answers }).index(
+    "by_record",
+    ["recordId"],
+  ),
   reviews: defineTable({
-    recordId: v.id("records"), week: v.string(), answers, complete: v.boolean(),
+    recordId: v.id("records"),
+    week: v.string(),
+    answers,
+    complete: v.boolean(),
   }).index("by_record_week", ["recordId", "week"]),
   reflections: defineTable({
-    recordId: v.id("records"), date: v.string(), text: v.string(), activityId: v.optional(v.id("activities")),
+    recordId: v.id("records"),
+    date: v.string(),
+    text: v.string(),
+    activityId: v.optional(v.id("activities")),
     turnId: v.optional(v.id("coachTurns")),
-  }).index("by_record_date", ["recordId", "date"]).index("by_turn", ["turnId"]),
+  })
+    .index("by_record_date", ["recordId", "date"])
+    .index("by_turn", ["turnId"]),
   coachTurns: defineTable({
     ...turnFields,
     current: v.boolean(),
@@ -101,7 +177,8 @@ export default defineSchema({
     state: v.optional(turnState),
     activityIds: v.optional(v.array(v.id("activities"))),
     proposalId: v.optional(v.id("proposals")),
-  }).index("by_turn", ["recordId", "conversationId", "turnId"])
+  })
+    .index("by_turn", ["recordId", "conversationId", "turnId"])
     .index("by_current", ["recordId", "conversationId", "current"]),
   proposals: defineTable({
     ...turnFields,
@@ -115,7 +192,9 @@ export default defineSchema({
     accountId: v.id("users"),
     state: v.union(v.literal("active"), v.literal("deleting")),
     revision: v.number(),
-    consent: v.optional(v.object({ selection: modelSelection, version: v.number() })),
+    consent: v.optional(
+      v.object({ selection: modelSelection, version: v.number() }),
+    ),
     completedActivityCount: v.optional(v.number()),
     timeZone: v.string(),
     reminders: v.optional(v.object(reminderFields)),
@@ -125,7 +204,9 @@ export default defineSchema({
     proposalCount: v.optional(v.number()),
     weeklyPlanCount: v.optional(v.number()),
     plannedActivityCount: v.optional(v.number()),
-  }).index("by_account_state", ["accountId", "state"]).index("by_due", ["state", "nextDue"]),
+  })
+    .index("by_account_state", ["accountId", "state"])
+    .index("by_due", ["state", "nextDue"]),
   activities: defineTable({
     recordId: v.id("records"),
     version: v.number(),
@@ -138,7 +219,8 @@ export default defineSchema({
     activityId: v.id("activities"),
     status: v.union(v.literal("saved"), v.literal("removed")),
     digest: v.optional(v.string()),
-  }).index("by_record_submission", ["recordId", "submissionId"])
+  })
+    .index("by_record_submission", ["recordId", "submissionId"])
     .index("by_record_activity", ["recordId", "activityId"]),
   weeklyPlans: defineTable({
     recordId: v.id("records"),
@@ -150,7 +232,8 @@ export default defineSchema({
     original: v.object(plannedFields),
     originalWeek: v.string(),
     ...planProjection,
-  }).index("by_record_original_week", ["recordId", "originalWeek"])
+  })
+    .index("by_record_original_week", ["recordId", "originalWeek"])
     .index("by_record_effective_week", ["recordId", "effectiveWeek"]),
   planRevisions: defineTable({
     recordId: v.id("records"),
@@ -162,7 +245,8 @@ export default defineSchema({
     plannedId: v.id("plannedActivities"),
     activityId: v.id("activities"),
     decision: linkDecision,
-  }).index("by_record_planned", ["recordId", "plannedId"])
+  })
+    .index("by_record_planned", ["recordId", "plannedId"])
     .index("by_record_activity", ["recordId", "activityId"]),
   weekVersions: defineTable({
     recordId: v.id("records"),

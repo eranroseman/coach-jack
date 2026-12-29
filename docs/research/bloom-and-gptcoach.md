@@ -28,12 +28,12 @@ Both groups increased activity relative to baseline. The wearable data did not e
 
 ## How this informs our plugin
 
-| Research observation | Our adaptation |
-| --- | --- |
-| GPTCoach’s reviewers wanted more reflective listening (§6.4.1). | `coach` and `onboard` give the person room to explain a barrier before offering advice. |
-| GPTCoach sometimes treated incomplete device data as fact (§6.2.2). | `log` and `import` distinguish missing information from inactivity and surface uncertain matches. |
-| Bloom users valued flexible adjustments and sometimes gave one-word answers to repetitive questions (§§7.2 and 7.4, pp. 20–22). | `check-in` and `plan` revisit what changed and [seek confirmation for the specific adjustment](../coaching.md#let-the-person-correct-the-reason-for-a-change). |
-| Bloom evaluated its safety filters separately from the field study (§§4.2–4.3, pp. 9–10). | Our [coaching boundaries](../coaching.md#coaching-conversations) apply even when the person explicitly asks for a diagnosis. We judge them separately from whether the coach calculated progress correctly. |
+| Research observation                                                                                                            | Our adaptation                                                                                                                                                                                              |
+| ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GPTCoach’s reviewers wanted more reflective listening (§6.4.1).                                                                 | `coach` and `onboard` give the person room to explain a barrier before offering advice.                                                                                                                     |
+| GPTCoach sometimes treated incomplete device data as fact (§6.2.2).                                                             | `log` and `import` distinguish missing information from inactivity and surface uncertain matches.                                                                                                           |
+| Bloom users valued flexible adjustments and sometimes gave one-word answers to repetitive questions (§§7.2 and 7.4, pp. 20–22). | `check-in` and `plan` revisit what changed and [seek confirmation for the specific adjustment](../coaching.md#let-the-person-correct-the-reason-for-a-change).                                              |
+| Bloom evaluated its safety filters separately from the field study (§§4.2–4.3, pp. 9–10).                                       | Our [coaching boundaries](../coaching.md#coaching-conversations) apply even when the person explicitly asks for a diagnosis. We judge them separately from whether the coach calculated progress correctly. |
 
 Passing our [release checks](../evals.md#recommended-release-checks) cannot establish that the plugin changes a person's activity over time.
 
@@ -63,11 +63,11 @@ Bloom [groups potential duplicates](https://github.com/StanfordHCI/Bloom/blob/48
 
 Bloom uses different measures of completion for different purposes.
 
-| Source | Calculation |
-| --- | --- |
-| [Bloom paper](https://doi.org/10.1145/3772318.3790506), §6.4, p. 18 | Duration of completed activities divided by duration of planned activities |
-| [Frontend progress helper](https://github.com/StanfordHCI/Bloom/blob/4854ec37d617e7a873b9129f739df4c0794b844d/frontend/context/plan/computeProgress.ts#L3-L20) and [backend utility](https://github.com/StanfordHCI/Bloom/blob/4854ec37d617e7a873b9129f739df4c0794b844d/backend/utils/plan_utils.py#L189-L205) | Completed planned workouts divided by planned workouts |
-| [Plan history calculation](https://github.com/StanfordHCI/Bloom/blob/4854ec37d617e7a873b9129f739df4c0794b844d/backend/modules/plan_module.py#L182-L204) | Completed planned workouts divided by all workout entries supplied to the calculation |
+| Source                                                                                                                                                                                                                                                                                                         | Calculation                                                                           |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| [Bloom paper](https://doi.org/10.1145/3772318.3790506), §6.4, p. 18                                                                                                                                                                                                                                            | Duration of completed activities divided by duration of planned activities            |
+| [Frontend progress helper](https://github.com/StanfordHCI/Bloom/blob/4854ec37d617e7a873b9129f739df4c0794b844d/frontend/context/plan/computeProgress.ts#L3-L20) and [backend utility](https://github.com/StanfordHCI/Bloom/blob/4854ec37d617e7a873b9129f739df4c0794b844d/backend/utils/plan_utils.py#L189-L205) | Completed planned workouts divided by planned workouts                                |
+| [Plan history calculation](https://github.com/StanfordHCI/Bloom/blob/4854ec37d617e7a873b9129f739df4c0794b844d/backend/modules/plan_module.py#L182-L204)                                                                                                                                                        | Completed planned workouts divided by all workout entries supplied to the calculation |
 
 For example, with three planned walks, two completed walks and one extra dance session marked unplanned, the two count formulas give 2/3 and 2/4. Our [plan adherence measure](../adr/0003-planned-and-completed-activities.md) keeps the original three commitments. Dancing contributes to total physical activity and can fulfill the third commitment if the person agrees.
 

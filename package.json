@@ -9,9 +9,12 @@
     "build": "vite build",
     "guidance": "node scripts/build-coach-guidance.mjs",
     "guidance:check": "node scripts/build-coach-guidance.mjs --check",
-    "verify": "npm test && npm run guidance:check && npm run typecheck && npm run build",
+    "verify": "npm run format:check && npm run lint && npm test && npm run guidance:check && npm run typecheck && npm run build",
     "e2e:pilot": "playwright test",
-    "acceptance:hosted": "node scripts/run-hosted-acceptance.mjs"
+    "acceptance:hosted": "node scripts/run-hosted-acceptance.mjs",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "lint": "biome lint ."
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.145",
@@ -25,6 +28,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
     "@edge-runtime/vm": "^5.0.0",
     "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.12",

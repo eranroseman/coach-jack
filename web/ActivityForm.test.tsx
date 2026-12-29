@@ -8,7 +8,10 @@ import type { api } from "../convex/_generated/api";
 import { ActivityForm } from "./ActivityForm";
 
 test("uses today in the person's time zone", async () => {
-  const previousActEnvironment = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  const previousActEnvironment = Reflect.get(
+    globalThis,
+    "IS_REACT_ACT_ENVIRONMENT",
+  );
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-12-21T01:30:00Z"));
@@ -16,17 +19,31 @@ test("uses today in the person's time zone", async () => {
   document.body.append(container);
   const root = createRoot(container);
   type Log = typeof api.activities.log;
-  const save = vi.fn<(input: FunctionArgs<Log>) => Promise<FunctionReturnType<Log>>>()
+  const save = vi
+    .fn<(input: FunctionArgs<Log>) => Promise<FunctionReturnType<Log>>>()
     .mockRejectedValueOnce(new Error("Lost response"))
-    .mockResolvedValueOnce({ activityId: "walk" as Id<"activities">, status: "saved" });
+    .mockResolvedValueOnce({
+      activityId: "walk" as Id<"activities">,
+      status: "saved",
+    });
 
   try {
-    await act(async () => root.render(<ActivityForm
-      recordId={"record" as Id<"records">} timeZone="America/Chicago" save={save}
-    />));
-    const date = container.querySelector<HTMLInputElement>('input[name="date"]')!;
-    const type = container.querySelector<HTMLInputElement>('input[name="type"]')!;
-    const button = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    await act(async () =>
+      root.render(
+        <ActivityForm
+          recordId={"record" as Id<"records">}
+          timeZone="America/Chicago"
+          save={save}
+        />,
+      ),
+    );
+    const date =
+      container.querySelector<HTMLInputElement>('input[name="date"]')!;
+    const type =
+      container.querySelector<HTMLInputElement>('input[name="type"]')!;
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[type="submit"]',
+    )!;
     expect(date.value).toBe("2026-12-20");
     expect(date.max).toBe("2026-12-20");
 
@@ -34,7 +51,10 @@ test("uses today in the person's time zone", async () => {
     await act(async () => button.click());
     expect(container.textContent).not.toContain("Activity saved");
     expect(type.value).toBe("Walk");
-    expect(save.mock.calls[0][0].activity).toMatchObject({ type: "Walk", minutes: null });
+    expect(save.mock.calls[0][0].activity).toMatchObject({
+      type: "Walk",
+      minutes: null,
+    });
     await act(async () => vi.advanceTimersByTime(86400000));
     expect(date.value).toBe("2026-12-20");
     type.value = "Walk ";
@@ -42,7 +62,9 @@ test("uses today in the person's time zone", async () => {
     expect(save.mock.calls[1][0]).toEqual(save.mock.calls[0][0]);
     expect(container.textContent).toContain("Activity saved");
     expect(date.value).toBe("2026-12-21");
-    expect(container.querySelector<HTMLInputElement>('input[name="type"]')?.value).toBe("");
+    expect(
+      container.querySelector<HTMLInputElement>('input[name="type"]')?.value,
+    ).toBe("");
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -59,9 +81,16 @@ test("today follows midnight and zone changes until a date is chosen, then reset
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
   const save = vi.fn().mockResolvedValue({ status: "saved" });
-  const render = (timeZone: string) => act(async () => root.render(
-    <ActivityForm recordId={"record" as Id<"records">} timeZone={timeZone} save={save} />,
-  ));
+  const render = (timeZone: string) =>
+    act(async () =>
+      root.render(
+        <ActivityForm
+          recordId={"record" as Id<"records">}
+          timeZone={timeZone}
+          save={save}
+        />,
+      ),
+    );
   try {
     await render("America/Chicago");
     const date = container.querySelector<HTMLInputElement>('[name="date"]')!;

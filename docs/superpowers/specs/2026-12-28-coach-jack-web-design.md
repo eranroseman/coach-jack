@@ -8,10 +8,10 @@ The product is **Coach Jack** and the project slug is `coach-jack`. There are no
 
 ## Approaches
 
-| Approach | Trade-off |
-| --- | --- |
+| Approach                                     | Trade-off                                                                                                                                                                      |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Browser coach with a small activity view** | Carries the coaching experience into the first release. It requires a chat tool boundary, a way to confirm proposals, and conversation evaluations alongside the record tests. |
-| Activity record first | A form, weekly view and reminders can ship sooner. Conversational onboarding, plan discussion and weekly check-ins would follow in a later release. |
+| Activity record first                        | A form, weekly view and reminders can ship sooner. Conversational onboarding, plan discussion and weekly check-ins would follow in a later release.                            |
 
 The user chose the browser coach with a small activity view. Use the same coaching record operations for chat and the form so a person can switch between them and see the same facts.
 

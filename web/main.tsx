@@ -18,7 +18,9 @@ if (convexUrl) {
 } else {
   root.render(
     <main className="app-shell">
-      <header className="app-header"><h1>Coach Jack</h1></header>
+      <header className="app-header">
+        <h1>Coach Jack</h1>
+      </header>
       <p role="alert">The app hasn’t been connected to its backend.</p>
     </main>,
   );

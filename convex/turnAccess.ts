@@ -6,10 +6,19 @@ import { turnFields } from "./schema";
 const turnValidator = v.object(turnFields);
 export type Turn = Infer<typeof turnValidator>;
 
-export function findTurn(ctx: QueryCtx, { recordId, conversationId, turnId }: Turn) {
-  return ctx.db.query("coachTurns").withIndex("by_turn", (q) =>
-    q.eq("recordId", recordId).eq("conversationId", conversationId).eq("turnId", turnId),
-  ).unique();
+export function findTurn(
+  ctx: QueryCtx,
+  { recordId, conversationId, turnId }: Turn,
+) {
+  return ctx.db
+    .query("coachTurns")
+    .withIndex("by_turn", (q) =>
+      q
+        .eq("recordId", recordId)
+        .eq("conversationId", conversationId)
+        .eq("turnId", turnId),
+    )
+    .unique();
 }
 
 // Finishing remains possible after a consent change. Inference and tools do not.
@@ -23,5 +32,9 @@ export async function requireRunningTurn(ctx: QueryCtx, turn: Turn) {
 
 export async function running(ctx: QueryCtx, turn: Turn) {
   const { record, current } = await requireRunningTurn(ctx, turn);
-  return { record, current, selection: requireConsent(record, current.consentVersion) };
+  return {
+    record,
+    current,
+    selection: requireConsent(record, current.consentVersion),
+  };
 }

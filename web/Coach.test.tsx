@@ -10,34 +10,53 @@ import { Coach } from "./Coach";
 
 const send = vi.fn();
 const previous = new Map<string, unknown>();
-const watch = vi.fn((input: Record<string, { args: { turnId: string } }>) => Object.fromEntries(
-  Object.entries(input).map(([name, { args }]) => [
-    name, args.turnId === send.mock.calls.at(-1)?.[0].turnId ? observed : previous.get(args.turnId),
-  ]),
-));
+const watch = vi.fn((input: Record<string, { args: { turnId: string } }>) =>
+  Object.fromEntries(
+    Object.entries(input).map(([name, { args }]) => [
+      name,
+      args.turnId === send.mock.calls.at(-1)?.[0].turnId
+        ? observed
+        : previous.get(args.turnId),
+    ]),
+  ),
+);
 const viewer = { status: "admitted" };
 let consentVersion: number | null;
 const queries = vi.fn((name: string) => {
   if (name === "pilot:viewer") return viewer;
-  if (name === "records:current") return {
-    record: { recordId: "r", timeZone: "America/Chicago" }, consentVersion,
-    selection: { model: "openai/gpt-6-luna", providers: ["amazon-bedrock", "azure", "google-vertex"] },
-  };
+  if (name === "records:current")
+    return {
+      record: { recordId: "r", timeZone: "America/Chicago" },
+      consentVersion,
+      selection: {
+        model: "openai/gpt-6-luna",
+        providers: ["amazon-bedrock", "azure", "google-vertex"],
+      },
+    };
 });
 vi.mock("convex/react", () => ({
   useQueries: (input: Parameters<typeof watch>[0]) => watch(input),
   useAction: () => send,
   useMutation: () => vi.fn(),
   useConvexAuth: () => ({ isAuthenticated: true }),
-  useQuery: (query: Parameters<typeof getFunctionName>[0]) => queries(getFunctionName(query)),
+  useQuery: (query: Parameters<typeof getFunctionName>[0]) =>
+    queries(getFunctionName(query)),
 }));
-vi.mock("@convex-dev/auth/react", () => ({ useAuthActions: () => ({ signOut: vi.fn() }) }));
+vi.mock("@convex-dev/auth/react", () => ({
+  useAuthActions: () => ({ signOut: vi.fn() }),
+}));
 vi.mock("@convex-dev/auth/methods/google/react", () => ({
-  useSignInWithGoogle: () => ({}), useOauth: () => ({}),
+  useSignInWithGoogle: () => ({}),
+  useOauth: () => ({}),
 }));
 
 const saved = { activityId: "a", status: "saved" };
-const proposal = { id: "p", state: "pending", reason: "More daylight", change: { kind: "skipActivity" } };
+const proposal = {
+  id: "p",
+  state: "pending",
+  reason: "More daylight",
+  change: { kind: "skipActivity" },
+};
 const completed = { state: "complete", receipts: [saved], proposal };
 const reply = { text: "Original answer", receipts: [saved], proposal };
 let observed: unknown;
@@ -64,11 +83,19 @@ afterEach(async () => {
 });
 
 function render(version: number | null = 1, record = "r") {
-  return act(async () => root.render(<Coach recordId={record as RecordId} consentVersion={version} />));
+  return act(async () =>
+    root.render(
+      <Coach recordId={record as RecordId} consentVersion={version} />,
+    ),
+  );
 }
 
 function click(label: string) {
-  return act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent === label)!.click());
+  return act(async () =>
+    [...container.querySelectorAll("button")]
+      .find((b) => b.textContent === label)!
+      .click(),
+  );
 }
 
 async function submit(text = "First message") {
@@ -79,15 +106,19 @@ async function submit(text = "First message") {
 function deferredReply() {
   let resolve!: (value: typeof reply) => void;
   let reject!: (error: Error) => void;
-  send.mockReturnValueOnce(new Promise<typeof reply>((done, fail) => {
-    resolve = done;
-    reject = fail;
-  }));
+  send.mockReturnValueOnce(
+    new Promise<typeof reply>((done, fail) => {
+      resolve = done;
+      reject = fail;
+    }),
+  );
   return { resolve, reject };
 }
 
 test("retry before reservation uses the same request and replacement clears the conversation", async () => {
-  send.mockRejectedValueOnce(new Error("sensitive")).mockResolvedValueOnce(reply);
+  send
+    .mockRejectedValueOnce(new Error("sensitive"))
+    .mockResolvedValueOnce(reply);
   await render();
   await submit();
   expect(container.textContent).not.toContain("sensitive");
@@ -98,7 +129,9 @@ test("retry before reservation uses the same request and replacement clears the 
   expect(container.textContent).toContain("Activity saved");
   expect(container.textContent).toContain("More daylight");
   await render(1, "second");
-  expect(container.textContent).not.toMatch(/First message|Original answer|More daylight|Activity saved/);
+  expect(container.textContent).not.toMatch(
+    /First message|Original answer|More daylight|Activity saved/,
+  );
   expect(watch).toHaveBeenLastCalledWith({});
 });
 
@@ -108,17 +141,21 @@ test("weekly data opens on demand, navigation keeps the chat and signing out dis
   expect(queries).not.toHaveBeenCalledWith("weekly:get");
   const input = container.querySelector("textarea")!;
   input.value = "private draft";
-  const [coach, week] = container.querySelectorAll<HTMLButtonElement>("nav button");
+  const [coach, week] =
+    container.querySelectorAll<HTMLButtonElement>("nav button");
   await act(async () => week.click());
   expect(queries).toHaveBeenCalledWith("weekly:get");
   expect(container.querySelectorAll("#this-week-heading")).toHaveLength(1);
-  container.querySelector<HTMLInputElement>('input[name="type"]')!.value = "Walk";
+  container.querySelector<HTMLInputElement>('input[name="type"]')!.value =
+    "Walk";
   await act(async () => coach.click());
   expect(container.querySelector("#this-week-heading")).toBeNull();
   expect(container.querySelector("textarea")!.value).toBe("private draft");
   await act(async () => week.click());
   expect(container.querySelectorAll("#this-week-heading")).toHaveLength(1);
-  expect(container.querySelector<HTMLInputElement>('input[name="type"]')!.value).toBe("Walk");
+  expect(
+    container.querySelector<HTMLInputElement>('input[name="type"]')!.value,
+  ).toBe("Walk");
   viewer.status = "signedOut";
   await renderApp();
   expect(container.querySelector("textarea")).toBeNull();
@@ -128,7 +165,9 @@ test("weekly data opens on demand, navigation keeps the chat and signing out dis
 });
 
 test("another device renewing consent starts fresh chat without interrupting direct logging", async () => {
-  send.mockResolvedValueOnce(reply).mockResolvedValueOnce({ text: "Fresh reply", receipts: [] });
+  send
+    .mockResolvedValueOnce(reply)
+    .mockResolvedValueOnce({ text: "Fresh reply", receipts: [] });
   const renderApp = () => act(async () => root.render(<App />));
   await renderApp();
   await submit();
@@ -139,18 +178,23 @@ test("another device renewing consent starts fresh chat without interrupting dir
   expect(container.textContent).toContain("Agree and continue chatting");
   expect(container.textContent).toContain("More daylight");
   await click("This week");
-  const draft = container.querySelector<HTMLInputElement>('input[name="type"]')!;
+  const draft =
+    container.querySelector<HTMLInputElement>('input[name="type"]')!;
   draft.value = "Walk";
   consentVersion = 2;
   await renderApp();
-  expect(container.querySelector<HTMLInputElement>('input[name="type"]')!.value).toBe("Walk");
+  expect(
+    container.querySelector<HTMLInputElement>('input[name="type"]')!.value,
+  ).toBe("Walk");
   await click("Coach");
   expect(container.textContent).toContain("Original answer");
   expect(container.querySelector("textarea")!.value).toBe("");
   expect(send).toHaveBeenCalledTimes(1);
   await submit("New message");
   expect(send.mock.calls[1][0]).toMatchObject({
-    consentVersion: 2, conversationId: send.mock.calls[0][0].conversationId, sequence: 2,
+    consentVersion: 2,
+    conversationId: send.mock.calls[0][0].conversationId,
+    sequence: 2,
     messages: [{ role: "user", content: "New message" }],
   });
 });
@@ -162,7 +206,9 @@ test("observes on first send, shows early receipts and merges removals before a 
   const { messages, consentVersion, sequence, ...turn } = send.mock.calls[0][0];
   expect(consentVersion).toBe(1);
   expect(sequence).toBe(1);
-  expect(Object.values(watch.mock.calls.at(-1)![0])).toEqual([{ query: expect.anything(), args: turn }]);
+  expect(Object.values(watch.mock.calls.at(-1)![0])).toEqual([
+    { query: expect.anything(), args: turn },
+  ]);
   expect(container.textContent).not.toContain("Retry");
   observed = { state: "running", receipts: [saved] };
   await render();
@@ -176,29 +222,36 @@ test("observes on first send, shows early receipts and merges removals before a 
   await act(async () => pending.resolve(reply));
   expect(container.querySelectorAll(".chat-receipt")).toHaveLength(1);
   expect(container.textContent).toContain("Activity removed.");
-  expect(container.querySelectorAll('[data-author="assistant"]')).toHaveLength(1);
+  expect(container.querySelectorAll('[data-author="assistant"]')).toHaveLength(
+    1,
+  );
   expect(container.textContent).toContain("Original answer");
   expect(send).toHaveBeenCalledTimes(1);
 });
 
-test.each(["complete", "failed"])("stop and resume recover a %s turn without a third send", async (state) => {
-  send.mockRejectedValueOnce(new Error("lost")).mockResolvedValueOnce({ pending: true, receipts: [saved] });
-  await render();
-  await submit();
-  await click("Retry");
-  const subscription = watch.mock.calls.at(-1)![0];
-  expect(container.textContent).toContain("Activity saved.");
-  await click("Stop waiting");
-  expect(watch).toHaveBeenLastCalledWith({});
-  expect(container.textContent).toContain("Activity saved.");
-  observed = { ...completed, state };
-  await click("Resume waiting");
-  expect(watch).toHaveBeenLastCalledWith(subscription);
-  expect(container.textContent).toContain("More daylight");
-  expect(container.textContent).toContain("original reply");
-  expect(container.querySelectorAll(".chat-receipt")).toHaveLength(1);
-  expect(send).toHaveBeenCalledTimes(2);
-});
+test.each(["complete", "failed"])(
+  "stop and resume recover a %s turn without a third send",
+  async (state) => {
+    send
+      .mockRejectedValueOnce(new Error("lost"))
+      .mockResolvedValueOnce({ pending: true, receipts: [saved] });
+    await render();
+    await submit();
+    await click("Retry");
+    const subscription = watch.mock.calls.at(-1)![0];
+    expect(container.textContent).toContain("Activity saved.");
+    await click("Stop waiting");
+    expect(watch).toHaveBeenLastCalledWith({});
+    expect(container.textContent).toContain("Activity saved.");
+    observed = { ...completed, state };
+    await click("Resume waiting");
+    expect(watch).toHaveBeenLastCalledWith(subscription);
+    expect(container.textContent).toContain("More daylight");
+    expect(container.textContent).toContain("original reply");
+    expect(container.querySelectorAll(".chat-receipt")).toHaveLength(1);
+    expect(send).toHaveBeenCalledTimes(2);
+  },
+);
 
 test("a dropped response after a committed save recovers without retrying", async () => {
   const pending = deferredReply();
@@ -225,19 +278,25 @@ test("revocation clears protected text and results, including late replies", asy
   await render();
   await act(async () => pending.resolve(reply));
   expect(watch).toHaveBeenLastCalledWith({});
-  expect(container.textContent).not.toMatch(/First message|Original answer|More daylight|Activity saved|Retry|private access/);
+  expect(container.textContent).not.toMatch(
+    /First message|Original answer|More daylight|Activity saved|Retry|private access/,
+  );
   expect(container.querySelector("textarea")).toBeNull();
 });
 
 test("renewal keeps the card and earlier text visible, while new messages begin fresh in tab order", async () => {
-  send.mockResolvedValueOnce(reply).mockRejectedValueOnce(new ConvexError("CONSENT_REQUIRED"))
+  send
+    .mockResolvedValueOnce(reply)
+    .mockRejectedValueOnce(new ConvexError("CONSENT_REQUIRED"))
     .mockResolvedValueOnce({ text: "Fresh answer", receipts: [] });
   await render();
   await submit();
   await submit("Second message");
   const first = send.mock.calls[0][0];
   expect(send.mock.calls[1][0].messages).toEqual([
-    ...first.messages, { role: "assistant", content: reply.text }, { role: "user", content: "Second message" },
+    ...first.messages,
+    { role: "assistant", content: reply.text },
+    { role: "user", content: "Second message" },
   ]);
   expect(container.textContent).not.toContain("Retry");
   await render(null);
@@ -249,7 +308,10 @@ test("renewal keeps the card and earlier text visible, while new messages begin 
   expect(container.textContent).toContain("More daylight");
   await submit("Fresh start");
   expect(send.mock.calls[2][0]).toMatchObject({
-    consentVersion: 2, conversationId: first.conversationId, sequence: 3, messages: [{ role: "user", content: "Fresh start" }],
+    consentVersion: 2,
+    conversationId: first.conversationId,
+    sequence: 3,
+    messages: [{ role: "user", content: "Fresh start" }],
   });
   expect(container.textContent).not.toContain("More daylight");
 });
@@ -300,8 +362,13 @@ test("a late response from a superseded turn cannot overwrite the latest reply",
 });
 
 test("a recovered duplicate shows the saved results and never treats a notice as a reply", async () => {
-  send.mockRejectedValueOnce(new Error("lost"))
-    .mockResolvedValueOnce({ ...reply, recovered: true, text: "Recovery notice" })
+  send
+    .mockRejectedValueOnce(new Error("lost"))
+    .mockResolvedValueOnce({
+      ...reply,
+      recovered: true,
+      text: "Recovery notice",
+    })
     .mockResolvedValueOnce({ text: "Fresh answer", receipts: [] });
   await render();
   await submit();
@@ -310,7 +377,9 @@ test("a recovered duplicate shows the saved results and never treats a notice as
   expect(container.textContent).toContain("More daylight");
   expect(container.querySelector('[data-author="assistant"]')).toBeNull();
   await submit("Follow-up");
-  expect(send.mock.calls[2][0].messages).toEqual([{ role: "user", content: "Follow-up" }]);
+  expect(send.mock.calls[2][0].messages).toEqual([
+    { role: "user", content: "Follow-up" },
+  ]);
 });
 
 test("a consent change during inference keeps committed results and ignores a late reply", async () => {
@@ -348,7 +417,9 @@ test("stopping the first watch keeps receipts and lets the person start a new tu
   observed = null;
   send.mockResolvedValueOnce({ text: "Next answer", receipts: [] });
   await submit("New message");
-  expect(send.mock.calls[1][0].messages).toEqual([{ role: "user", content: "New message" }]);
+  expect(send.mock.calls[1][0].messages).toEqual([
+    { role: "user", content: "New message" },
+  ]);
   await act(async () => pending.resolve(reply));
   expect(container.textContent).toContain("Next answer");
   expect(container.textContent).not.toMatch(/Original answer|More daylight/);
@@ -363,7 +434,10 @@ test("a new send takes the next sequence even when the previous watch stopped be
   await submit("Another message");
   const [first, next] = send.mock.calls.map(([request]) => request);
   expect(first.sequence).toBe(1);
-  expect(next).toMatchObject({ conversationId: first.conversationId, sequence: 2 });
+  expect(next).toMatchObject({
+    conversationId: first.conversationId,
+    sequence: 2,
+  });
   expect(next.turnId).not.toBe(first.turnId);
   await act(async () => pending.reject(new ConvexError("STALE_TURN")));
   expect(container.textContent).toContain("Next answer");
@@ -379,9 +453,13 @@ test("earlier receipts follow removals only until the last saved activity is rem
   const pending = deferredReply();
   await submit("Next message");
   const secondId = send.mock.calls[1][0].turnId;
-  const watches = () => Object.values(watch.mock.calls.at(-1)![0]).map(({ args }) => args.turnId);
+  const watches = () =>
+    Object.values(watch.mock.calls.at(-1)![0]).map(({ args }) => args.turnId);
   expect(watches().sort()).toEqual([firstId, secondId].sort());
-  previous.set(firstId, { ...completed, receipts: [{ ...saved, status: "removed" }, second] });
+  previous.set(firstId, {
+    ...completed,
+    receipts: [{ ...saved, status: "removed" }, second],
+  });
   observed = { state: "running", receipts: [] };
   await render();
   // useQueries resubscribes when the query map identity changes.
@@ -393,42 +471,61 @@ test("earlier receipts follow removals only until the last saved activity is rem
   expect(container.textContent).toContain("Activity removed.");
   await click("Stop waiting");
   expect(watches()).toEqual([firstId]);
-  previous.set(firstId, { ...completed, receipts: [saved, second].map((r) => ({ ...r, status: "removed" })) });
+  previous.set(firstId, {
+    ...completed,
+    receipts: [saved, second].map((r) => ({ ...r, status: "removed" })),
+  });
   await render();
   expect(watches()).toEqual([]);
   expect(container.textContent).not.toContain("Activity saved.");
   expect(container.querySelectorAll(".chat-receipt")).toHaveLength(2);
   await click("Resume waiting");
   expect(watches()).toEqual([secondId]);
-  await act(async () => pending.resolve({ ...reply, text: "Latest answer", receipts: [] }));
+  await act(async () =>
+    pending.resolve({ ...reply, text: "Latest answer", receipts: [] }),
+  );
   expect(send).toHaveBeenCalledTimes(2);
 });
 
 test("losing access on an earlier receipt watch clears chat and cancels all watches", async () => {
-  send.mockResolvedValueOnce(reply).mockResolvedValueOnce({ text: "Latest answer", receipts: [] });
+  send
+    .mockResolvedValueOnce(reply)
+    .mockResolvedValueOnce({ text: "Latest answer", receipts: [] });
   await render();
   await submit();
   await submit("Next message");
   previous.set(send.mock.calls[0][0].turnId, new Error("Access revoked"));
   await render();
   expect(watch).toHaveBeenLastCalledWith({});
-  expect(container.textContent).not.toMatch(/Latest answer|Original answer|Activity saved|Access revoked/);
+  expect(container.textContent).not.toMatch(
+    /Latest answer|Original answer|Activity saved|Access revoked/,
+  );
   expect(container.querySelector("textarea")).toBeNull();
 });
 
 test("a failed response is shown but excluded from the next model request", async () => {
-  send.mockResolvedValueOnce({ failed: true, text: "Could not finish", receipts: [] })
+  send
+    .mockResolvedValueOnce({
+      failed: true,
+      text: "Could not finish",
+      receipts: [],
+    })
     .mockResolvedValueOnce({ text: "Next answer", receipts: [] });
   await render();
   await submit("Failed text");
   expect(container.textContent).toContain("Could not finish");
   await submit("Next text");
-  expect(send.mock.calls[1][0].messages).toEqual([{ role: "user", content: "Next text" }]);
+  expect(send.mock.calls[1][0].messages).toEqual([
+    { role: "user", content: "Next text" },
+  ]);
 });
 
 test("a proposal removes deleted activity details even when an older action result arrives late", async () => {
   const pending = deferredReply();
-  const oldProposal = { ...proposal, context: ["Deleted activity private detail"] };
+  const oldProposal = {
+    ...proposal,
+    context: ["Deleted activity private detail"],
+  };
   await render();
   await submit();
   observed = { ...completed, proposal: oldProposal };
@@ -436,7 +533,11 @@ test("a proposal removes deleted activity details even when an older action resu
   expect(container.textContent).toContain("Deleted activity private detail");
   observed = { ...completed, proposal: { ...oldProposal, context: [] } };
   await render();
-  expect(container.textContent).not.toContain("Deleted activity private detail");
+  expect(container.textContent).not.toContain(
+    "Deleted activity private detail",
+  );
   await act(async () => pending.resolve({ ...reply, proposal: oldProposal }));
-  expect(container.textContent).not.toContain("Deleted activity private detail");
+  expect(container.textContent).not.toContain(
+    "Deleted activity private detail",
+  );
 });

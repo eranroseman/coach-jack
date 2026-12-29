@@ -6,10 +6,12 @@ import { api, internal } from "./_generated/api";
 import type { GenericId } from "convex/values";
 
 vi.mock(import("@convex-dev/auth/server"), async (importOriginal) => ({
-  ...await importOriginal(),
-  getAuthUserId: async <UsersTable extends string = "users">(ctx: { auth: Auth }) => {
+  ...(await importOriginal()),
+  getAuthUserId: async <UsersTable extends string = "users">(ctx: {
+    auth: Auth;
+  }) => {
     const identity = await ctx.auth.getUserIdentity();
-    return identity ? identity.subject as GenericId<UsersTable> : null;
+    return identity ? (identity.subject as GenericId<UsersTable>) : null;
   },
 }));
 
@@ -22,11 +24,18 @@ export async function newPilot() {
     await ctx.db.insert("users", { verifiedEmail: "bob@example.test" }),
     await ctx.db.insert("users", { verifiedEmail: "uninvited@example.test" }),
   ]);
-  await t.mutation(internal.pilot.setInvite, { email: "alice@example.test", enabled: true });
-  await t.mutation(internal.pilot.setInvite, { email: "bob@example.test", enabled: true });
+  await t.mutation(internal.pilot.setInvite, {
+    email: "alice@example.test",
+    enabled: true,
+  });
+  await t.mutation(internal.pilot.setInvite, {
+    email: "bob@example.test",
+    enabled: true,
+  });
 
   return {
-    t, aliceId,
+    t,
+    aliceId,
     alice: t.withIdentity({ subject: aliceId }),
     bob: t.withIdentity({ subject: bobId }),
     uninvited: t.withIdentity({ subject: uninvitedId }),

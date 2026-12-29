@@ -8,7 +8,9 @@ import { validateLocalDate } from "./calendar";
 export const plannedDraftValidator = v.object(plannedFields);
 export type PlannedDraft = Infer<typeof plannedDraftValidator>;
 export type PlannedId = Id<"plannedActivities">;
-export type OutcomeLink = { activityId: ActivityId } & Infer<typeof linkDecision>;
+export type OutcomeLink = { activityId: ActivityId } & Infer<
+  typeof linkDecision
+>;
 export type CompletedFacts = ActivityDraft & { id: ActivityId };
 export type Outcome = {
   status: "fulfilled" | "partial" | "skipped" | "unknown";
@@ -17,15 +19,28 @@ export type Outcome = {
 };
 
 export function validatePlannedDraft(draft: PlannedDraft): PlannedDraft {
-  const { type, intensity, minutes, date, schedule, localTime, fallback } = draft;
-  if (!type.trim() || !intensity.trim() || !Number.isSafeInteger(minutes) || minutes <= 0) {
+  const { type, intensity, minutes, date, localTime, fallback } = draft;
+  if (
+    !type.trim() ||
+    !intensity.trim() ||
+    !Number.isSafeInteger(minutes) ||
+    minutes <= 0
+  ) {
     throw new ConvexError("INVALID_PLANNED_ACTIVITY");
   }
-  if (localTime !== undefined && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(localTime)) {
+  if (
+    localTime !== undefined &&
+    !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(localTime)
+  ) {
     throw new ConvexError("INVALID_LOCAL_TIME");
   }
-  if (fallback && (!fallback.condition.trim() || !fallback.type.trim() ||
-    !Number.isSafeInteger(fallback.minutes) || fallback.minutes <= 0)) {
+  if (
+    fallback &&
+    (!fallback.condition.trim() ||
+      !fallback.type.trim() ||
+      !Number.isSafeInteger(fallback.minutes) ||
+      fallback.minutes <= 0)
+  ) {
     throw new ConvexError("INVALID_FALLBACK");
   }
   if (date !== null) validateLocalDate(date);
@@ -38,8 +53,13 @@ function comparisonValue(value: string) {
 
 export function substitutionFingerprint(activity: CompletedFacts): string {
   return JSON.stringify([
-    activity.id, activity.date, comparisonValue(activity.type), activity.minutes,
-    activity.intensity === undefined ? null : comparisonValue(activity.intensity),
+    activity.id,
+    activity.date,
+    comparisonValue(activity.type),
+    activity.minutes,
+    activity.intensity === undefined
+      ? null
+      : comparisonValue(activity.intensity),
     activity.start ?? null,
   ]);
 }
@@ -53,7 +73,11 @@ export function assessOutcome(
   if (!link || !completed) return { status: "unknown", reason: "no_link" };
 
   const activityId = link.activityId;
-  const incompatible: Outcome = { status: "unknown", reason: "incompatible_link", activityId };
+  const incompatible: Outcome = {
+    status: "unknown",
+    reason: "incompatible_link",
+    activityId,
+  };
   if (completed.id !== activityId) return incompatible;
   if (link.basis === "substitution") {
     return link.fingerprint === substitutionFingerprint(completed)
@@ -65,12 +89,21 @@ export function assessOutcome(
   const ordinary = type === comparisonValue(planned.type);
   const fallback = planned.fallback;
   const alternative = fallback && type === comparisonValue(fallback.type);
-  if (link.basis === "fallback" && (!alternative || link.condition !== fallback.condition)) return incompatible;
+  if (
+    link.basis === "fallback" &&
+    (!alternative || link.condition !== fallback.condition)
+  )
+    return incompatible;
   if (!ordinary && !alternative) return incompatible;
-  if (completed.minutes === null) return { status: "unknown", reason: "untimed_attempt", activityId };
+  if (completed.minutes === null)
+    return { status: "unknown", reason: "untimed_attempt", activityId };
 
-  const agreedFallback = alternative && link.basis === "fallback" && link.condition === fallback.condition;
-  const matchingIntensity = completed.intensity === undefined ||
+  const agreedFallback =
+    alternative &&
+    link.basis === "fallback" &&
+    link.condition === fallback.condition;
+  const matchingIntensity =
+    completed.intensity === undefined ||
     comparisonValue(completed.intensity) === comparisonValue(planned.intensity);
   const qualifies = agreedFallback
     ? completed.minutes >= fallback.minutes

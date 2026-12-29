@@ -2,68 +2,151 @@ import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { ActivityId } from "./activities";
-import { validateLocalDate, weekBounds, type IsoWeek, type LocalDate } from "./domain/calendar";
+import {
+  validateLocalDate,
+  weekBounds,
+  type IsoWeek,
+  type LocalDate,
+} from "./domain/calendar";
 import { assessOutcome, type PlannedId } from "./domain/outcomes";
 import { requireActiveRecord, type RecordId } from "./records";
 import { activityFields, plannedFields } from "./schema";
 
 const totalFields = {
-  week: v.string(), start: v.string(), end: v.string(), open: v.boolean(),
-  totalActivities: v.number(), activeDays: v.number(), knownMinutes: v.number(), missingDurations: v.number(),
-  counts: v.object({ fulfilled: v.number(), partial: v.number(), skipped: v.number(), unknown: v.number() }),
+  week: v.string(),
+  start: v.string(),
+  end: v.string(),
+  open: v.boolean(),
+  totalActivities: v.number(),
+  activeDays: v.number(),
+  knownMinutes: v.number(),
+  missingDurations: v.number(),
+  counts: v.object({
+    fulfilled: v.number(),
+    partial: v.number(),
+    skipped: v.number(),
+    unknown: v.number(),
+  }),
 };
 const outcomeFields = {
-  status: v.union(v.literal("fulfilled"), v.literal("partial"), v.literal("skipped"), v.literal("unknown")),
-  reason: v.optional(v.union(v.literal("no_link"), v.literal("untimed_attempt"), v.literal("incompatible_link"))),
+  status: v.union(
+    v.literal("fulfilled"),
+    v.literal("partial"),
+    v.literal("skipped"),
+    v.literal("unknown"),
+  ),
+  reason: v.optional(
+    v.union(
+      v.literal("no_link"),
+      v.literal("untimed_attempt"),
+      v.literal("incompatible_link"),
+    ),
+  ),
 };
-const planValidator = v.array(v.object({
-  id: v.id("plannedActivities"), ...plannedFields,
-  outcome: v.object({ ...outcomeFields, activityId: v.optional(v.id("activities")) }),
-}));
-const editableActivity = v.object({ id: v.id("activities"), entryLabel: v.string(), ...activityFields, version: v.number() });
+const planValidator = v.array(
+  v.object({
+    id: v.id("plannedActivities"),
+    ...plannedFields,
+    outcome: v.object({
+      ...outcomeFields,
+      activityId: v.optional(v.id("activities")),
+    }),
+  }),
+);
+const editableActivity = v.object({
+  id: v.id("activities"),
+  entryLabel: v.string(),
+  ...activityFields,
+  version: v.number(),
+});
 const thisWeekValidator = v.object({
-  ...totalFields, planned: planValidator, rescheduled: v.array(v.id("plannedActivities")), activities: v.array(editableActivity),
+  ...totalFields,
+  planned: planValidator,
+  rescheduled: v.array(v.id("plannedActivities")),
+  activities: v.array(editableActivity),
 });
 export type CompletedActivity = Infer<typeof editableActivity>;
 export type WeekSummary = Infer<typeof thisWeekValidator>;
 
 export const coachWeekValidator = v.object({
-  ...totalFields, hasPlan: v.boolean(), planned: planValidator, rescheduled: v.number(),
-  activities: v.array(editableActivity.pick("id", "entryLabel", "type", "date", "minutes", "intensity")),
+  ...totalFields,
+  hasPlan: v.boolean(),
+  planned: planValidator,
+  rescheduled: v.number(),
+  activities: v.array(
+    editableActivity.pick(
+      "id",
+      "entryLabel",
+      "type",
+      "date",
+      "minutes",
+      "intensity",
+    ),
+  ),
 });
-const timing = { date: plannedFields.date, schedule: plannedFields.schedule, localTime: plannedFields.localTime };
+const timing = {
+  date: plannedFields.date,
+  schedule: plannedFields.schedule,
+  localTime: plannedFields.localTime,
+};
 export const checkInValidator = v.object({
   ...totalFields,
-  planned: v.array(v.object({
-    ...timing, type: v.string(), outcome: v.object(outcomeFields),
-    originalTiming: v.optional(v.object({ week: v.string(), ...timing })),
-  })),
+  planned: v.array(
+    v.object({
+      ...timing,
+      type: v.string(),
+      outcome: v.object(outcomeFields),
+      originalTiming: v.optional(v.object({ week: v.string(), ...timing })),
+    }),
+  ),
 });
 
 export function weekVersion(ctx: QueryCtx, recordId: RecordId, week: IsoWeek) {
-  return ctx.db.query("weekVersions").withIndex("by_record_week", (q) =>
-    q.eq("recordId", recordId).eq("week", week),
-  ).unique();
+  return ctx.db
+    .query("weekVersions")
+    .withIndex("by_record_week", (q) =>
+      q.eq("recordId", recordId).eq("week", week),
+    )
+    .unique();
 }
 
-export async function bumpWeeks(ctx: MutationCtx, recordId: RecordId, weeks: Iterable<IsoWeek>) {
+export async function bumpWeeks(
+  ctx: MutationCtx,
+  recordId: RecordId,
+  weeks: Iterable<IsoWeek>,
+) {
   for (const week of new Set(weeks)) {
     const row = await weekVersion(ctx, recordId, week);
-    if (row) await ctx.db.patch("weekVersions", row._id, { version: row.version + 1 });
+    if (row)
+      await ctx.db.patch("weekVersions", row._id, { version: row.version + 1 });
     else await ctx.db.insert("weekVersions", { recordId, week, version: 1 });
   }
 }
 
-export function plannedLink(ctx: QueryCtx, recordId: RecordId, plannedId: PlannedId) {
-  return ctx.db.query("activityLinks").withIndex("by_record_planned", (q) =>
-    q.eq("recordId", recordId).eq("plannedId", plannedId),
-  ).unique();
+export function plannedLink(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  plannedId: PlannedId,
+) {
+  return ctx.db
+    .query("activityLinks")
+    .withIndex("by_record_planned", (q) =>
+      q.eq("recordId", recordId).eq("plannedId", plannedId),
+    )
+    .unique();
 }
 
-export function completedLink(ctx: QueryCtx, recordId: RecordId, activityId: ActivityId) {
-  return ctx.db.query("activityLinks").withIndex("by_record_activity", (q) =>
-    q.eq("recordId", recordId).eq("activityId", activityId),
-  ).unique();
+export function completedLink(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  activityId: ActivityId,
+) {
+  return ctx.db
+    .query("activityLinks")
+    .withIndex("by_record_activity", (q) =>
+      q.eq("recordId", recordId).eq("activityId", activityId),
+    )
+    .unique();
 }
 
 export function entryLabel(row: Doc<"activities">) {
@@ -72,40 +155,79 @@ export function entryLabel(row: Doc<"activities">) {
 
 function coachActivity(row: Doc<"activities">) {
   const { _id, type, date, minutes, intensity } = row;
-  return { id: _id, entryLabel: entryLabel(row), type, date, minutes, intensity };
+  return {
+    id: _id,
+    entryLabel: entryLabel(row),
+    type,
+    date,
+    minutes,
+    intensity,
+  };
 }
 
-async function plannedOutcomes(ctx: QueryCtx, recordId: RecordId, week: IsoWeek) {
-  const rows = ctx.db.query("plannedActivities").withIndex("by_record_effective_week", (q) =>
-    q.eq("recordId", recordId).eq("effectiveWeek", week));
+async function plannedOutcomes(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  week: IsoWeek,
+) {
+  const rows = ctx.db
+    .query("plannedActivities")
+    .withIndex("by_record_effective_week", (q) =>
+      q.eq("recordId", recordId).eq("effectiveWeek", week),
+    );
   const planned = [];
   for await (const row of rows) {
     if (row.state !== "removed") planned.push(row);
   }
-  planned.sort((a, b) => (a.effective.date ?? "").localeCompare(b.effective.date ?? ""));
-  return Promise.all(planned.map(async (row) => {
-    const link = await plannedLink(ctx, recordId, row._id);
-    const completed = link && await ctx.db.get("activities", link.activityId);
-    const outcome = assessOutcome(
-      { ...row.effective, state: row.state === "skipped" ? "skipped" : "active" },
-      link && { activityId: link.activityId, ...link.decision },
-      completed?.recordId === recordId ? { ...completed, id: completed._id } : null,
-    );
-    return { row, outcome };
-  }));
+  planned.sort((a, b) =>
+    (a.effective.date ?? "").localeCompare(b.effective.date ?? ""),
+  );
+  return Promise.all(
+    planned.map(async (row) => {
+      const link = await plannedLink(ctx, recordId, row._id);
+      const completed =
+        link && (await ctx.db.get("activities", link.activityId));
+      const outcome = assessOutcome(
+        {
+          ...row.effective,
+          state: row.state === "skipped" ? "skipped" : "active",
+        },
+        link && { activityId: link.activityId, ...link.decision },
+        completed?.recordId === recordId
+          ? { ...completed, id: completed._id }
+          : null,
+      );
+      return { row, outcome };
+    }),
+  );
 }
 
-export async function readFollowUps(ctx: QueryCtx, recordId: RecordId, week: IsoWeek) {
+export async function readFollowUps(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  week: IsoWeek,
+) {
   weekBounds(week);
   const planned = await plannedOutcomes(ctx, recordId, week);
   return planned.map(({ row, outcome: { status, reason } }) => ({
-    id: row._id, date: row.effective.date, localTime: row.effective.localTime, outcome: { status, reason },
+    id: row._id,
+    date: row.effective.date,
+    localTime: row.effective.localTime,
+    outcome: { status, reason },
   }));
 }
 
-async function completedWeek(ctx: QueryCtx, recordId: RecordId, start: LocalDate, end: LocalDate) {
-  const completed = ctx.db.query("activities").withIndex("by_record_date", (q) =>
-    q.eq("recordId", recordId).gte("date", start).lte("date", end));
+async function completedWeek(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  start: LocalDate,
+  end: LocalDate,
+) {
+  const completed = ctx.db
+    .query("activities")
+    .withIndex("by_record_date", (q) =>
+      q.eq("recordId", recordId).gte("date", start).lte("date", end),
+    );
   const activities = [];
   const days = new Set<string>();
   let knownMinutes = 0;
@@ -119,70 +241,143 @@ async function completedWeek(ctx: QueryCtx, recordId: RecordId, start: LocalDate
   return { activities, activeDays: days.size, knownMinutes, missingDurations };
 }
 
-async function weekFacts(ctx: QueryCtx, recordId: RecordId, week: IsoWeek, asOf: LocalDate) {
+async function weekFacts(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  week: IsoWeek,
+  asOf: LocalDate,
+) {
   const { start, end } = weekBounds(week);
   const today = validateLocalDate(asOf);
-  const [{ activities, activeDays, knownMinutes, missingDurations }, planned] = await Promise.all([
-    completedWeek(ctx, recordId, start, end),
-    plannedOutcomes(ctx, recordId, week),
-  ]);
+  const [{ activities, activeDays, knownMinutes, missingDurations }, planned] =
+    await Promise.all([
+      completedWeek(ctx, recordId, start, end),
+      plannedOutcomes(ctx, recordId, week),
+    ]);
   const counts = { fulfilled: 0, partial: 0, skipped: 0, unknown: 0 };
   for (const { outcome } of planned) counts[outcome.status]++;
   return {
-    activities, planned,
+    activities,
+    planned,
     totals: {
-      week, start, end, open: today >= start && today <= end, counts,
-      totalActivities: activities.length, activeDays, knownMinutes, missingDurations,
+      week,
+      start,
+      end,
+      open: today >= start && today <= end,
+      counts,
+      totalActivities: activities.length,
+      activeDays,
+      knownMinutes,
+      missingDurations,
     },
   };
 }
 
-function originalTiming({ originalWeek, effectiveWeek, original, effective }: Doc<"plannedActivities">) {
+function originalTiming({
+  originalWeek,
+  effectiveWeek,
+  original,
+  effective,
+}: Doc<"plannedActivities">) {
   const { date, schedule, localTime } = original;
-  if (originalWeek === effectiveWeek && date === effective.date &&
-    schedule === effective.schedule && localTime === effective.localTime) return undefined;
+  if (
+    originalWeek === effectiveWeek &&
+    date === effective.date &&
+    schedule === effective.schedule &&
+    localTime === effective.localTime
+  )
+    return undefined;
   return { week: originalWeek, date, schedule, localTime };
 }
 
-export async function readCheckIn(ctx: QueryCtx, recordId: RecordId, week: IsoWeek, asOf: LocalDate) {
+export async function readCheckIn(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  week: IsoWeek,
+  asOf: LocalDate,
+) {
   const { totals, planned } = await weekFacts(ctx, recordId, week, asOf);
   return {
     ...totals,
     planned: planned.map(({ row, outcome: { status, reason } }) => {
       const { date, type, schedule, localTime } = row.effective;
-      return { date, type, schedule, localTime, originalTiming: originalTiming(row), outcome: { status, reason } };
+      return {
+        date,
+        type,
+        schedule,
+        localTime,
+        originalTiming: originalTiming(row),
+        outcome: { status, reason },
+      };
     }),
   };
 }
 
 async function movesOut(ctx: QueryCtx, recordId: RecordId, week: IsoWeek) {
-  const original = ctx.db.query("plannedActivities").withIndex("by_record_original_week", (q) =>
-    q.eq("recordId", recordId).eq("originalWeek", week));
+  const original = ctx.db
+    .query("plannedActivities")
+    .withIndex("by_record_original_week", (q) =>
+      q.eq("recordId", recordId).eq("originalWeek", week),
+    );
   const moved = [];
   for await (const row of original) {
-    if (row.state !== "removed" && row.effectiveWeek !== week) moved.push(row._id);
+    if (row.state !== "removed" && row.effectiveWeek !== week)
+      moved.push(row._id);
   }
   return moved;
 }
 
-async function weekDetails(ctx: QueryCtx, recordId: RecordId, week: IsoWeek, asOf: LocalDate) {
+async function weekDetails(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  week: IsoWeek,
+  asOf: LocalDate,
+) {
   const [{ totals, planned, activities }, rescheduled] = await Promise.all([
     weekFacts(ctx, recordId, week, asOf),
     movesOut(ctx, recordId, week),
   ]);
   const plan = planned.map(({ row, outcome }) => {
-    const { type, date, schedule, localTime, intensity, minutes, fallback } = row.effective;
-    return { id: row._id, type, date, schedule, localTime, intensity, minutes, fallback, outcome };
+    const { type, date, schedule, localTime, intensity, minutes, fallback } =
+      row.effective;
+    return {
+      id: row._id,
+      type,
+      date,
+      schedule,
+      localTime,
+      intensity,
+      minutes,
+      fallback,
+      outcome,
+    };
   });
   return { totals, planned: plan, activities, rescheduled };
 }
 
-export async function readCoachWeek(ctx: QueryCtx, recordId: RecordId, week: IsoWeek, asOf: LocalDate) {
-  const [{ totals, planned, activities, rescheduled }, plan] = await Promise.all([
-    weekDetails(ctx, recordId, week, asOf),
-    ctx.db.query("weeklyPlans").withIndex("by_record_week", (q) => q.eq("recordId", recordId).eq("week", week)).unique(),
-  ]);
-  return { ...totals, hasPlan: plan !== null, planned, activities: activities.map(coachActivity), rescheduled: rescheduled.length };
+export async function readCoachWeek(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  week: IsoWeek,
+  asOf: LocalDate,
+) {
+  const [{ totals, planned, activities, rescheduled }, plan] =
+    await Promise.all([
+      weekDetails(ctx, recordId, week, asOf),
+      ctx.db
+        .query("weeklyPlans")
+        .withIndex("by_record_week", (q) =>
+          q.eq("recordId", recordId).eq("week", week),
+        )
+        .unique(),
+    ]);
+  return {
+    ...totals,
+    hasPlan: plan !== null,
+    planned,
+    activities: activities.map(coachActivity),
+    rescheduled: rescheduled.length,
+  };
 }
 
 export const get = query({
@@ -190,11 +385,21 @@ export const get = query({
   returns: thisWeekValidator,
   handler: async (ctx, { week, asOf }): Promise<WeekSummary> => {
     const record = await requireActiveRecord(ctx);
-    const { totals, planned, activities, rescheduled } = await weekDetails(ctx, record._id, week, asOf);
+    const { totals, planned, activities, rescheduled } = await weekDetails(
+      ctx,
+      record._id,
+      week,
+      asOf,
+    );
     return {
-      ...totals, planned, rescheduled,
+      ...totals,
+      planned,
+      rescheduled,
       activities: activities.map((row) => ({
-        ...coachActivity(row), version: row.version, start: row.start, notes: row.notes,
+        ...coachActivity(row),
+        version: row.version,
+        start: row.start,
+        notes: row.notes,
       })),
     };
   },

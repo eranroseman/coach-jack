@@ -1,31 +1,59 @@
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
-import { internalMutation, internalQuery, query, type QueryCtx } from "./_generated/server";
-import { receiptValidator, saveCompleted, type ActivityReceipt } from "./activities";
+import {
+  internalMutation,
+  internalQuery,
+  query,
+  type QueryCtx,
+} from "./_generated/server";
+import {
+  receiptValidator,
+  saveCompleted,
+  type ActivityReceipt,
+} from "./activities";
 import { localDateAt } from "./domain/calendar";
 import { pendingProposal, proposalValidator, retire } from "./proposals";
-import { acceptedVersion, requireActiveRecord, requireConsent } from "./records";
+import {
+  acceptedVersion,
+  requireActiveRecord,
+  requireConsent,
+} from "./records";
 import { recomputeDue } from "./reminderSchedule";
-import { activityFields, modelSelection, turnFields, turnState } from "./schema";
+import {
+  activityFields,
+  modelSelection,
+  turnFields,
+  turnState,
+} from "./schema";
 import { findTurn, requireRunningTurn, running } from "./turnAccess";
 import { coachWeekValidator, readCoachWeek } from "./weekly";
 
 const receipts = v.array(receiptValidator);
 const snapshot = { receipts, proposal: v.optional(proposalValidator) };
 
-async function recover(ctx: QueryCtx, turn: Doc<"coachTurns">): Promise<ActivityReceipt[]> {
-  return Promise.all((turn.activityIds ?? []).map(async (activityId) => {
-    const row = await ctx.db.query("activityReceipts").withIndex("by_record_activity", (q) =>
-      q.eq("recordId", turn.recordId).eq("activityId", activityId)).unique();
-    if (!row) throw new ConvexError("MISSING_RECEIPT");
-    return { activityId, status: row.status };
-  }));
+async function recover(
+  ctx: QueryCtx,
+  turn: Doc<"coachTurns">,
+): Promise<ActivityReceipt[]> {
+  return Promise.all(
+    (turn.activityIds ?? []).map(async (activityId) => {
+      const row = await ctx.db
+        .query("activityReceipts")
+        .withIndex("by_record_activity", (q) =>
+          q.eq("recordId", turn.recordId).eq("activityId", activityId),
+        )
+        .unique();
+      if (!row) throw new ConvexError("MISSING_RECEIPT");
+      return { activityId, status: row.status };
+    }),
+  );
 }
 
 async function result(ctx: QueryCtx, turn: Doc<"coachTurns">) {
   const terminal = turn.state === "complete" || turn.state === "failed";
-  const proposal = turn.current && terminal && await pendingProposal(ctx, turn);
+  const proposal =
+    turn.current && terminal && (await pendingProposal(ctx, turn));
   return {
     receipts: await recover(ctx, turn),
     ...(proposal ? { proposal } : {}),
@@ -38,7 +66,9 @@ export const receipt = query({
   handler: async (ctx, turn) => {
     await requireActiveRecord(ctx, turn.recordId);
     const row = await findTurn(ctx, turn);
-    return row?.state ? { state: row.state, ...await result(ctx, row) } : null;
+    return row?.state
+      ? { state: row.state, ...(await result(ctx, row)) }
+      : null;
   },
 });
 
@@ -51,7 +81,12 @@ export const reserve = internalMutation({
   handler: async (ctx, { consentVersion, sequence, ...turn }) => {
     const { recordId, conversationId, turnId } = turn;
     const record = await requireActiveRecord(ctx, recordId);
-    if (!conversationId.trim() || !turnId.trim() || !Number.isSafeInteger(sequence) || sequence < 1) {
+    if (
+      !conversationId.trim() ||
+      !turnId.trim() ||
+      !Number.isSafeInteger(sequence) ||
+      sequence < 1
+    ) {
       throw new ConvexError("INVALID_TURN");
     }
     const seen = await findTurn(ctx, turn);
@@ -62,20 +97,36 @@ export const reserve = internalMutation({
     }
 
     const selection = requireConsent(record, consentVersion);
-    const previous = await ctx.db.query("coachTurns").withIndex("by_current", (q) =>
-      q.eq("recordId", recordId).eq("conversationId", conversationId).eq("current", true),
-    ).unique();
+    const previous = await ctx.db
+      .query("coachTurns")
+      .withIndex("by_current", (q) =>
+        q
+          .eq("recordId", recordId)
+          .eq("conversationId", conversationId)
+          .eq("current", true),
+      )
+      .unique();
     if (previous) {
       // A stopped request can reach reservation after a later message in the same tab.
-      if (sequence <= (previous.sequence ?? 0)) throw new ConvexError("STALE_TURN");
+      if (sequence <= (previous.sequence ?? 0))
+        throw new ConvexError("STALE_TURN");
       await ctx.db.patch("coachTurns", previous._id, {
-        current: false, state: previous.state === "running" ? "failed" : previous.state,
+        current: false,
+        state: previous.state === "running" ? "failed" : previous.state,
       });
       await retire(ctx, record, previous);
     }
-    const id = await ctx.db.insert("coachTurns", { ...turn, consentVersion, sequence, current: true, state: "running" });
+    const id = await ctx.db.insert("coachTurns", {
+      ...turn,
+      consentVersion,
+      sequence,
+      current: true,
+      state: "running",
+    });
     // Convex runtime actions can execute for up to 30 minutes.
-    await ctx.scheduler.runAfter(31 * 60 * 1000, internal.coachTurns.expire, { id });
+    await ctx.scheduler.runAfter(31 * 60 * 1000, internal.coachTurns.expire, {
+      id,
+    });
     return { today: localDateAt(Date.now(), record.timeZone), selection };
   },
 });
@@ -85,7 +136,8 @@ export const expire = internalMutation({
   returns: v.null(),
   handler: async (ctx, { id }) => {
     const turn = await ctx.db.get("coachTurns", id);
-    if (turn?.state === "running") await ctx.db.patch("coachTurns", id, { state: "failed" });
+    if (turn?.state === "running")
+      await ctx.db.patch("coachTurns", id, { state: "failed" });
     return null;
   },
 });
@@ -121,21 +173,41 @@ export const week = internalQuery({
 export const saveActivities = internalMutation({
   args: {
     ...turnFields,
-    activities: v.array(v.object({ ...activityFields, plannedId: v.optional(v.id("plannedActivities")) })),
+    activities: v.array(
+      v.object({
+        ...activityFields,
+        plannedId: v.optional(v.id("plannedActivities")),
+      }),
+    ),
   },
   returns: receipts,
   handler: async (ctx, { activities, ...turn }) => {
     const { current } = await running(ctx, turn);
     if (!activities.length) throw new ConvexError("EMPTY_REPORT");
-    if (current.activityIds && current.activityIds.length !== activities.length) throw new ConvexError("SUBMISSION_MISMATCH");
+    if (current.activityIds && current.activityIds.length !== activities.length)
+      throw new ConvexError("SUBMISSION_MISMATCH");
     const saved = [];
     for (const [index, { plannedId, ...activity }] of activities.entries()) {
-      saved.push(await saveCompleted(ctx, turn.recordId, `coach:${current._id}:${index}`, activity, plannedId, false));
+      saved.push(
+        await saveCompleted(
+          ctx,
+          turn.recordId,
+          `coach:${current._id}:${index}`,
+          activity,
+          plannedId,
+          false,
+        ),
+      );
     }
-    if (!current.activityIds && activities.some((activity) => activity.plannedId)) {
+    if (
+      !current.activityIds &&
+      activities.some((activity) => activity.plannedId)
+    ) {
       await recomputeDue(ctx, turn.recordId, Date.now());
     }
-    await ctx.db.patch("coachTurns", current._id, { activityIds: saved.map((item) => item.activityId) });
+    await ctx.db.patch("coachTurns", current._id, {
+      activityIds: saved.map((item) => item.activityId),
+    });
     return saved;
   },
 });

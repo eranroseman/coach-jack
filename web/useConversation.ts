@@ -16,7 +16,13 @@ type Conversation = {
   revoked?: boolean;
   turn?: {
     request: Request;
-    delivery: "sending" | "pending" | "lost" | "answered" | "recovered" | "interrupted";
+    delivery:
+      | "sending"
+      | "pending"
+      | "lost"
+      | "answered"
+      | "recovered"
+      | "interrupted";
     reservation?: "running" | "finished";
     stopped?: boolean;
   };
@@ -26,30 +32,60 @@ const empty: Conversation = { messages: [], context: [], receipts: [] };
 // The subscription and action can arrive in either order. A removal is final,
 // and a delayed running snapshot must never reopen a finished turn.
 function mergeResult(
-  chat: Conversation, result: Pick<Reply, "receipts" | "proposal">, finished: boolean, subscription = false,
+  chat: Conversation,
+  result: Pick<Reply, "receipts" | "proposal">,
+  finished: boolean,
+  subscription = false,
 ): Conversation {
   const { turn } = chat;
   if (!turn) return chat;
-  const receipts = new Map(chat.receipts.map((receipt) => [receipt.activityId, receipt]));
+  const receipts = new Map(
+    chat.receipts.map((receipt) => [receipt.activityId, receipt]),
+  );
   let changed = false;
   for (const receipt of result.receipts) {
     const previous = receipts.get(receipt.activityId);
-    if (!previous || (previous.status !== "removed" && receipt.status === "removed")) {
-      receipts.set(receipt.activityId, { ...receipt, turnId: turn.request.turnId });
+    if (
+      !previous ||
+      (previous.status !== "removed" && receipt.status === "removed")
+    ) {
+      receipts.set(receipt.activityId, {
+        ...receipt,
+        turnId: turn.request.turnId,
+      });
       changed = true;
     }
   }
   // A new reservation retires the old card. Keep a shown card mounted so
   // ProposalCard can display the result of accepting or declining it.
-  const proposal = turn.reservation === "finished"
-    ? subscription && result.proposal?.id === chat.proposal?.id ? result.proposal : chat.proposal
-    : finished ? result.proposal : undefined;
-  const reservation = finished || turn.reservation === "finished" ? "finished" : "running";
-  if (!changed && reservation === turn.reservation && JSON.stringify(proposal) === JSON.stringify(chat.proposal)) return chat;
-  return { ...chat, receipts: changed ? [...receipts.values()] : chat.receipts, proposal, turn: { ...turn, reservation } };
+  const proposal =
+    turn.reservation === "finished"
+      ? subscription && result.proposal?.id === chat.proposal?.id
+        ? result.proposal
+        : chat.proposal
+      : finished
+        ? result.proposal
+        : undefined;
+  const reservation =
+    finished || turn.reservation === "finished" ? "finished" : "running";
+  if (
+    !changed &&
+    reservation === turn.reservation &&
+    JSON.stringify(proposal) === JSON.stringify(chat.proposal)
+  )
+    return chat;
+  return {
+    ...chat,
+    receipts: changed ? [...receipts.values()] : chat.receipts,
+    proposal,
+    turn: { ...turn, reservation },
+  };
 }
 
-export function useConversation(recordId: RecordId, consentVersion: number | null) {
+export function useConversation(
+  recordId: RecordId,
+  consentVersion: number | null,
+) {
   const sendTurn = useAction(api.coach.sendTurn);
   // Ordering stays per tab across renewals. Only the context sent to the model resets.
   const [conversationId] = useState(() => crypto.randomUUID());
@@ -63,12 +99,21 @@ export function useConversation(recordId: RecordId, consentVersion: number | nul
     for (const { turnId, status } of chat.receipts) {
       if (turnId !== currentId && status === "saved") ids.add(turnId);
     }
-    return Object.fromEntries([...ids].map((turnId) => [turnId, {
-      query: api.coachTurns.receipt, args: { recordId, conversationId, turnId },
-    }]));
+    return Object.fromEntries(
+      [...ids].map((turnId) => [
+        turnId,
+        {
+          query: api.coachTurns.receipt,
+          args: { recordId, conversationId, turnId },
+        },
+      ]),
+    );
   }, [recordId, conversationId, currentId, turn?.stopped, chat.receipts]);
-  const observed: Record<string, Receipt | Error | undefined> = useQueries(queries);
-  const accessLost = Object.values(observed).some((result) => result instanceof Error);
+  const observed: Record<string, Receipt | Error | undefined> =
+    useQueries(queries);
+  const accessLost = Object.values(observed).some(
+    (result) => result instanceof Error,
+  );
 
   useEffect(() => {
     if (!request) return;
@@ -78,25 +123,38 @@ export function useConversation(recordId: RecordId, consentVersion: number | nul
       // A missing turn may still be starting. Earlier turns can only update
       // visible receipts, never the current proposal or reply.
       const current = observed[request.turnId];
-      const updated = current && !(current instanceof Error) && !state.turn.stopped
-        ? mergeResult(state, current, current.state !== "running", true) : state;
+      const updated =
+        current && !(current instanceof Error) && !state.turn.stopped
+          ? mergeResult(state, current, current.state !== "running", true)
+          : state;
       const removed = new Set<string>();
       for (const [turnId, result] of Object.entries(observed)) {
-        if (turnId === request.turnId || !result || result instanceof Error) continue;
+        if (turnId === request.turnId || !result || result instanceof Error)
+          continue;
         for (const receipt of result.receipts) {
           if (receipt.status === "removed") removed.add(receipt.activityId);
         }
       }
-      if (!updated.receipts.some((r) => r.status === "saved" && removed.has(r.activityId))) return updated;
-      return { ...updated, receipts: updated.receipts.map((r) =>
-        removed.has(r.activityId) ? { ...r, status: "removed" as const } : r) };
+      if (
+        !updated.receipts.some(
+          (r) => r.status === "saved" && removed.has(r.activityId),
+        )
+      )
+        return updated;
+      return {
+        ...updated,
+        receipts: updated.receipts.map((r) =>
+          removed.has(r.activityId) ? { ...r, status: "removed" as const } : r,
+        ),
+      };
     });
   }, [request, observed, accessLost]);
 
   useLayoutEffect(() => {
     if (!request || request.consentVersion === consentVersion) return;
     setChat((state) => {
-      if (state.turn?.request !== request || state.turn.delivery === "answered") return state;
+      if (state.turn?.request !== request || state.turn.delivery === "answered")
+        return state;
       return { ...state, turn: { ...state.turn, delivery: "interrupted" } };
     });
   }, [request, consentVersion]);
@@ -106,44 +164,85 @@ export function useConversation(recordId: RecordId, consentVersion: number | nul
       const reply = await sendTurn(next);
       setChat((state) => {
         if (state.turn?.request !== next) return state;
-        const delivery = reply.interrupted || state.turn.delivery === "interrupted" ? "interrupted"
-          : reply.pending ? "pending" : reply.recovered ? "recovered" : "answered";
-        const updated = mergeResult({ ...state, turn: { ...state.turn, delivery } }, reply, !reply.pending);
+        const delivery =
+          reply.interrupted || state.turn.delivery === "interrupted"
+            ? "interrupted"
+            : reply.pending
+              ? "pending"
+              : reply.recovered
+                ? "recovered"
+                : "answered";
+        const updated = mergeResult(
+          { ...state, turn: { ...state.turn, delivery } },
+          reply,
+          !reply.pending,
+        );
         if (delivery !== "answered") return updated;
         const message = { role: "assistant" as const, content: reply.text };
-        return { ...updated, messages: [...state.messages, message], context: reply.failed ? state.context : [...next.messages, message] };
+        return {
+          ...updated,
+          messages: [...state.messages, message],
+          context: reply.failed ? state.context : [...next.messages, message],
+        };
       });
     } catch (error) {
       setChat((state) => {
         if (state.turn?.request !== next) return state;
         const code = error instanceof ConvexError ? error.data : undefined;
-        if (["SIGN_IN_REQUIRED", "INVITATION_REQUIRED", "ACTIVE_RECORD_REQUIRED"].includes(code)) {
+        if (
+          [
+            "SIGN_IN_REQUIRED",
+            "INVITATION_REQUIRED",
+            "ACTIVE_RECORD_REQUIRED",
+          ].includes(code)
+        ) {
           return { ...empty, revoked: true };
         }
-        const delivery = code === "CONSENT_REQUIRED" || state.turn.delivery === "interrupted" ? "interrupted" : "lost";
+        const delivery =
+          code === "CONSENT_REQUIRED" || state.turn.delivery === "interrupted"
+            ? "interrupted"
+            : "lost";
         return { ...state, turn: { ...state.turn, delivery } };
       });
     }
   }
 
   const finished = turn?.reservation === "finished";
-  const waiting = !!turn && !finished && (turn.reservation === "running" || turn.delivery === "sending");
+  const waiting =
+    !!turn &&
+    !finished &&
+    (turn.reservation === "running" || turn.delivery === "sending");
   const blocked = consentVersion === null || chat.revoked;
-  const busy = waiting && !turn.stopped && request?.consentVersion === consentVersion;
-  const canRetry = !blocked && turn?.delivery === "lost" && !turn.stopped
-    && !turn.reservation && request?.consentVersion === consentVersion;
+  const busy =
+    waiting && !turn.stopped && request?.consentVersion === consentVersion;
+  const canRetry =
+    !blocked &&
+    turn?.delivery === "lost" &&
+    !turn.stopped &&
+    !turn.reservation &&
+    request?.consentVersion === consentVersion;
 
   function send(content: string) {
     if (blocked || busy || !content.trim()) return;
     // Only answered exchanges enter context. A new send must not silently
     // replay a request the person stopped waiting for or chose not to retry.
-    const context = request?.consentVersion === consentVersion ? chat.context : [];
+    const context =
+      request?.consentVersion === consentVersion ? chat.context : [];
     const message = { role: "user" as const, content: content.trim() };
     const next: Request = {
-      recordId, conversationId, consentVersion, turnId: crypto.randomUUID(), sequence: (request?.sequence ?? 0) + 1,
+      recordId,
+      conversationId,
+      consentVersion,
+      turnId: crypto.randomUUID(),
+      sequence: (request?.sequence ?? 0) + 1,
       messages: [...context, message],
     };
-    setChat({ ...chat, messages: [...chat.messages, message], context, turn: { request: next, delivery: "sending" } });
+    setChat({
+      ...chat,
+      messages: [...chat.messages, message],
+      context,
+      turn: { request: next, delivery: "sending" },
+    });
     void submit(next);
   }
 
@@ -154,16 +253,26 @@ export function useConversation(recordId: RecordId, consentVersion: number | nul
   }
 
   function setStopped(stopped: boolean) {
-    setChat((state) => state.turn ? { ...state, turn: { ...state.turn, stopped } } : state);
+    setChat((state) =>
+      state.turn ? { ...state, turn: { ...state.turn, stopped } } : state,
+    );
   }
 
   return {
-    messages: chat.messages, receipts: chat.receipts, proposal: chat.proposal,
+    messages: chat.messages,
+    receipts: chat.receipts,
+    proposal: chat.proposal,
     revoked: chat.revoked || accessLost,
-    busy, send, retry: canRetry ? retry : undefined,
+    busy,
+    send,
+    retry: canRetry ? retry : undefined,
     stop: waiting && !turn.stopped ? () => setStopped(true) : undefined,
     resume: !finished && turn?.stopped ? () => setStopped(false) : undefined,
-    recovered: finished && (turn.delivery === "lost" || turn.delivery === "pending" || turn.delivery === "recovered"),
+    recovered:
+      finished &&
+      (turn.delivery === "lost" ||
+        turn.delivery === "pending" ||
+        turn.delivery === "recovered"),
     interrupted: turn?.delivery === "interrupted",
   };
 }

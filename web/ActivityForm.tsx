@@ -7,11 +7,19 @@ import type { ActivityDraft } from "../convex/activities";
 import { ACTIVITY_TEXT_MAX_LENGTH } from "../convex/domain/activityLimits";
 
 type LogArgs = FunctionArgs<typeof api.activities.log>;
-type LogActivity = (args: LogArgs) => Promise<FunctionReturnType<typeof api.activities.log>>;
+type LogActivity = (
+  args: LogArgs,
+) => Promise<FunctionReturnType<typeof api.activities.log>>;
 
 type ActivityFormProps =
   | { recordId: LogArgs["recordId"]; timeZone: string; save: LogActivity }
-  | { initial: ActivityDraft; timeZone: string; correct: (activity: ActivityDraft) => Promise<void>; cancel: () => void; disabled?: boolean };
+  | {
+      initial: ActivityDraft;
+      timeZone: string;
+      correct: (activity: ActivityDraft) => Promise<void>;
+      cancel: () => void;
+      disabled?: boolean;
+    };
 
 export function ActivityForm(props: ActivityFormProps) {
   const headingId = useId();
@@ -20,8 +28,12 @@ export function ActivityForm(props: ActivityFormProps) {
   const today = useLocalToday(props.timeZone);
   const [chosenDate, setChosenDate] = useState(initial?.date);
   const [pending, setPending] = useState(false);
-  const [notice, setNotice] = useState<"saved" | "removed" | "failed" | "stale">();
-  const retry = useRef<{ submissionId: string; payload: string } | undefined>(undefined);
+  const [notice, setNotice] = useState<
+    "saved" | "removed" | "failed" | "stale"
+  >();
+  const retry = useRef<{ submissionId: string; payload: string } | undefined>(
+    undefined,
+  );
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -54,44 +66,119 @@ export function ActivityForm(props: ActivityFormProps) {
       if (retry.current?.payload !== payload) {
         retry.current = { payload, submissionId: crypto.randomUUID() };
       }
-      const receipt = await props.save({ recordId: props.recordId, submissionId: retry.current.submissionId, activity });
+      const receipt = await props.save({
+        recordId: props.recordId,
+        submissionId: retry.current.submissionId,
+        activity,
+      });
       retry.current = undefined;
       form.reset();
       setChosenDate(undefined);
       setNotice(receipt.status);
     } catch (error) {
-      setNotice(error instanceof ConvexError && error.data === "STALE_ACTIVITY" ? "stale" : "failed");
+      setNotice(
+        error instanceof ConvexError && error.data === "STALE_ACTIVITY"
+          ? "stale"
+          : "failed",
+      );
     } finally {
       setPending(false);
     }
   }
 
   return (
-    <section className={initial ? "edit-activity" : "panel"} aria-labelledby={headingId}>
-      <h2 id={headingId}>{initial ? "Edit completed activity" : "Log completed activity"}</h2>
+    <section
+      className={initial ? "edit-activity" : "panel"}
+      aria-labelledby={headingId}
+    >
+      <h2 id={headingId}>
+        {initial ? "Edit completed activity" : "Log completed activity"}
+      </h2>
       <form onSubmit={submit}>
         <fieldset disabled={pending || disabled}>
-          <label>Activity type <input name="type" maxLength={ACTIVITY_TEXT_MAX_LENGTH} defaultValue={initial?.type} required /></label>
-          <label>Date <input name="date" type="date" value={chosenDate ?? today} max={today} required
-            onInput={(event) => setChosenDate(event.currentTarget.value)} /></label>
-          <label>Minutes (optional) <input name="minutes" type="number" min="1" step="1" defaultValue={initial?.minutes ?? undefined} /></label>
+          <label>
+            Activity type{" "}
+            <input
+              name="type"
+              maxLength={ACTIVITY_TEXT_MAX_LENGTH}
+              defaultValue={initial?.type}
+              required
+            />
+          </label>
+          <label>
+            Date{" "}
+            <input
+              name="date"
+              type="date"
+              value={chosenDate ?? today}
+              max={today}
+              required
+              onInput={(event) => setChosenDate(event.currentTarget.value)}
+            />
+          </label>
+          <label>
+            Minutes (optional){" "}
+            <input
+              name="minutes"
+              type="number"
+              min="1"
+              step="1"
+              defaultValue={initial?.minutes ?? undefined}
+            />
+          </label>
           {initial && (
             <>
-              <label>Start (optional) <input name="start" maxLength={ACTIVITY_TEXT_MAX_LENGTH} defaultValue={initial.start} /></label>
-              <label>Intensity (optional) <input name="intensity" maxLength={ACTIVITY_TEXT_MAX_LENGTH} defaultValue={initial.intensity} /></label>
-              <label>Notes (optional) <textarea name="notes" maxLength={ACTIVITY_TEXT_MAX_LENGTH} defaultValue={initial.notes} /></label>
+              <label>
+                Start (optional){" "}
+                <input
+                  name="start"
+                  maxLength={ACTIVITY_TEXT_MAX_LENGTH}
+                  defaultValue={initial.start}
+                />
+              </label>
+              <label>
+                Intensity (optional){" "}
+                <input
+                  name="intensity"
+                  maxLength={ACTIVITY_TEXT_MAX_LENGTH}
+                  defaultValue={initial.intensity}
+                />
+              </label>
+              <label>
+                Notes (optional){" "}
+                <textarea
+                  name="notes"
+                  maxLength={ACTIVITY_TEXT_MAX_LENGTH}
+                  defaultValue={initial.notes}
+                />
+              </label>
             </>
           )}
-          <button type="submit">{pending ? "Saving…" : initial ? "Save changes" : "Save activity"}</button>
-          {"cancel" in props && <button type="button" onClick={props.cancel}>Cancel</button>}
+          <button type="submit">
+            {pending ? "Saving…" : initial ? "Save changes" : "Save activity"}
+          </button>
+          {"cancel" in props && (
+            <button type="button" onClick={props.cancel}>
+              Cancel
+            </button>
+          )}
         </fieldset>
       </form>
       {notice === "saved" && <p role="status">Activity saved</p>}
-      {notice === "removed" && <p role="status">This activity was already removed.</p>}
-      {notice === "stale" && (
-        <p role="alert">This activity changed or was removed. Reopen the latest version from the list to review it before saving.</p>
+      {notice === "removed" && (
+        <p role="status">This activity was already removed.</p>
       )}
-      {notice === "failed" && <p role="alert">The activity save couldn’t be confirmed. Please try again.</p>}
+      {notice === "stale" && (
+        <p role="alert">
+          This activity changed or was removed. Reopen the latest version from
+          the list to review it before saving.
+        </p>
+      )}
+      {notice === "failed" && (
+        <p role="alert">
+          The activity save couldn’t be confirmed. Please try again.
+        </p>
+      )}
     </section>
   );
 }
