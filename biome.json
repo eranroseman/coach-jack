@@ -57,6 +57,12 @@
   },
   "overrides": [
     {
+      "includes": ["prompts/coach-system.md"],
+      "formatter": {
+        "enabled": false
+      }
+    },
+    {
       "includes": ["docs/coaching.md", "docs/progress.md"],
       "formatter": {
         "enabled": false
