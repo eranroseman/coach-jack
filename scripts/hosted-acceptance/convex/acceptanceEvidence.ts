@@ -133,6 +133,12 @@ export const snapshot = internalQuery({
       recordId,
       revision,
       summary,
+      weeklyReminder: record.reminders?.weekly.enabled ?? false,
+      starts: await Promise.all(
+        summary.activities.map(
+          async ({ id }) => (await ctx.db.get("activities", id))?.start ?? null,
+        ),
+      ),
       answers: profile?.answers ?? {},
       review: review && { answers: review.answers, complete: review.complete },
       reflections: reflections.map(({ _id: id, date, text, activityId }) => ({
@@ -142,5 +148,34 @@ export const snapshot = internalQuery({
         activityId,
       })),
     };
+  },
+});
+
+// Only attest absence for a record already bound to this fixture by a turn.
+export const removed = internalQuery({
+  args: { accountId, recordId: v.id("records") },
+  returns: v.boolean(),
+  handler: async (ctx, { accountId, recordId }) => {
+    if (
+      !(await registered(ctx, accountId)) ||
+      !(await ctx.db
+        .query("acceptanceTurns")
+        .withIndex("by_turn", (q) =>
+          q.eq("accountId", accountId).eq("recordId", recordId),
+        )
+        .first())
+    )
+      throw new Error("Unknown record");
+    return (
+      !(await ctx.db.get("records", recordId)) &&
+      !(await ctx.db
+        .query("reminderSlots")
+        .withIndex("by_record_slot", (q) => q.eq("recordId", recordId))
+        .first()) &&
+      !(await ctx.db
+        .query("reminderDeliveries")
+        .withIndex("by_record", (q) => q.eq("recordId", recordId))
+        .first())
+    );
   },
 });

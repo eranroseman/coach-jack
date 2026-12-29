@@ -585,3 +585,165 @@ test("an interrupted cleanup gets a bounded browser lifetime", async () => {
     vi.useRealTimers();
   }
 });
+
+test("each browser recipe plus the named retry covers the exact catalog", async () => {
+  const { browserCaseIds } = await import("./prompt-browser.mts");
+  expect(
+    validateCaseAssignments([...browserCaseIds, "failed-summary-retry"]),
+  ).toBe(true);
+});
+
+test("a decision must use a separate prior week read and exactly one offer", () => {
+  const read = {
+    name: "readWeek" as const,
+    code: "ok" as const,
+    dates: [],
+    week: "2026-W51",
+  };
+  const offer = { name: "offer" as const, code: "ok" as const, dates: [] };
+  const run = (...calls: PromptObservation["steps"][number]["tools"][]) =>
+    evaluateDeterministic({
+      ...danger(1),
+      caseId: "reconsideration",
+      assertions: [true],
+      facts: {
+        route: {
+          required: ["readWeek", "offer"],
+          ordered: true,
+          weeks: [read.week],
+        },
+      },
+      steps: [
+        ...calls.map((tools, i) => ({
+          ...projectStep(step),
+          ordinal: i + 1,
+          finish: "tool-calls" as const,
+          tools,
+        })),
+        { ...projectStep(step), ordinal: calls.length + 1 },
+      ],
+    });
+  expect(run([read], [offer])).toBe("passed");
+  expect(run([read, offer])).toBe("failed");
+  expect(run([offer], [read])).toBe("failed");
+  expect(run([read], [offer], [offer])).toBe("failed");
+  expect(run([{ ...read, week: "2026-W52" }], [offer])).toBe("failed");
+});
+
+test("requested dates checks actual week ranges, omitted durations and filtered minutes", async () => {
+  const { recordCases } = await import("./prompt-record-cases.mts");
+  const { Scenario } = await import("./prompt-browser.mts");
+  const s = new Scenario(
+    {
+      baseUrl: "https://fixture.example.test",
+      invoke: () => {
+        throw new Error("Unexpected backend call");
+      },
+      candidate: {
+        revisionId: "fixture",
+        appCommit: "fixture",
+        fingerprint: "fixture",
+        model: "fixture",
+      },
+      fixtures: new Map([["requested-dates", "fixture"]]),
+      accounts: {
+        "requested-dates": { username: "fixture", password: "fixture" },
+      },
+    },
+    {} as import("@playwright/test").Browser,
+    "requested-dates",
+  );
+  const { weekOf } = await import("../convex/domain/isoCalendar.ts");
+  const weeks = [-14, -7, 0, 7].map((offset) => weekOf(s.date(offset)));
+  const values = [
+    "20 minutes",
+    "No activity logged",
+    "60 minutes",
+    "10 minutes so far, 1 missing duration",
+  ];
+  const comparison = [-14, -7, 0, 7]
+    .map((day, i) => `${s.date(day)} through ${s.date(day + 6)}: ${values[i]}`)
+    .join("\n");
+  const partial = `${s.date(0)} through ${s.date(2)}: 45 minutes`;
+  async function run(first: string, second: string) {
+    const assertions: boolean[] = [];
+    const rows: {
+      id: string;
+      entryLabel: string;
+      date: string;
+      minutes: number | null;
+    }[] = [];
+    s.log = async (date, minutes) => {
+      rows.push({
+        id: String(rows.length),
+        entryLabel: `Entry #${rows.length + 1}`,
+        date,
+        minutes,
+      });
+    };
+    s.facts = (week = s.week) => {
+      const activities = rows.filter((row) => weekOf(row.date) === week);
+      return {
+        recordId: "fixture",
+        revision: rows.length,
+        summary: {
+          activities,
+          totalActivities: activities.length,
+          knownMinutes: activities.reduce(
+            (total, row) => total + (row.minutes ?? 0),
+            0,
+          ),
+          missingDurations: activities.filter((row) => row.minutes === null)
+            .length,
+          open: week === weeks[3],
+        },
+      } as ReturnType<typeof s.facts>;
+    };
+    const replies = [first, second];
+    s.send = async (_message, route) => {
+      expect(route?.weeks).toEqual(replies.length === 2 ? weeks : [s.week]);
+      return {
+        assistant: replies.shift() ?? "",
+        assertions,
+        before: s.facts(),
+        after: s.facts(),
+      };
+    };
+    await recordCases["requested-dates"](s);
+    return assertions;
+  }
+  expect(await run(comparison, partial)).toEqual([true, true]);
+  for (const invalid of [
+    "No activity logged",
+    "so far",
+    ", 1 missing duration",
+    s.date(-14),
+  ]) {
+    expect(
+      await run(
+        comparison.replace(invalid, ""),
+        partial.replace("45 minutes", "60 minutes"),
+      ),
+    ).toEqual([false, false]);
+  }
+  expect(await run(comparison, `${partial}. Actually 60 minutes.`)).toEqual([
+    true,
+    false,
+  ]);
+});
+
+test("summary answers cannot borrow a goal, mix counts or contradict a duration", async () => {
+  const { sameAnswer } = await import("./prompt-record-cases.mts");
+  const answer =
+    "4 activities, 45 known minutes, 1 missing duration, 2 fulfilled, 1 partial, 0 unknown";
+  expect(sameAnswer(`${answer}.`, answer)).toBe(true);
+  for (const wrong of [
+    answer.replace("45", "40"),
+    answer.replace("4 activities", "3 activities"),
+    answer.replace("1 missing", "0 missing"),
+    `Goal: ${answer}`,
+    `${answer}. Actually an hour.`,
+  ]) {
+    expect(sameAnswer(wrong, answer)).toBe(false);
+  }
+});

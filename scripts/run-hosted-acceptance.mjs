@@ -513,6 +513,7 @@ async function checkVisibility(cloudUrl, account, capture) {
             ["mutation", "acceptanceEvidence:capture"],
             ["query", "acceptanceEvidence:read"],
             ["query", "acceptanceEvidence:snapshot"],
+            ["query", "acceptanceEvidence:removed"],
             ["mutation", "acceptanceEvidence:purge"],
           ]
         : []),

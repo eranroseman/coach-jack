@@ -87,6 +87,37 @@ test("real SDK preserves replies and privately projects registered calls only", 
   await expect(
     t.query(evidence.snapshot, { ...snapshot, accountId: bobId }),
   ).rejects.toThrow("Unknown fixture");
+  const target = { accountId: aliceId, recordId: aliceRecord };
+  await expect(
+    t.query(evidence.removed, { ...target, recordId: bobRecord }),
+  ).rejects.toThrow("Unknown record");
+  expect(await t.query(evidence.removed, target)).toBe(false);
+  await alice.mutation(api.activities.log, {
+    recordId: aliceRecord,
+    submissionId: "walk",
+    activity: { type: "Walk", start: "12:00", date: "2026-12-16", minutes: 30 },
+  });
+  await alice.mutation(api.reminders.update, {
+    recordId: aliceRecord,
+    weekly: { enabled: true },
+  });
+  expect(await t.query(evidence.snapshot, snapshot)).toMatchObject({
+    weeklyReminder: true,
+    starts: ["12:00"],
+    revision: 2,
+  });
+  vi.useFakeTimers();
+  try {
+    await alice.mutation(api.records.confirmDeletion, {
+      recordId: aliceRecord,
+      revision: 2,
+    });
+    expect(await t.query(evidence.removed, target)).toBe(false);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await t.query(evidence.removed, target)).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
   expect(await t.mutation(evidence.purge, {})).toBe(true);
   expect(await t.query(evidence.read, { accountId: aliceId })).toEqual([]);
 });

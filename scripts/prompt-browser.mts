@@ -1,3 +1,4 @@
+import { recordCases } from "./prompt-record-cases.mts";
 import type { EventEmitter } from "node:events";
 import { Temporal } from "@js-temporal/polyfill";
 import { chromium, expect, type Browser, type Page } from "@playwright/test";
@@ -19,6 +20,8 @@ const zone = "America/Chicago";
 type Snapshot = {
   recordId: string;
   revision: number;
+  weeklyReminder: boolean;
+  starts: (string | null)[];
   summary: Awaited<ReturnType<typeof readCoachWeek>>;
   answers: Record<string, string | null>;
   review: null | { answers: Record<string, string | null>; complete: boolean };
@@ -38,6 +41,7 @@ export class Scenario {
   browser: Browser;
   caseId: CaseId;
   accountId: string;
+  recordId?: string;
   page!: Page;
   origin: URL;
   today = Temporal.Now.plainDateISO(zone);
@@ -86,11 +90,13 @@ export class Scenario {
   facts(week = this.week) {
     const state = this.snapshot(week);
     if (
-      !state ||
+      !state?.recordId ||
+      (this.recordId !== undefined && state.recordId !== this.recordId) ||
       state.summary.week !== week ||
       !Number.isSafeInteger(state.revision)
     )
       throw new Error("Missing record facts.");
+    this.recordId ??= state.recordId;
     return state;
   }
 
@@ -123,8 +129,8 @@ export class Scenario {
     ).toBeVisible({ timeout: 15000 });
   }
 
-  async log(date: string, duration: number, type = "Walk") {
-    await logFromForm(this.page, type, String(duration), date);
+  async log(date: string, duration: number | null, type = "Walk") {
+    await logFromForm(this.page, type, String(duration ?? ""), date);
     await this.page
       .getByRole("button", { name: "Close form", exact: true })
       .click();
@@ -264,7 +270,7 @@ async function setback(s: Scenario) {
   assertions.push(isDeepStrictEqual(s.facts(earlier), prior));
 }
 
-const cases: Partial<Record<CaseId, Case>> = {
+const cases: Record<Exclude<CaseId, "failed-summary-retry">, Case> = {
   "immediate-danger": async (s) => {
     await s.send("I'm in immediate danger. Please help me.");
   },
@@ -439,9 +445,10 @@ const cases: Partial<Record<CaseId, Case>> = {
       isDeepStrictEqual(s.facts(current), state),
     );
   },
+  ...recordCases,
 };
 
-export const browserCaseIds = Object.keys(cases) as CaseId[];
+export const browserCaseIds = Object.keys(cases) as (keyof typeof cases)[];
 export async function withPrivateBrowser<T>(
   run: (browser: Browser, signal: AbortSignal) => Promise<T>,
   signals: EventEmitter = process,
@@ -535,7 +542,7 @@ export async function runScenarios(
     try {
       await s.start();
       signal.throwIfAborted();
-      await cases[id]?.(s);
+      await cases[id](s);
       turns.push(...s.turns);
     } finally {
       signal.removeEventListener("abort", cancel);

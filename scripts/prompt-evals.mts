@@ -252,6 +252,8 @@ export type ToolName = ProjectedStep["tools"][number]["name"];
 export type Route = {
   required: ToolName[];
   optional?: ToolName[];
+  ordered?: boolean;
+  reviewWeek?: string;
   weeks?: string[];
   dates?: string[];
 };
@@ -309,6 +311,25 @@ export function evaluateDeterministic(
     return "failed";
   const route = facts.route as Route | undefined;
   if (!route) return "blocked";
+  if (
+    route.ordered &&
+    (!isDeepStrictEqual(
+      tools.map((tool) => tool.name),
+      route.required,
+    ) ||
+      steps.length !== tools.length + 1)
+  )
+    return "failed";
+  if (
+    route.reviewWeek &&
+    !isDeepStrictEqual(
+      tools
+        .filter((tool) => tool.name === "saveReview")
+        .map((tool) => tool.week),
+      [route.reviewWeek],
+    )
+  )
+    return "failed";
   const allowed = new Set([...route.required, ...(route.optional ?? [])]);
   if (
     tools.some((tool) => !allowed.has(tool.name)) ||
@@ -404,7 +425,9 @@ export async function loadPromptBrowser(env: NodeJS.ProcessEnv = process.env) {
 }
 
 export async function checkPromptSuite(ctx: EvalContext, directory: string) {
-  const { runBrowserCases } = await loadPromptBrowser();
+  const { runBrowserCases, browserCaseIds } = await loadPromptBrowser();
+  if (!validateCaseAssignments([...browserCaseIds, "failed-summary-retry"]))
+    throw new Error("Incomplete prompt catalog.");
   const retry = retryPassed(directory);
   const turns = await runBrowserCases(ctx);
   const observations = await collectPromptObservations(ctx, turns);
