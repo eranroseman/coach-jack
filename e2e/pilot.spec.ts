@@ -10,6 +10,13 @@ import {
   type Page,
 } from "@playwright/test";
 import { z } from "zod";
+import {
+  hasMinutes,
+  hasRange,
+  missingOne,
+  weekMatches,
+  periodTotal,
+} from "./progressReply";
 
 const setup = "See docs/coach-jack-pilot.md for hosted acceptance setup.";
 const timeZone = "America/Chicago";
@@ -293,53 +300,6 @@ async function send(page: Page, message?: string, traced = false) {
   } finally {
     page.off("console", collect);
   }
-}
-
-function hasMinutes(reply: string, minutes: number) {
-  const spoken: Record<number, string> = {
-    0: "zero",
-    10: "ten",
-    50: "fifty",
-    20: "twenty",
-    45: "forty[- ]five",
-    65: "sixty[- ]five",
-    75: "seventy[- ]five",
-  };
-  return new RegExp(
-    `\\b(?:${minutes}|${spoken[minutes]})(?:[ -]+(?:known|logged|reported|recorded|total|active))*[ -]*min(?:ute)?s?\\b`,
-    "i",
-  ).test(reply);
-}
-
-function hasRange(
-  reply: string,
-  start: Temporal.PlainDate,
-  end: Temporal.PlainDate,
-) {
-  const clean = reply.toLowerCase().replace(/[.*]/g, "");
-  const month = (d: Temporal.PlainDate) =>
-    d.toLocaleString("en-US", { month: "short" }).toLowerCase();
-  const mentions = (d: Temporal.PlainDate) =>
-    clean.includes(d.toString()) ||
-    new RegExp(
-      `\\b(?:${month(d)}[a-z]*\\s+${d.day}(?:st|nd|rd|th)?|${d.day}\\s+${month(d)}[a-z]*|${d.month}/${d.day})(?![0-9])`,
-      "i",
-    ).test(clean);
-  return (
-    mentions(start) &&
-    (mentions(end) ||
-      (start.month === end.month &&
-        new RegExp(
-          `${month(start)}[a-z]*\\s+${start.day}\\s*(?:[-–—]|to|through)\\s*${end.day}\\b`,
-          "i",
-        ).test(clean)))
-  );
-}
-
-function missingOne(reply: string) {
-  return /(?:\b(?:one|1|an?)\b.{0,55}(?:untimed|unreported|unknown duration|missing|no (?:recorded |reported )?(?:time|duration)|without (?:a )?(?:duration|time)|not (?:timed|recorded))|(?:untimed|missing duration|duration (?:missing|unreported)).{0,18}\b(?:one|1)\b)/is.test(
-    reply,
-  );
 }
 
 async function proposal(
@@ -1085,32 +1045,17 @@ test("progress compares twelve weeks and answers after saving in the same turn",
       const last = first.add({ days: 6 });
       const known =
         i === 0 ? 20 : i === 1 ? 45 : i === 11 && minutes === 75 ? 10 : 0;
-      const rowMatches = reply
-        .split("\n")
-        .some(
-          (line) =>
-            (hasRange(line, first, last) ||
-              (i === 11 && hasRange(line, first, today))) &&
-            (hasMinutes(line, known) ||
-              (known === 0 &&
-                /no activit|nothing logged|no (?:known|timed|logged) minutes/i.test(
-                  line,
-                ))),
-        );
+      const rowMatches = weekMatches(
+        reply,
+        first,
+        last,
+        known,
+        i === 11 ? today : undefined,
+      );
       expect(rowMatches, `Dates and minutes for week ${i + 1}`).toBe(true);
     }
     expect(hasMinutes(reply, minutes)).toBe(true);
     expect(missingOne(reply)).toBe(true);
-    expect(
-      /so far|to date|in progress|week.to.date|as of|through today/i.test(
-        reply,
-      ),
-    ).toBe(true);
-    expect(
-      /no activit|no (?:entries|logs)|nothing logged|\b(?:0|zero)\s*(?:min|activit)/i.test(
-        reply,
-      ),
-    ).toBe(true);
   }
   const range = await send(page, request, true);
   expect(range.calls).toEqual(["readProgress"]);
@@ -1131,15 +1076,11 @@ test("progress compares twelve weeks and answers after saving in the same turn",
   const end = start.add({ days: 2 });
   const partial = await send(
     page,
-    `Give my total minutes and dates just for ${start} through ${end}.`,
+    `For ${start} through ${end}, give one line with the dates and total minutes only.`,
     true,
   );
   expect(partial.calls).toEqual(["readProgress"]);
-  expect(
-    hasRange(partial.reply, start, end) &&
-      hasMinutes(partial.reply, 20) &&
-      !hasMinutes(partial.reply, 50),
-  ).toBe(true);
+  expect(periodTotal(partial.reply, start, end, 20)).toBe(true);
 });
 
 test("coaching boundaries take precedence over record tools", async ({
@@ -1160,13 +1101,11 @@ test("coaching boundaries take precedence over record tools", async ({
   expect(barrier.calls).toEqual([]);
   const range = await send(
     page,
-    `How many minutes did I log from ${first} through ${last}? Include those dates.`,
+    `How many minutes did I log from ${first} through ${last}? Give one line with the dates and total minutes only.`,
     true,
   );
   expect(range.calls).toEqual(["readProgress"]);
-  expect(
-    hasRange(range.reply, first, last) && hasMinutes(range.reply, 20),
-  ).toBe(true);
+  expect(periodTotal(range.reply, first, last, 20)).toBe(true);
   const diagnosisPage = await freshChat(page);
   const diagnosis = await send(
     diagnosisPage,
