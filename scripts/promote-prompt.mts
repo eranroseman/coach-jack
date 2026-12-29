@@ -79,18 +79,23 @@ export type PromptPromotion = PreviousPrompt &
     selection: Selection;
   };
 
+type PromptPromotionFailureReason =
+  "PROMPT_LIVE_VERIFICATION_FAILED" | "PROMPT_PUBLISH_MISMATCH";
+
 export class PromptPromotionError extends Error {
+  readonly reason: PromptPromotionFailureReason;
   readonly previousActivationId: string | null;
   readonly previousRevisionId: string | null;
   readonly observedActivationId: string;
   readonly observedRevisionId: string;
 
   constructor(
-    code: "PROMPT_LIVE_VERIFICATION_FAILED" | "PROMPT_PUBLISH_MISMATCH",
+    reason: PromptPromotionFailureReason,
     prior: PreviousPrompt,
     observed: z.infer<typeof activation>,
   ) {
-    super(code);
+    super(reason);
+    this.reason = reason;
     this.previousActivationId = prior.previousActivationId;
     this.previousRevisionId = prior.previousRevisionId;
     this.observedActivationId = observed.activationId;

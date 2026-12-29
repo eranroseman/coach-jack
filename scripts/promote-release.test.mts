@@ -14,6 +14,7 @@ import { expect, test, vi } from "vitest";
 import { liveConvexTarget } from "./convex-target.mjs";
 import { runBackfill } from "./hosted-backfill.mts";
 import type { HostedEvidence } from "./hosted-release-evidence.mts";
+import { PromptPromotionError } from "./promote-prompt.mts";
 import {
   classifyRelease,
   promoteRelease,
@@ -89,6 +90,7 @@ function fixture(paths = ["app", "prompts/coach-system.md"]) {
       return latest;
     }),
     summarizeBackfill: vi.fn(),
+    summarizePromptFailure: vi.fn(),
     getMainHead: vi.fn(async () => appCommit),
     changedPaths: async () => paths,
     readObserved: async () => structuredClone(state),
@@ -298,6 +300,43 @@ test("failed synthetic check after publication requires fresh evidence and retai
     "activated",
   );
 });
+
+test.each([
+  "PROMPT_LIVE_VERIFICATION_FAILED",
+  "PROMPT_PUBLISH_MISMATCH",
+] as const)(
+  "records only redacted prompt incident evidence for %s and fails promotion",
+  async (reason) => {
+    const { live, state } = fixture();
+    const ids = {
+      previousActivationId: prompt.activationId,
+      previousRevisionId: prompt.revisionId,
+    };
+    const error = new PromptPromotionError(reason, ids, {
+      ...state.active,
+      activationId: "observed-activation",
+      revision: { ...state.active.revision, revisionId: "observed-revision" },
+    });
+    const privateContent = "fictional private coaching request";
+    error.message = privateContent;
+    error.cause = { stderr: privateContent };
+    live.promotePrompt.mockRejectedValueOnce(error);
+
+    await expect(promoteRelease(input, live)).rejects.toBe(error);
+    expect(live.summarizePromptFailure.mock.calls).toEqual([
+      [
+        {
+          reason,
+          ...ids,
+          observedActivationId: "observed-activation",
+          observedRevisionId: "observed-revision",
+        },
+      ],
+    ]);
+    expect(live.recordVerified).not.toHaveBeenCalled();
+    expect(await live.readPrior()).toEqual(prior);
+  },
+);
 
 test("a completed migration carries forward without another scan", async () => {
   const { live } = fixture();

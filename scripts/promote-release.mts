@@ -14,6 +14,7 @@ import {
 } from "./live-release-health.mts";
 import {
   createLivePromptOperator,
+  PromptPromotionError,
   promotePrompt,
   type PromptStatus,
 } from "./promote-prompt.mts";
@@ -39,6 +40,14 @@ const path = "prompts/coach-system.md";
 const { target, siteUrl } = liveConvexTarget();
 type Backfill = NonNullable<VerifiedRelease["backfill"]>;
 type Observed = PromptStatus & { appCommit: string };
+type PromptIncident = Pick<
+  PromptPromotionError,
+  | "reason"
+  | "previousActivationId"
+  | "previousRevisionId"
+  | "observedActivationId"
+  | "observedRevisionId"
+>;
 type Input = {
   candidate: HostedEvidence;
   approval: PromptApproval;
@@ -49,6 +58,7 @@ export interface ReleaseOperations {
   readAttempt(): Promise<StoredAttempt | null>;
   saveAttempt(attempt: AppAttempt): Promise<StoredAttempt>;
   summarizeBackfill(proof: Backfill): void;
+  summarizePromptFailure(incident: PromptIncident): void;
   readPrior(): Promise<VerifiedRelease | null>;
   getMainHead(): Promise<string>;
   changedPaths(from: string, to: string): Promise<readonly string[]>;
@@ -243,12 +253,25 @@ export async function promoteRelease(
     }
   } else if (backfill) live.summarizeBackfill(backfill);
   // The wrapper also performs a synthetic check when it reuses an activation.
-  const verified = await live.promotePrompt({
-    approval,
-    expectedActivationId: before.activationId,
-    previousActivationId: before.activationId,
-    previousRevisionId: before.revisionId,
-  });
+  const verified = await live
+    .promotePrompt({
+      approval,
+      expectedActivationId: before.activationId,
+      previousActivationId: before.activationId,
+      previousRevisionId: before.revisionId,
+    })
+    .catch((error: unknown) => {
+      if (error instanceof PromptPromotionError) {
+        live.summarizePromptFailure({
+          reason: error.reason,
+          previousActivationId: error.previousActivationId,
+          previousRevisionId: error.previousRevisionId,
+          observedActivationId: error.observedActivationId,
+          observedRevisionId: error.observedRevisionId,
+        });
+      }
+      throw error;
+    });
   const after = await live.readObserved();
   const prompt = observedPrompt(after, input, deployedAppCommit);
   check(
@@ -331,6 +354,12 @@ function operations(
       appendFileSync(
         summary,
         `Legacy declines [run ${proof.runId}, attempt ${proof.runAttempt}](https://github.com/${repository}/actions/runs/${proof.runId}/attempts/${proof.runAttempt})\n\n${JSON.stringify(proof)}\n`,
+      );
+    },
+    summarizePromptFailure(incident) {
+      appendFileSync(
+        summary,
+        `Prompt promotion failed\n\n${JSON.stringify(incident)}\n`,
       );
     },
     async getMainHead() {
