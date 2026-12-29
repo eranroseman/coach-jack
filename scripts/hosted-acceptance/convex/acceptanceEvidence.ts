@@ -57,9 +57,9 @@ export const capture = internalMutation({
   args: { ...turnFields, step: projectedStep },
   returns: v.null(),
   handler: async (ctx, { step, ...turn }) => {
-    const { record, current } = await (
-      step.phase === "continuation" ? requireContinuation : requireRunningTurn
-    )(ctx, turn);
+    const { record, current } = await (step.phase === "continuation"
+      ? requireContinuation
+      : requireRunningTurn)(ctx, turn);
     if (!(await registered(ctx, record.accountId))) return null;
     const row = await ctx.db
       .query("acceptanceTurns")
