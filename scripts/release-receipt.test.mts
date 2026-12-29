@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import {
   type DeploymentApi,
   readVerifiedRelease,
@@ -106,3 +106,61 @@ test("resumes a matching deployment whose success was never recorded", async () 
   expect(entries).toHaveLength(1);
   await expect(readVerifiedRelease(api, target)).resolves.toEqual(candidate);
 });
+
+test.each([
+  ["create", true],
+  ["create", false],
+  ["markSuccess", true],
+  ["markSuccess", false],
+] as const)(
+  "reconciles an ambiguous %s with visibility %s without repeating a POST",
+  async (operation, visible) => {
+    vi.useFakeTimers();
+    try {
+      const { api, entries, states } = fixture();
+      let writes = 0;
+      let readsSinceWrite = 0;
+      if (operation === "create") {
+        const { create, list } = api;
+        api.create = async (release) => {
+          writes++;
+          await create(release);
+          throw new Error("Fixture lost response after create");
+        };
+        api.list = (page) => {
+          if (writes > 0 && (!visible || ++readsSinceWrite < 3)) {
+            return Promise.resolve([]);
+          }
+          return list(page);
+        };
+      } else {
+        const { markSuccess, latestStatus } = api;
+        api.markSuccess = async (id) => {
+          writes++;
+          await markSuccess(id);
+          throw new Error("Fixture lost response after success");
+        };
+        api.latestStatus = (id) => {
+          if (writes > 0 && (!visible || ++readsSinceWrite < 3)) {
+            return Promise.resolve(null);
+          }
+          return latestStatus(id);
+        };
+      }
+
+      const result = recordVerifiedRelease(api, candidate).then(
+        () => "confirmed",
+        (error: Error) => error.message,
+      );
+      await vi.runAllTimersAsync();
+      expect(await result).toBe(
+        visible ? "confirmed" : "Could not confirm the verified release write.",
+      );
+      expect(writes).toBe(1);
+      expect(entries).toHaveLength(1);
+      expect(states.size).toBe(operation === "create" && !visible ? 0 : 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

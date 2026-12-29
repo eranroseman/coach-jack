@@ -95,14 +95,10 @@ export async function readVerifiedRelease(
   return null;
 }
 
-// Production callers serialize writes. Reconcile before every create or status write.
-export async function recordVerifiedRelease(
+async function matchingDeployment(
   api: DeploymentApi,
-  release: VerifiedRelease,
-): Promise<void> {
-  const parsed = receiptSchema.safeParse(release);
-  if (!parsed.success) throw new Error("Invalid verified release receipt.");
-  const receipt = parsed.data;
+  receipt: VerifiedRelease,
+) {
   const matching = (await deployments(api, receipt.target)).filter(
     (entry) =>
       entry.release.runId === receipt.runId &&
@@ -114,21 +110,54 @@ export async function recordVerifiedRelease(
   ) {
     throw new Error("Conflicting verified release receipt.");
   }
+  return matching.at(0);
+}
 
-  let deployment = matching[0];
-  if (deployment) {
-    if (statusSchema.safeParse(await api.latestStatus(deployment.id)).success)
-      return;
-  } else {
-    const created = readDeployment(await api.create(receipt));
-    if (!created || !isDeepStrictEqual(created.release, receipt)) {
-      throw new Error("Could not confirm the verified release deployment.");
-    }
-    deployment = created;
+async function confirmWrite<T>(
+  post: () => Promise<T | undefined>,
+  read: () => Promise<T | undefined>,
+): Promise<T> {
+  // GitHub provides no idempotency key. An uncertain POST is followed only by reads.
+  const posted = await post().catch(() => undefined);
+  if (posted !== undefined) return posted;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const observed = await read();
+    if (observed !== undefined) return observed;
   }
-  if (!statusSchema.safeParse(await api.markSuccess(deployment.id)).success) {
-    throw new Error("Could not confirm the verified release success status.");
-  }
+  throw new Error("Could not confirm the verified release write.");
+}
+
+function successStatus(value: unknown) {
+  return statusSchema.safeParse(value).data;
+}
+
+// Production callers serialize writes and own recovery after an unresolved write.
+export async function recordVerifiedRelease(
+  api: DeploymentApi,
+  release: VerifiedRelease,
+): Promise<void> {
+  const parsed = receiptSchema.safeParse(release);
+  if (!parsed.success) throw new Error("Invalid verified release receipt.");
+  const receipt = parsed.data;
+  const existing = await matchingDeployment(api, receipt);
+  if (existing && successStatus(await api.latestStatus(existing.id))) return;
+
+  const deployment =
+    existing ??
+    (await confirmWrite(
+      async () => {
+        const created = readDeployment(await api.create(receipt));
+        if (created && isDeepStrictEqual(created.release, receipt))
+          return created;
+      },
+      () => matchingDeployment(api, receipt),
+    ));
+
+  await confirmWrite(
+    async () => successStatus(await api.markSuccess(deployment.id)),
+    async () => successStatus(await api.latestStatus(deployment.id)),
+  );
 }
 
 function githubRequest(endpoint: string, body?: object): unknown {

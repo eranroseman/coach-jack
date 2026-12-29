@@ -22,7 +22,7 @@ function releaseCommit() {
   const head = revision.stdout?.trim();
   const status = spawnSync(
     "git",
-    ["status", "--porcelain", "--untracked-files=no"],
+    ["status", "--porcelain", "--untracked-files=normal"],
     options,
   );
   if (
@@ -31,9 +31,7 @@ function releaseCommit() {
     status.status !== 0 ||
     status.stdout
   ) {
-    throw new LiveDeploymentError(
-      "Deploying requires a checkout with clean tracked files.",
-    );
+    throw new LiveDeploymentError("Deploying requires a clean checkout.");
   }
   const requested = process.env.COACH_JACK_RELEASE_SHA;
   if (requested !== undefined && requested !== head) {

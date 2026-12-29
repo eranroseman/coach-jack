@@ -1,3 +1,4 @@
+import { Window } from "happy-dom";
 import { z } from "zod";
 
 const commit = /^[a-f0-9]{40}$/;
@@ -19,19 +20,52 @@ function contentType(response: Response) {
     .toLowerCase();
 }
 
-// Inspect the quoted script attributes emitted by the production Vite build.
-function moduleEntry(html: string) {
-  const markup = html.replace(/<!--[\s\S]*?-->/g, "");
-  requireMatch(!/<base\b/i.test(markup));
-  for (const [, attributes] of markup.matchAll(/<script\s+([^>]+)>/gi)) {
-    const values = new Map(
-      Array.from(
-        attributes.matchAll(/(?:^|\s)([\w-]+)\s*=\s*(["'])(.*?)\2/g),
-        ([, key, , value]) => [key.toLowerCase(), value],
-      ),
+function moduleEntry(html: string, appCommit: string) {
+  const window = new Window({
+    settings: {
+      enableJavaScriptEvaluation: false,
+      disableJavaScriptFileLoading: true,
+      enableCSSFileLoading: false,
+      enableImageFileLoading: false,
+      enableIframePageLoading: false,
+      navigation: {
+        disableMainFrameNavigation: true,
+        disableChildFrameNavigation: true,
+        disableChildPageNavigation: true,
+      },
+      fetch: {
+        interceptor: {
+          async beforeAsyncRequest() {
+            throw new Error(errorMessage);
+          },
+          beforeSyncRequest() {
+            throw new Error(errorMessage);
+          },
+        },
+      },
+    },
+  });
+  try {
+    const document = new window.DOMParser().parseFromString(html, "text/html");
+    const stamps = document.querySelectorAll(
+      'head > meta[name="coach-jack-release"]',
     );
-    const src = values.get("src");
-    if (values.get("type") === "module" && src) return src;
+    requireMatch(
+      stamps.length === 1 && stamps[0].getAttribute("content") === appCommit,
+    );
+    requireMatch(!document.querySelector("base"));
+
+    const entries = [
+      ...document.querySelectorAll('script[type="module"][src]'),
+    ].filter(
+      (script) =>
+        script instanceof window.HTMLScriptElement &&
+        !script.closest("template, noscript, iframe"),
+    );
+    requireMatch(entries.length === 1);
+    return entries[0].getAttribute("src");
+  } finally {
+    window.close();
   }
 }
 
@@ -86,7 +120,7 @@ export async function verifyStaticRelease(
       requireMatch(parsed.success && parsed.data.appCommit === appCommit);
 
       const shell = await get(site, ["text/html"]);
-      const entry = moduleEntry(await shell.text());
+      const entry = moduleEntry(await shell.text(), appCommit);
       requireMatch(entry);
       const asset = new URL(entry, site);
       requireMatch(

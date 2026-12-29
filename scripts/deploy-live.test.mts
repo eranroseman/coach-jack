@@ -84,8 +84,12 @@ if (process.env.TEST_DEPLOY_FAILURE) {
 }`,
     { mode: 0o755 },
   );
+  writeFileSync(
+    join(root, ".gitignore"),
+    "calls\nnode_modules/\n/.local/\ndist/\n",
+  );
   git("init", "--quiet");
-  git("add", "scripts", "package.json");
+  git("add", ".gitignore", "scripts", "package.json");
   git(
     "-c",
     "user.name=Fixture",
@@ -218,7 +222,11 @@ test("uses the existing login with the exact deployment name and revokes its tem
   expect(cleanup.key).toBeNull();
 });
 
-test("a deployment builds with the actual clean checkout SHA", () => {
+test("a deployment builds with the actual clean checkout SHA and allows ignored output", () => {
+  for (const directory of [".local", "dist"]) {
+    mkdirSync(join(root, directory));
+    writeFileSync(join(root, directory, "fixture.txt"), "ignored");
+  }
   expect(deploy({ CONVEX_DEPLOY_KEY: scopedKey }).status).toBe(0);
   expect(calls().at(-1).releaseSha).toBe(head);
 });
@@ -236,3 +244,13 @@ test.each(["different requested SHA", "dirty tracked files"])(
     expect(calls()).toEqual([]);
   },
 );
+
+test("rejects untracked Convex source before invoking Convex", () => {
+  mkdirSync(join(root, "convex"));
+  writeFileSync(
+    join(root, "convex", "untracked.ts"),
+    "export const fixture = true;",
+  );
+  expect(deploy({ CONVEX_DEPLOY_KEY: scopedKey }).status).toBe(1);
+  expect(calls()).toEqual([]);
+});

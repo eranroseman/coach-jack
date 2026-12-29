@@ -33,8 +33,12 @@ function fixture(mode = "healthy"): typeof fetch {
       }
       const src =
         mode === "external" ? "https://other.example.invalid/main.js" : entry;
+      const shellCommit = mode === "stale shell" ? "b".repeat(40) : appCommit;
+      const script = `<script type="module" src="${src}"></script>`;
       return new Response(
-        `<!doctype html><html><script type="module" src="${src}"></script></html>`,
+        `<!doctype html><html><head><meta name="coach-jack-release" content="${shellCommit}"></head><body>${
+          mode === "inert module" ? `<template>${script}</template>` : script
+        }</body></html>`,
         {
           headers: { "content-type": "text/html; charset=utf-8" },
         },
@@ -55,21 +59,27 @@ test("requires the exact same-origin marker and reachable app shell", async () =
   ).resolves.toBeUndefined();
 });
 
-test.each(["stale", "redirect", "fallback", "asset", "external"])(
-  "rejects a %s response after the propagation window",
-  async (mode) => {
-    vi.useFakeTimers();
-    try {
-      const check = expect(
-        verifyStaticRelease({ siteUrl, appCommit }, fixture(mode)),
-      ).rejects.toThrow("Could not verify the served app release.");
-      await vi.advanceTimersByTimeAsync(30_000);
-      await check;
-    } finally {
-      vi.useRealTimers();
-    }
-  },
-);
+test.each([
+  "stale",
+  "stale shell",
+  "inert module",
+  "redirect",
+  "fallback",
+  "asset",
+  "external",
+])("rejects a %s response after the propagation window", async (mode) => {
+  vi.useFakeTimers();
+  try {
+    const check = verifyStaticRelease({ siteUrl, appCommit }, fixture(mode));
+    const observed = check.catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(observed).resolves.toBe(
+      "Could not verify the served app release.",
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test("rechecks the marker, shell, and asset when publishing finishes within the window", async () => {
   vi.useFakeTimers();
