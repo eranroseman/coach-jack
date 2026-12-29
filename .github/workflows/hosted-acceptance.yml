@@ -25,6 +25,12 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: package-lock.json
+      - name: Check hosted acceptance configuration
+        run: node scripts/run-hosted-acceptance.mjs --check-config
+        env:
+          PILOT_CONVEX_PROJECT: ${{ vars.PILOT_CONVEX_PROJECT }}
+          PILOT_CONVEX_ACCESS_TOKEN: ${{ secrets.PILOT_CONVEX_ACCESS_TOKEN }}
+          PILOT_KILO_API_KEY: ${{ secrets.PILOT_KILO_API_KEY }}
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run acceptance:hosted

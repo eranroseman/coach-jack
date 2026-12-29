@@ -30,4 +30,5 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: npm ci
       - run: npm run verify
+      - run: npm run verify:acceptance
       - run: npm run e2e:pilot -- --list

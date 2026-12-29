@@ -5,6 +5,7 @@ import {
   test,
   type Browser,
   type BrowserContext,
+  type Locator,
   type Page,
 } from "@playwright/test";
 import { z } from "zod";
@@ -141,12 +142,14 @@ async function discardRecord(page: Page) {
   ).toHaveCount(0);
 }
 
-async function openWeek(page: Page) {
-  await page.getByRole("button", { name: "This week", exact: true }).click();
+async function openWeek(page: Page, timeout?: number) {
+  await page
+    .getByRole("button", { name: "This week", exact: true })
+    .click({ timeout });
   const week = page.getByRole("region", { name: "This week" });
   await expect(
     week.getByRole("heading", { name: "Completed activities" }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout });
   return week;
 }
 
@@ -197,31 +200,56 @@ async function proposal(
 test.describe("Shared week", () => {
   test("the same account shares a week across independent browser sessions", async ({
     browser,
-  }) => {
+  }, testInfo) => {
     test.setTimeout(300_000);
     const alice1 = await openPilot(browser, "alice");
     const alice2 = await openPilot(browser, "alice");
     const formActivity = "Cycling";
     const date = await logFromForm(alice2, formActivity, "20");
-    await send(
-      alice1,
-      `I went for a 25-minute walk on ${date}. Please log it.`,
-    );
-    await expect(
-      alice1.getByRole("log").getByText("Activity saved.", { exact: true }),
-    ).toBeVisible();
-    for (const page of [alice1, alice2]) {
-      const week = await openWeek(page);
-      await expect(
-        week.getByRole("listitem").filter({
-          hasText: new RegExp(`${date} · walk(?:ing)? · 25 min`, "i"),
-        }),
-      ).toHaveCount(1);
-      await expect(
-        week
-          .getByRole("listitem")
-          .filter({ hasText: `${date} · ${formActivity} · 20 min` }),
-      ).toHaveCount(1);
+    const sessions = [alice1, alice2];
+    const receipt = alice1
+      .getByRole("log")
+      .getByText("Activity saved.", { exact: true });
+    const savedWalk = new RegExp(`${date} · walk(?:ing)? · 25 min`, "i");
+    const savedRows = (week: Locator) =>
+      week.getByRole("listitem").filter({ hasText: savedWalk });
+    const rowCounts: (number | undefined)[] = [];
+    let replied = false;
+    let receiptCount: number | undefined;
+    try {
+      await send(
+        alice1,
+        `I went for a 25-minute walk on ${date}. Please log it.`,
+      );
+      replied = true;
+      await expect(receipt).toBeVisible();
+      receiptCount = 1;
+      for (const [index, page] of sessions.entries()) {
+        const week = await openWeek(page);
+        await expect(savedRows(week)).toHaveCount(1);
+        rowCounts[index] = 1;
+        await expect(
+          week
+            .getByRole("listitem")
+            .filter({ hasText: `${date} · ${formActivity} · 20 min` }),
+        ).toHaveCount(1);
+      }
+    } finally {
+      // Capture counts before teardown, without exporting activity details or retrying the write.
+      receiptCount ??= await receipt.count().catch(() => undefined);
+      const observed = await Promise.all(
+        sessions.map(
+          async (page, index) =>
+            rowCounts[index] ??
+            (await openWeek(page, 2_000)
+              .then((week) => savedRows(week).count())
+              .catch(() => undefined)),
+        ),
+      );
+      testInfo.annotations.push({
+        type: "shared-week-save",
+        description: `reply=${replied ? "complete" : "unconfirmed"} receipts=${receiptCount ?? "unknown"} rows=${observed.map((count) => count ?? "unknown").join("/")}`,
+      });
     }
 
     const createPlan = (activity: string, minutes: number) =>

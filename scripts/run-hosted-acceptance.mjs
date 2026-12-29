@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const buildOnly = process.argv[2] === "--build-only";
+const mode = process.argv[2];
 const { PILOT_CONVEX_ACCESS_TOKEN, PILOT_KILO_API_KEY, ...deploymentEnv } =
   process.env;
 delete deploymentEnv.CONVEX_DEPLOYMENT;
@@ -91,18 +91,31 @@ import { AcceptanceSignIn } from "./AcceptanceSignIn";`,
   );
 }
 
-function printResults(suites) {
-  for (const suite of suites) {
-    for (const spec of suite.specs) {
-      for (const test of spec.tests) {
-        const result = test.results.at(-1);
-        const location = result?.errors?.[0]?.location;
-        const failure = location ? ` (${spec.file}:${location.line})` : "";
-        console.log(`${result?.status ?? test.status} ${spec.title}${failure}`);
-      }
-    }
-    printResults(suite.suites ?? []);
+async function verifyStaged(directory) {
+  const localEnv = { PATH: process.env.PATH, CONVEX_AGENT_MODE: "anonymous" };
+  const convex = join(root, "node_modules/convex/bin/main.js");
+  run(directory, process.execPath, [convex, "init"], localEnv);
+  const selected = parseEnv(
+    await readFile(join(directory, ".env.local"), "utf8"),
+  );
+  if (
+    !/^anonymous:anonymous-[a-z0-9-]+$/.test(
+      selected.CONVEX_DEPLOYMENT ?? "",
+    ) ||
+    !/^http:\/\/127\.0\.0\.1:\d+$/.test(selected.VITE_CONVEX_URL ?? "")
+  ) {
+    throw new Error(
+      "Staged verification requires an anonymous local Convex deployment.",
+    );
   }
+  run(
+    directory,
+    process.execPath,
+    [convex, "codegen", "--typecheck", "enable"],
+    localEnv,
+  );
+  run(directory, "npm", ["run", "typecheck"], localEnv);
+  run(directory, "npm", ["run", "build"], localEnv);
 }
 
 async function browserSmoke(directory, env) {
@@ -120,24 +133,27 @@ async function browserSmoke(directory, env) {
   const outcomes = await readFile(report, "utf8").catch(() => {
     throw new Error("Playwright did not produce a hosted acceptance report.");
   });
-  printResults(JSON.parse(outcomes).suites);
+  const { formatPlaywrightReport } = await import(
+    "./hosted-acceptance-report.mts"
+  );
+  for (const line of formatPlaywrightReport(JSON.parse(outcomes).suites))
+    console.log(line);
   if (result.status !== 0)
     throw new Error("Hosted browser acceptance did not pass.");
 }
 
 function scope() {
   const project = deploymentEnv.PILOT_CONVEX_PROJECT;
-  if (
-    !project ||
-    !/^[a-z0-9-]+:[a-z0-9-]+$/.test(project) ||
-    !PILOT_CONVEX_ACCESS_TOKEN
-  ) {
+  const invalid = [];
+  if (!project || !/^[a-z0-9-]+:[a-z0-9-]+$/.test(project))
+    invalid.push("PILOT_CONVEX_PROJECT");
+  if (!PILOT_CONVEX_ACCESS_TOKEN?.trim())
+    invalid.push("PILOT_CONVEX_ACCESS_TOKEN");
+  if (!PILOT_KILO_API_KEY?.trim()) invalid.push("PILOT_KILO_API_KEY");
+  if (invalid.length)
     throw new Error(
-      "Hosted acceptance deployment is disabled without PILOT_CONVEX_PROJECT and PILOT_CONVEX_ACCESS_TOKEN for provisioning disposable development deployments.",
+      `Hosted acceptance deployment is disabled because these settings are missing or invalid (${invalid.join(", ")}).`,
     );
-  }
-  if (!PILOT_KILO_API_KEY)
-    throw new Error("Set PILOT_KILO_API_KEY for the live coaching cases.");
   return project;
 }
 
@@ -240,12 +256,18 @@ async function provisionAccounts(cloudUrl, runId, bindProfile) {
 }
 
 async function main() {
-  const project = buildOnly ? undefined : scope();
+  const project =
+    mode === "--build-only" || mode === "--verify-staged" ? undefined : scope();
+  if (mode === "--check-config") return;
   const directory = await mkdtemp(
     join(tmpdir(), "coach-jack-hosted-acceptance-"),
   );
   try {
     await prepare(directory);
+    if (mode === "--verify-staged") {
+      await verifyStaged(directory);
+      return;
+    }
     if (!project) {
       run(directory, "npm", ["run", "build"], {
         ...deploymentEnv,

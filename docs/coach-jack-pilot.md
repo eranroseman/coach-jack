@@ -9,10 +9,11 @@ From the repository root, run:
 ```sh
 npm ci
 npm run verify
+npm run verify:acceptance
 npm run e2e:pilot -- --list
 ```
 
-The first verification covers the deterministic Convex and web tests, generated guidance, TypeScript, and the frontend build. Playwright listing discovers the hosted cases without a browser or hosted settings.
+The first verification covers the deterministic Convex and web tests, generated guidance, TypeScript, and the frontend build. `verify:acceptance` generates Convex bindings against an anonymous local backend, then type-checks and builds the same staged app used by hosted acceptance. Its first run may download the local Convex backend. Playwright listing discovers the hosted cases without a browser or hosted settings.
 
 For a local UI and callback routing check, use a fresh checkout and start `npx convex dev` in anonymous local mode. Select the local, account-free option if prompted. Set the local deployment's required `AUTH_GOOGLE_CLIENT_ID` and `AUTH_GOOGLE_CLIENT_SECRET` to fictional placeholders via `npx convex env set` and let the watcher push again. Run `npm run dev` in another terminal and open Vite's URL. The sign-in page should offer **Continue with Google**. A request to the local HTTP Actions URL (typically `http://127.0.0.1:3211`) at `/oauth/google/callback` with no parameters should return the callback error instead of the static page. Placeholders suffice for route checks.
 
@@ -45,7 +46,7 @@ Treat the Google test as verification of the app's redirect and callback contrac
 
 Include the affected [short cases](evals.md#short-cases) when the coaching guidance, model, tool behavior, or consent changes. An agent can drive those Playwright sessions and apply the [release rubric](evals.md#recommended-release-checks). For renewed consent, use two verified model configurations on development, check both sessions render the new disclosure and require agreement before chatting, then restore the original configuration. Use redacted record and operation evidence to verify any claims that depend on saved facts or tool calls.
 
-Record each required check as passed, failed or blocked, with the tested revision and the cause of any blocker. Include route, timings, counts, and observed results. Keep prompts, replies, addresses, session data, credentials and provider payloads out of review artifacts. The local suite, test discovery and `npm run acceptance:hosted -- --build-only` can verify the checkout when hosted prerequisites are unavailable.
+Record each required check as passed, failed or blocked, with the tested revision and the cause of any blocker. Include route, timings, counts, and observed results. The shared-week report includes counts for the visible save receipt and matching rows in both sessions, captured before record cleanup. Keep prompts, replies, addresses, session data, credentials and provider payloads out of review artifacts. Use the local checks above when hosted prerequisites are unavailable.
 
 ## Release after hosted acceptance
 
