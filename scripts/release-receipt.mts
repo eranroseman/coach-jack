@@ -1,0 +1,188 @@
+import { execFileSync } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
+
+const commit = z.string().regex(/^[a-f0-9]{40}$/);
+const identifier = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/);
+const positiveInteger = z.number().int().positive();
+const promptSchema = z.strictObject({
+  sourceCommit: commit,
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  revisionId: identifier,
+  activationId: identifier,
+  model: z.string().regex(/^[A-Za-z0-9._/-]{1,256}$/),
+  providers: z.array(identifier),
+});
+const receiptSchema = z.strictObject({
+  version: z.literal(1),
+  runId: z.string().regex(/^[1-9][0-9]*$/),
+  runAttempt: positiveInteger,
+  testedAppCommit: commit,
+  deployedAppCommit: commit,
+  target: z
+    .string()
+    .max(63)
+    .regex(/^[a-z]+-[a-z]+-[0-9]+$/),
+  prompt: promptSchema,
+  previous: z
+    .strictObject({ deployedAppCommit: commit, prompt: promptSchema })
+    .nullable(),
+});
+
+export type VerifiedRelease = z.infer<typeof receiptSchema>;
+export type ReleasePrompt = z.infer<typeof promptSchema>;
+
+export interface DeploymentApi {
+  list(page: number): Promise<unknown[]>;
+  latestStatus(id: number): Promise<unknown>;
+  create(release: VerifiedRelease): Promise<unknown>;
+  markSuccess(id: number): Promise<unknown>;
+}
+
+const environment = "production-verified";
+const task = "coach-jack-release";
+const deploymentSchema = z.object({
+  id: positiveInteger,
+  environment: z.literal(environment),
+  task: z.literal(task),
+  sha: commit,
+  ref: commit,
+  payload: z.unknown(),
+});
+const statusSchema = z.object({
+  id: positiveInteger,
+  environment: z.literal(environment),
+  state: z.literal("success"),
+});
+
+function readDeployment(value: unknown) {
+  const deployment = deploymentSchema.safeParse(value);
+  if (!deployment.success) return null;
+  const { id, sha, ref, payload } = deployment.data;
+  let decoded: unknown;
+  try {
+    decoded = typeof payload === "string" ? JSON.parse(payload) : payload;
+  } catch {
+    return null;
+  }
+  const parsed = receiptSchema.safeParse(decoded);
+  if (!parsed.success || parsed.data.testedAppCommit !== sha || sha !== ref)
+    return null;
+  return { id, release: parsed.data };
+}
+
+async function deployments(api: DeploymentApi, target: string) {
+  const candidates: NonNullable<ReturnType<typeof readDeployment>>[] = [];
+  for (let page = 1; ; page++) {
+    const batch = await api.list(page);
+    if (batch.length === 0) break;
+    for (const value of batch) {
+      const candidate = readDeployment(value);
+      if (candidate?.release.target === target) candidates.push(candidate);
+    }
+  }
+  return candidates.sort((left, right) => right.id - left.id);
+}
+
+export async function readVerifiedRelease(
+  api: DeploymentApi,
+  target: string,
+): Promise<VerifiedRelease | null> {
+  for (const { id, release } of await deployments(api, target)) {
+    if (statusSchema.safeParse(await api.latestStatus(id)).success)
+      return release;
+  }
+  return null;
+}
+
+// Production callers serialize writes. Reconcile before every create or status write.
+export async function recordVerifiedRelease(
+  api: DeploymentApi,
+  release: VerifiedRelease,
+): Promise<void> {
+  const parsed = receiptSchema.safeParse(release);
+  if (!parsed.success) throw new Error("Invalid verified release receipt.");
+  const receipt = parsed.data;
+  const matching = (await deployments(api, receipt.target)).filter(
+    (entry) =>
+      entry.release.runId === receipt.runId &&
+      entry.release.runAttempt === receipt.runAttempt,
+  );
+  if (
+    matching.length > 1 ||
+    (matching[0] && !isDeepStrictEqual(matching[0].release, receipt))
+  ) {
+    throw new Error("Conflicting verified release receipt.");
+  }
+
+  let deployment = matching[0];
+  if (deployment) {
+    if (statusSchema.safeParse(await api.latestStatus(deployment.id)).success)
+      return;
+  } else {
+    const created = readDeployment(await api.create(receipt));
+    if (!created || !isDeepStrictEqual(created.release, receipt)) {
+      throw new Error("Could not confirm the verified release deployment.");
+    }
+    deployment = created;
+  }
+  if (!statusSchema.safeParse(await api.markSuccess(deployment.id)).success) {
+    throw new Error("Could not confirm the verified release success status.");
+  }
+}
+
+function githubRequest(endpoint: string, body?: object): unknown {
+  try {
+    const args = ["api", "-H", "Accept: application/vnd.github+json", endpoint];
+    if (body) args.push("--method", "POST", "--input", "-");
+    const output = execFileSync("gh", args, {
+      input: body ? JSON.stringify(body) : "",
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "ignore"],
+      timeout: 30_000,
+    });
+    return JSON.parse(output);
+  } catch {
+    throw new Error("Could not access GitHub verified release deployments.");
+  }
+}
+
+export function githubDeploymentApi(repository: string): DeploymentApi {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) {
+    throw new Error("Invalid verified release repository.");
+  }
+  const endpoint = `repos/${repository}/deployments`;
+  function list(endpoint: string): unknown[] {
+    const result = githubRequest(endpoint);
+    if (!Array.isArray(result))
+      throw new Error("Invalid GitHub deployment listing.");
+    return result;
+  }
+  return {
+    async list(page) {
+      return list(
+        `${endpoint}?environment=${environment}&task=${task}&per_page=100&page=${page}`,
+      );
+    },
+    async latestStatus(id) {
+      return list(`${endpoint}/${id}/statuses?per_page=1`)[0] ?? null;
+    },
+    async create(release) {
+      return githubRequest(endpoint, {
+        environment,
+        task,
+        ref: release.testedAppCommit,
+        auto_merge: false,
+        required_contexts: [],
+        payload: release,
+      });
+    },
+    async markSuccess(id) {
+      return githubRequest(`${endpoint}/${id}/statuses`, {
+        environment,
+        state: "success",
+        auto_inactive: false,
+      });
+    },
+  };
+}

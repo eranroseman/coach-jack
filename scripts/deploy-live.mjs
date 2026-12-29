@@ -16,10 +16,38 @@ class LiveDeploymentError extends Error {}
 const root = fileURLToPath(new URL("../", import.meta.url));
 const component = "staticHosting";
 
-function run(bin, args, deployKey) {
+function releaseCommit() {
+  const options = { cwd: root, encoding: "utf8" };
+  const revision = spawnSync("git", ["rev-parse", "HEAD"], options);
+  const head = revision.stdout?.trim();
+  const status = spawnSync(
+    "git",
+    ["status", "--porcelain", "--untracked-files=no"],
+    options,
+  );
+  if (
+    revision.status !== 0 ||
+    !/^[a-f0-9]{40}$/.test(head ?? "") ||
+    status.status !== 0 ||
+    status.stdout
+  ) {
+    throw new LiveDeploymentError(
+      "Deploying requires a checkout with clean tracked files.",
+    );
+  }
+  const requested = process.env.COACH_JACK_RELEASE_SHA;
+  if (requested !== undefined && requested !== head) {
+    throw new LiveDeploymentError(
+      "The requested release SHA does not match the checkout.",
+    );
+  }
+  return head;
+}
+
+function run(bin, args, deployKey, buildEnvironment = {}) {
   return spawnSync(join(root, "node_modules/.bin", bin), args, {
     cwd: root,
-    env: convexCommandEnvironment(deployKey),
+    env: { ...convexCommandEnvironment(deployKey), ...buildEnvironment },
     encoding: "utf8",
     stdio: ["ignore", bin === "convex" ? "pipe" : "ignore", "ignore"],
   });
@@ -62,7 +90,7 @@ function verifyHostingUrls(binding, deployKey) {
   }
 }
 
-function deploy(binding, key) {
+function deploy(binding, key, appCommit) {
   if (!isScopedDeployKey(key, binding.target)) {
     throw new LiveDeploymentError(
       "The deployment key must be scoped to the live Convex deployment.",
@@ -75,13 +103,14 @@ function deploy(binding, key) {
     "static-hosting",
     ["deploy", "--component", component],
     key,
+    { COACH_JACK_RELEASE_SHA: appCommit },
   );
   if (result.status !== 0) {
     throw new LiveDeploymentError("The live Convex deployment failed.");
   }
 }
 
-function deployWithExistingLogin(binding) {
+function deployWithExistingLogin(binding, appCommit) {
   verifyHostingUrls(binding);
   const directory = mkdtempSync(join(tmpdir(), "coach-live-release-"));
   const keyPath = join(directory, "deploy.env");
@@ -107,6 +136,7 @@ function deployWithExistingLogin(binding) {
       deploy(
         binding,
         parseEnv(readFileSync(keyPath, "utf8")).CONVEX_DEPLOY_KEY,
+        appCommit,
       );
     } finally {
       const removed = run("convex", [
@@ -135,9 +165,10 @@ try {
     );
   }
   const binding = liveConvexTarget();
+  const appCommit = releaseCommit();
   const key = process.env.CONVEX_DEPLOY_KEY;
-  if (key) deploy(binding, key);
-  else deployWithExistingLogin(binding);
+  if (key) deploy(binding, key, appCommit);
+  else deployWithExistingLogin(binding, appCommit);
   console.log(`Deployed Coach at ${binding.siteUrl}`);
 } catch (error) {
   console.error(
