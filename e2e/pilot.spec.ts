@@ -13,7 +13,6 @@ import { z } from "zod";
 const setup = "See docs/coach-jack-pilot.md for hosted acceptance setup.";
 const timeZone = "America/Chicago";
 const contexts: BrowserContext[] = [];
-const disposableRecords = new Map<"alice" | "bob", BrowserContext>();
 const credential = z.object({
   username: z.string().min(1),
   password: z.string().min(1),
@@ -21,9 +20,15 @@ const credential = z.object({
 const testAccounts = z.object({
   alice: credential,
   bob: credential,
+  shared: credential,
+  decisions: credential,
+  reflections: credential,
+  duration: credential,
   uninvited: credential,
 });
 type PilotAccounts = z.infer<typeof testAccounts>;
+type AdmittedPersona = Exclude<keyof PilotAccounts, "uninvited">;
+const disposableRecords = new Map<AdmittedPersona, BrowserContext>();
 let pilotUrl: URL;
 let accounts: PilotAccounts;
 
@@ -102,7 +107,7 @@ async function signIn(browser: Browser, persona: keyof PilotAccounts) {
   return page;
 }
 
-async function openPilot(browser: Browser, persona: "alice" | "bob") {
+async function openPilot(browser: Browser, persona: AdmittedPersona) {
   const page = await signIn(browser, persona);
   if (!disposableRecords.has(persona))
     disposableRecords.set(persona, page.context());
@@ -249,12 +254,12 @@ test.describe("Shared week", () => {
     browser,
   }, testInfo) => {
     test.setTimeout(300_000);
-    const alice1 = await openPilot(browser, "alice");
-    const alice2 = await openPilot(browser, "alice");
+    const first = await openPilot(browser, "shared");
+    const second = await openPilot(browser, "shared");
     const formActivity = "Cycling";
-    const date = await logFromForm(alice2, formActivity, "20");
-    const sessions = [alice1, alice2];
-    const receipt = alice1
+    const date = await logFromForm(second, formActivity, "20");
+    const sessions = [first, second];
+    const receipt = first
       .getByRole("log")
       .getByText("Activity saved.", { exact: true });
     const savedRows = (week: Locator) =>
@@ -264,7 +269,7 @@ test.describe("Shared week", () => {
     let receiptCount: number | undefined;
     try {
       await send(
-        alice1,
+        first,
         `I went for a 25-minute walk on ${date}. Please log it.`,
       );
       replied = true;
@@ -296,9 +301,9 @@ test.describe("Shared week", () => {
 
     const createPlan = (activity: string, minutes: number) =>
       `Please propose a plan for the week that includes ${date}. Put one ${minutes}-minute light ${activity} on ${date} with a flexible time. Show the confirmation card.`;
-    const stale = await proposal(alice1, createPlan("swim", 12), /swim/i, 12);
+    const stale = await proposal(first, createPlan("swim", 12), /swim/i, 12);
     const current = await proposal(
-      alice2,
+      second,
       createPlan("dance", 18),
       /danc(?:e|ing)/i,
       18,
@@ -309,13 +314,13 @@ test.describe("Shared week", () => {
     await expect(stale.getByRole("status")).toHaveText(
       "The facts changed. Ask Coach Jack for a fresh review.",
     );
-    const updated = await openWeek(alice1);
+    const updated = await openWeek(first);
     await expect(
       updated
         .getByRole("region", { name: "Plan", exact: true })
         .getByRole("listitem")
         .filter({
-          has: alice1.getByRole("heading", { name: /danc(?:e|ing)/i }),
+          has: first.getByRole("heading", { name: /danc(?:e|ing)/i }),
           hasText: "18 min",
         }),
     ).toHaveCount(1);
@@ -329,8 +334,8 @@ test("plan decisions stay consistent across independent sessions", async ({
   browser,
 }) => {
   test.setTimeout(600_000);
-  const first = await openPilot(browser, "alice");
-  const second = await openPilot(browser, "alice");
+  const first = await openPilot(browser, "decisions");
+  const second = await openPilot(browser, "decisions");
   const date = await logFromForm(first, "Dance", "25");
   const entry = await savedEntry(
     completedRow(await openWeek(first), date, "Dance", 25),
@@ -438,8 +443,8 @@ test("plan decisions stay consistent across independent sessions", async ({
 test("saved reflections can be edited and removed across sessions", async ({
   browser,
 }) => {
-  const first = await openPilot(browser, "alice");
-  const second = await openPilot(browser, "alice");
+  const first = await openPilot(browser, "reflections");
+  const second = await openPilot(browser, "reflections");
   const date = await logFromForm(first, "Walk", "20");
   const entry = await savedEntry(
     completedRow(await openWeek(first), date, "Walk", 20),
@@ -576,7 +581,7 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
   browser,
 }) => {
   test.setTimeout(600_000);
-  let page = await openPilot(browser, "alice");
+  let page = await openPilot(browser, "duration");
   const today = Temporal.Now.plainDateISO(timeZone);
   const monday = today.subtract({ days: today.dayOfWeek + 6 });
   const wednesday = monday.add({ days: 2 });
