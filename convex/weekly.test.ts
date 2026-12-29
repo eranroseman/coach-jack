@@ -647,9 +647,23 @@ test("progress partitions dates across the ISO week year", async () => {
   ]);
 
   const last = "9999-12-31";
-  expect(await progress(last, last, { asOf: last })).toMatchObject({
+  expect(
+    await progress(last, last, { asOf: last, includePlanAdherence: true }),
+  ).toMatchObject({
     open: true,
-    weeks: [{ week: "9999-W52", start: last, end: last, open: true }],
+    weeks: [
+      {
+        week: "9999-W52",
+        start: last,
+        end: last,
+        open: true,
+        planAdherence: {
+          start: "9999-12-27",
+          end: last,
+          counts: { fulfilled: 0, partial: 0, skipped: 0, unknown: 0 },
+        },
+      },
+    ],
   });
 });
 
