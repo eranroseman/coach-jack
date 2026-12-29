@@ -1082,24 +1082,32 @@ test("progress compares twelve weeks and answers after saving in the same turn",
   await logFromForm(page, "Walk", "20", start);
   await logFromForm(page, "Dance", "45", start.add({ weeks: 1 }));
   await logFromForm(page, "Stretch", "", today);
-  const request = `Compare my twelve weeks from ${start} through today, ${today}. Use one Markdown table with columns Dates, Known minutes, Status. Give one row per week, including empty weeks, with dates as YYYY-MM-DD to YYYY-MM-DD. End this week's range at today and mark its Status as so far. After the table, give the overall Known minutes: <number> and Missing durations: <number> on separate lines.`;
+  const request = `Compare my twelve weeks from ${start} through today, ${today}. Use one Markdown table with columns Dates, Known minutes, Status. Give one row per week, including empty weeks, with dates as YYYY-MM-DD to YYYY-MM-DD. Use a number in every Known minutes cell, including 0 for empty weeks, and write no activity logged in the Status cell for empty weeks. End this week's range at today and mark its Status as so far. After the table, put these two totals on their own lines using exactly these labels: Known minutes: <number> and Missing durations: <number>.`;
   function check(reply: string, minutes: number) {
     for (let i = 0; i < 12; i++) {
       const first = start.add({ weeks: i });
       const last = first.add({ days: 6 });
       const known =
         i === 0 ? 20 : i === 1 ? 45 : i === 11 && minutes === 75 ? 10 : 0;
+      const empty = i >= 2 && i < 11;
       const rowMatches = weekMatches(
         reply,
         first,
         last,
         known,
         i === 11 ? today : undefined,
+        empty,
       );
       expect(rowMatches, `Dates and minutes for week ${i + 1}`).toBe(true);
     }
-    expect(reportedNumber(reply, "Known minutes", minutes)).toBe(true);
-    expect(reportedNumber(reply, "Missing durations", 1)).toBe(true);
+    expect(
+      reportedNumber(reply, "Known minutes", minutes, { overall: true }),
+      "Overall known minutes",
+    ).toBe(true);
+    expect(
+      reportedNumber(reply, "Missing durations", 1, { overall: true }),
+      "Overall missing durations",
+    ).toBe(true);
   }
   const range = await send(page, request, true);
   expect(range.calls).toEqual(["readProgress"]);

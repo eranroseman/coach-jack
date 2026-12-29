@@ -73,3 +73,85 @@ test("weekly rows associate dates, table units and open status", () => {
     ),
   ).toBe(false);
 });
+
+test("weekly rows accept the empty-week wording only for expected empty weeks", () => {
+  for (const label of ["Known minutes", "Total minutes", "Total (minutes)"]) {
+    const header = `| Dates | ${label} | Status |\n| --- | --- | --- |\n`;
+    for (const value of [
+      "no activity logged",
+      "0 minutes (no activity logged)",
+    ]) {
+      expect(
+        weekMatches(
+          `${header}| 2026-12-07 to 2026-12-13 | ${value} | | `,
+          start,
+          end,
+          0,
+          undefined,
+          true,
+        ),
+      ).toBe(true);
+      expect(
+        weekMatches(
+          `${header}| 2026-12-07 to 2026-12-12 | ${value} | | `,
+          start,
+          end,
+          0,
+          undefined,
+          true,
+        ),
+      ).toBe(false);
+      expect(
+        weekMatches(
+          `${header}| 2026-12-07 to 2026-12-10 | ${value} | so far |`,
+          start,
+          end,
+          0,
+          today,
+        ),
+      ).toBe(false);
+    }
+    expect(
+      weekMatches(
+        `${header}| 2026-12-07 to 2026-12-13 | 10 minutes (no activity logged) | |`,
+        start,
+        end,
+        0,
+        undefined,
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      weekMatches(
+        `${header}| 2026-12-07 to 2026-12-10 | 0 | so far |`,
+        start,
+        end,
+        0,
+        today,
+      ),
+    ).toBe(true);
+  }
+});
+
+test("overall totals accept the exact label with or without Overall", () => {
+  for (const label of ["Known minutes", "Overall known minutes"])
+    expect(
+      reportedNumber(`**${label}:** 65 minutes`, "Known minutes", 65, {
+        overall: true,
+      }),
+    ).toBe(true);
+  expect(
+    reportedNumber("Overall missing durations: 1", "Missing durations", 1, {
+      overall: true,
+    }),
+  ).toBe(true);
+  for (const reply of [
+    "Overall known minutes: 165",
+    "Overall known minutes: 65.5",
+    "Overall other known minutes: 65",
+    "Overall known minutes: 65\nKnown minutes: 65",
+  ])
+    expect(reportedNumber(reply, "Known minutes", 65, { overall: true })).toBe(
+      false,
+    );
+});

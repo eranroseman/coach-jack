@@ -19,9 +19,11 @@ function lines(reply: string) {
     .map((line) => line.trim().replace(/^[-+•]\s+/, ""));
 }
 
-function field(reply: string, label: string) {
-  const prefix = label.toLowerCase() + ":";
-  const values = lines(reply).filter((line) => line.startsWith(prefix));
+function field(reply: string, label: string, overall = false) {
+  const prefix = `${label.toLowerCase()}:`;
+  const values = lines(reply)
+    .map((line) => (overall ? line.replace(/^overall /, "") : line))
+    .filter((line) => line.startsWith(prefix));
   return values.length === 1
     ? values[0].slice(prefix.length).trim().replace(/\.$/, "")
     : undefined;
@@ -39,9 +41,14 @@ function numberMatches(
   );
 }
 
-export function reportedNumber(reply: string, label: string, expected: number) {
+export function reportedNumber(
+  reply: string,
+  label: string,
+  expected: number,
+  { overall = false } = {},
+) {
   return numberMatches(
-    field(reply, label),
+    field(reply, label, overall),
     expected,
     label === "Known minutes",
   );
@@ -76,6 +83,7 @@ export function weekMatches(
   end: Temporal.PlainDate,
   minutes: number,
   today?: Temporal.PlainDate,
+  empty = false,
 ) {
   let dates = -1,
     known = -1,
@@ -99,8 +107,15 @@ export function weekMatches(
       continue;
     }
     if (dates < 0 || !rangeMatches(cells[dates], start, today ?? end)) continue;
+    const reportsNoActivity =
+      empty &&
+      minutes === 0 &&
+      !today &&
+      ["no activity logged", "0 minutes (no activity logged)"].includes(
+        cells[known],
+      );
     if (
-      !numberMatches(cells[known], minutes, true) ||
+      (!numberMatches(cells[known], minutes, true) && !reportsNoActivity) ||
       (today && cells[status] !== "so far")
     )
       return false;
