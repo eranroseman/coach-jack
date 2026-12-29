@@ -65,6 +65,12 @@ export const planChange = v.union(
   }),
   v.object({ kind: v.literal("reviseActivity"), plannedId, patch: revision }),
   v.object({ kind: v.literal("skipActivity"), plannedId }),
+  v.object({ kind: v.literal("unskipActivity"), plannedId }),
+  v.object({
+    kind: v.literal("unlinkActivity"),
+    plannedId,
+    activityId: v.id("activities"),
+  }),
   v.object({ kind: v.literal("removePlannedActivity"), plannedId }),
   v.object({
     kind: v.literal("linkActivity"),

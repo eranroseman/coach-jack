@@ -2,6 +2,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { PlanChange, ProposalView } from "./proposals";
 import { newPilot, startFixtureRecord } from "./test.setup";
+import { weekVersion } from "./weekly";
 import { seedWeek45 } from "./weekFixtures";
 
 const week = "2026-W51";
@@ -40,11 +41,13 @@ async function setup() {
   const respond = (
     { id }: ProposalView,
     decision: "accept" | "decline" = "accept",
+    reviewedKind?: "unskipActivity" | "unlinkActivity",
   ) =>
     alice.mutation(api.proposals.respond, {
       recordId,
       proposalId: id,
       decision,
+      ...(reviewedKind !== undefined && { reviewedKind }),
     });
   const summary = (which = week) =>
     alice.query(api.weekly.get, { week: which, asOf: activity.date });
@@ -815,4 +818,218 @@ test("earlier logs without a number use the same permanent reference in both vie
   )!;
   expect(row.entryLabel).toBe("Entry #" + danceId);
   expect((await offer(link)).context?.at(-1)).toContain(row.entryLabel);
+});
+
+test("undo skip restores the same planned activity", async () => {
+  const { t, fridayId, offer, advance, respond, summary } = await setup();
+  const planned = () =>
+    t.run(({ db }) => db.get("plannedActivities", fridayId));
+  const unskip = { kind: "unskipActivity", plannedId: fridayId } as const;
+  await expect(offer(unskip)).rejects.toThrow("INVALID_UNSKIP");
+  await respond(await offer({ kind: "skipActivity", plannedId: fridayId }));
+  const afterSkipRevision = (await planned())!;
+  expect(afterSkipRevision.state).toBe("skipped");
+
+  await advance("restore");
+  await expect(
+    respond(await offer(unskip, "restore"), "accept", unskip.kind),
+  ).resolves.toMatchObject({ state: "applied" });
+  const restored = (await summary()).planned.find(({ id }) => id === fridayId);
+  expect(restored).toMatchObject({
+    id: fridayId,
+    date: "2026-12-18",
+    outcome: { status: "unknown", reason: "no_link" },
+  });
+  const restoredRevision = {
+    state: "active",
+    version: afterSkipRevision.version + 1,
+    effective: afterSkipRevision.effective,
+    effectiveWeek: afterSkipRevision.effectiveWeek,
+  };
+  await expect(planned()).resolves.toMatchObject(restoredRevision);
+  const revisions = await t.run(({ db }) =>
+    db.query("planRevisions").collect(),
+  );
+  expect(revisions).toHaveLength(2);
+  expect(revisions.at(-1)).toMatchObject({
+    plannedId: fridayId,
+    ...restoredRevision,
+  });
+});
+
+test("unlink preserves the completed entry and weekly total", async () => {
+  const {
+    alice,
+    turn,
+    offer,
+    advance,
+    respond,
+    summary,
+    link,
+    danceId,
+    fridayId,
+    walkId,
+  } = await setup();
+  await respond(await offer(link));
+  const danceBefore = (await summary()).activities.find(
+    ({ id }) => id === danceId,
+  );
+  await advance("unlink");
+  await expect(
+    offer(
+      { kind: "unlinkActivity", plannedId: fridayId, activityId: walkId },
+      "unlink",
+    ),
+  ).rejects.toThrow("STALE_ACTIVITY_LINK");
+  const proposal = await offer(
+    { kind: "unlinkActivity", plannedId: fridayId, activityId: danceId },
+    "unlink",
+  );
+  await alice.mutation(internal.coachTurns.finish, {
+    ...turn,
+    turnId: "unlink",
+    failed: false,
+  });
+  const receipt = await alice.query(api.coachTurns.receipt, {
+    ...turn,
+    turnId: "unlink",
+  });
+  expect(receipt?.proposal?.review).toEqual([
+    expect.objectContaining({ label: "Planned" }),
+    expect.objectContaining({
+      label: expect.stringMatching(/^Currently linked to Entry #/),
+    }),
+  ]);
+  await expect(
+    respond(proposal, "accept", "unlinkActivity"),
+  ).resolves.toMatchObject({ state: "applied" });
+  const weekAfter = await summary();
+  expect(weekAfter).toMatchObject({
+    totalActivities: 3,
+    knownMinutes: 45,
+    counts: { fulfilled: 1, partial: 1, unknown: 1 },
+  });
+  expect(weekAfter.activities.find(({ id }) => id === danceId)).toEqual(
+    danceBefore,
+  );
+});
+
+test("an old unlink review preserves a replacement link", async () => {
+  const {
+    alice,
+    recordId,
+    turn,
+    offer,
+    advance,
+    respond,
+    summary,
+    link,
+    danceId,
+    fridayId,
+  } = await setup();
+  const { activityId: replacementId } = await alice.mutation(
+    api.activities.log,
+    {
+      recordId,
+      submissionId: "replacement",
+      activity,
+    },
+  );
+  await respond(await offer(link));
+  await advance("unlink");
+  const proposal = await offer(
+    { kind: "unlinkActivity", plannedId: fridayId, activityId: danceId },
+    "unlink",
+  );
+  const otherTurn = { ...turn, conversationId: "other-tab" };
+  await alice.mutation(internal.coachTurns.reserve, {
+    ...otherTurn,
+    consentVersion: 1,
+    sequence: 1,
+  });
+  const replacement = await alice.mutation(internal.proposals.offer, {
+    ...otherTurn,
+    reason: "Correct the link",
+    change: { ...link, activityId: replacementId, basis: "attempt" },
+  });
+  await expect(respond(replacement)).resolves.toMatchObject({
+    state: "applied",
+  });
+
+  const oldUnlinkReceipt = await respond(proposal, "accept", "unlinkActivity");
+  expect(oldUnlinkReceipt.state).toBe("stale");
+  const currentFriday = (await summary()).planned.find(
+    ({ id }) => id === fridayId,
+  )!;
+  expect(currentFriday.outcome.activityId).toBe(replacementId);
+});
+
+test("a client must review the new kind before accepting", async () => {
+  const { fridayId, offer, advance, respond, summary } = await setup();
+  await respond(await offer({ kind: "skipActivity", plannedId: fridayId }));
+  await advance("restore");
+  const unskip = await offer(
+    { kind: "unskipActivity", plannedId: fridayId },
+    "restore",
+  );
+
+  await expect(respond(unskip)).rejects.toThrow("PROPOSAL_REVIEW_REQUIRED");
+  await expect(respond(unskip, "accept", "unlinkActivity")).rejects.toThrow(
+    "PROPOSAL_REVIEW_REQUIRED",
+  );
+  expect((await summary()).counts.skipped).toBe(1);
+});
+
+test("unlink advances the original, effective and completed weeks", async () => {
+  const {
+    t,
+    alice,
+    recordId,
+    offer,
+    advance,
+    respond,
+    summary,
+    link,
+    fridayId,
+  } = await setup();
+  const completedWeek = "2026-W52";
+  const effectiveWeek = "2026-W53";
+  const { activityId } = await alice.mutation(api.activities.log, {
+    recordId,
+    submissionId: "previous-week-dance",
+    activity: { type: "Dance", date: "2026-12-26", minutes: 25 },
+  });
+  await respond(
+    await offer({
+      kind: "reviseActivity",
+      plannedId: fridayId,
+      patch: { date: "2026-12-28" },
+    }),
+  );
+  await advance("link");
+  await respond(await offer({ ...link, activityId }, "link"));
+  const versions = () =>
+    t.run((ctx) =>
+      Promise.all(
+        [week, completedWeek, effectiveWeek].map(
+          async (key) => (await weekVersion(ctx, recordId, key))!.version,
+        ),
+      ),
+    );
+  const before = await versions();
+
+  await advance("unlink");
+  const proposal = await offer(
+    { kind: "unlinkActivity", plannedId: fridayId, activityId },
+    "unlink",
+  );
+  await expect(
+    respond(proposal, "accept", "unlinkActivity"),
+  ).resolves.toMatchObject({ state: "applied" });
+  expect(await versions()).toEqual(before.map((version) => version + 1));
+  expect((await summary(completedWeek)).knownMinutes).toBe(25);
+  const moved = (await summary(effectiveWeek)).planned.find(
+    ({ id }) => id === fridayId,
+  );
+  expect(moved?.outcome).toEqual({ status: "unknown", reason: "no_link" });
 });

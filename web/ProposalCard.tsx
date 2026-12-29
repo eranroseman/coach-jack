@@ -95,6 +95,14 @@ function Change({ change }: { change: PlanChange }) {
           activities stay saved.
         </p>
       );
+    case "unskipActivity":
+      return <p>Restore this planned activity. Its outcome will be unknown.</p>;
+    case "unlinkActivity":
+      return (
+        <p>
+          Remove this link. The completed activity and its minutes stay saved.
+        </p>
+      );
     case "removePlannedActivity":
       return (
         <p>
@@ -188,10 +196,15 @@ function Card({ recordId, proposal, onDecision }: Props) {
     setBusy(true);
     setFailed(false);
     try {
+      const { kind } = proposal.change;
       const receipt = await respond({
         recordId,
         proposalId: proposal.id,
         decision,
+        ...(decision === "accept" &&
+          (kind === "unskipActivity" || kind === "unlinkActivity") && {
+            reviewedKind: kind,
+          }),
       });
       focusResult.current =
         actions.current?.contains(document.activeElement) ?? false;

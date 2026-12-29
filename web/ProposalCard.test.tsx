@@ -222,3 +222,76 @@ test("renders a structured review and explains which revision fields are removed
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
   }
 });
+
+test.each([
+  [
+    "unskipActivity",
+    "Restore this planned activity. Its outcome will be unknown.",
+  ],
+  [
+    "unlinkActivity",
+    "Remove this link. The completed activity and its minutes stay saved.",
+  ],
+] as const)("reviews and submits %s", async (kind, copy) => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const recordId = "record" as Id<"records">;
+  const plannedId = "planned" as Id<"plannedActivities">;
+  const proposal: ProposalView = {
+    id: "proposal" as Id<"proposals">,
+    state: "pending",
+    reason: "Correct the record",
+    change:
+      kind === "unskipActivity"
+        ? { kind, plannedId }
+        : { kind, plannedId, activityId: "activity" as Id<"activities"> },
+    review: [
+      { label: "Planned", day: { date: "2026-12-18" }, details: ["Walk"] },
+      ...(kind === "unlinkActivity"
+        ? [
+            {
+              label: "Currently linked to Entry #3",
+              day: { date: "2026-12-19" },
+              details: ["Dance", "25 min"],
+            },
+          ]
+        : []),
+    ],
+  };
+  try {
+    respond
+      .mockClear()
+      .mockResolvedValueOnce({ proposalId: proposal.id, state: "applied" });
+    await act(async () =>
+      root.render(<ProposalCard recordId={recordId} proposal={proposal} />),
+    );
+    expect(
+      Array.from(container.querySelectorAll("p"), (p) => p.textContent),
+    ).toContain(copy);
+    expect(
+      Array.from(
+        container.querySelectorAll(".proposal-context strong"),
+        (line) => line.textContent,
+      ),
+    ).toEqual(
+      kind === "unlinkActivity"
+        ? ["Planned", "Currently linked to Entry #3"]
+        : ["Planned"],
+    );
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>("button")!.click(),
+    );
+    expect(respond).toHaveBeenCalledExactlyOnceWith({
+      recordId,
+      proposalId: proposal.id,
+      decision: "accept",
+      reviewedKind: kind,
+    });
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});

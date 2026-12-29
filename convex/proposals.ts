@@ -188,6 +188,20 @@ async function prepare(
     review.push(completedReview("Currently linked to", previous));
   }
 
+  if (change.kind === "unlinkActivity") {
+    if (planned.state !== "active" || prior?.activityId !== change.activityId)
+      throw new ConvexError("STALE_ACTIVITY_LINK");
+    return {
+      change,
+      review,
+      weeks,
+      apply: async () => {
+        await ctx.db.delete("activityLinks", prior._id);
+        return {};
+      },
+    };
+  }
+
   if (change.kind === "linkActivity") {
     const { activityId, basis, condition } = change;
     if (planned.state !== "active") throw new ConvexError("SKIPPED_ACTIVITY");
@@ -244,30 +258,39 @@ async function prepare(
     };
   }
 
+  if (change.kind === "unskipActivity" && planned.state !== "skipped")
+    throw new ConvexError("INVALID_UNSKIP");
   const patch = change.kind === "reviseActivity" ? change.patch : {};
   if (change.kind === "reviseActivity" && !Object.keys(patch).length)
     throw new ConvexError("EMPTY_REVISION");
-  const effective = validatePlannedDraft({
-    ...planned.effective,
-    ...patch,
-    localTime:
-      patch.localTime === null
-        ? undefined
-        : (patch.localTime ?? planned.effective.localTime),
-    fallback:
-      patch.fallback === null
-        ? undefined
-        : (patch.fallback ?? planned.effective.fallback),
-  });
+  const effective =
+    change.kind === "unskipActivity"
+      ? planned.effective
+      : validatePlannedDraft({
+          ...planned.effective,
+          ...patch,
+          localTime:
+            patch.localTime === null
+              ? undefined
+              : (patch.localTime ?? planned.effective.localTime),
+          fallback:
+            patch.fallback === null
+              ? undefined
+              : (patch.fallback ?? planned.effective.fallback),
+        });
   const effectiveWeek =
-    effective.date === null ? planned.effectiveWeek : weekOf(effective.date);
+    change.kind === "unskipActivity" || effective.date === null
+      ? planned.effectiveWeek
+      : weekOf(effective.date);
   weeks.add(effectiveWeek);
   const state: Doc<"plannedActivities">["state"] =
     change.kind === "skipActivity"
       ? "skipped"
-      : change.kind === "removePlannedActivity"
-        ? "removed"
-        : planned.state;
+      : change.kind === "unskipActivity"
+        ? "active"
+        : change.kind === "removePlannedActivity"
+          ? "removed"
+          : planned.state;
   const revision = {
     version: planned.version + 1,
     effective,
@@ -279,7 +302,7 @@ async function prepare(
     review,
     weeks,
     apply: async () => {
-      if (prior && state !== "active")
+      if (prior && (state !== "active" || change.kind === "unskipActivity"))
         await ctx.db.delete("activityLinks", prior._id);
       await ctx.db.patch("plannedActivities", plannedId, revision);
       await ctx.db.insert("planRevisions", {
@@ -418,11 +441,14 @@ export const respond = mutation({
     recordId: v.id("records"),
     proposalId: v.id("proposals"),
     decision: v.union(v.literal("accept"), v.literal("decline")),
+    reviewedKind: v.optional(
+      v.union(v.literal("unskipActivity"), v.literal("unlinkActivity")),
+    ),
   },
   returns: v.object({ proposalId: v.id("proposals"), state: closedState }),
   handler: async (
     ctx,
-    { recordId, proposalId, decision },
+    { recordId, proposalId, decision, reviewedKind },
   ): Promise<ProposalReceipt> => {
     const record = await requireActiveRecord(ctx, recordId);
     const proposal = await ctx.db.get("proposals", proposalId);
@@ -436,6 +462,13 @@ export const respond = mutation({
       return close(ctx, record, proposalId, "retired");
     if (decision === "decline")
       return close(ctx, record, proposalId, "declined");
+    const { kind } = proposal.change;
+    if (
+      (kind === "unskipActivity" || kind === "unlinkActivity") &&
+      reviewedKind !== kind
+    ) {
+      throw new ConvexError("PROPOSAL_REVIEW_REQUIRED");
+    }
     for (const { week, version } of proposal.versions) {
       if (
         ((await weekVersion(ctx, recordId, week))?.version ?? 0) !== version
