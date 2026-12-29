@@ -1,13 +1,14 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { isDeepStrictEqual as equal, promisify } from "node:util";
 import { z } from "zod";
 import {
   convexCommandEnvironment,
   isScopedDeployKey,
   liveConvexTarget,
 } from "./convex-target.mjs";
+import type { ReleasePrompt } from "./release-receipt.mts";
 import type { PromptApproval } from "./verify-prompt-evidence.mts";
 
 const identifier = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/);
@@ -207,6 +208,62 @@ function sameSelection(left: Selection, right: Selection) {
     leftSet.size === rightSet.size &&
     [...leftSet].every((provider) => rightSet.has(provider))
   );
+}
+
+export function inspectActivation(
+  status: PromptStatus,
+  {
+    prior,
+    approval,
+    appIsCurrent,
+  }: { prior: ReleasePrompt; approval: PromptApproval; appIsCurrent: boolean },
+): ReleasePrompt {
+  const { active } = status;
+  const { target } = liveConvexTarget();
+  if (
+    status.target !== target ||
+    !active ||
+    !sameSelection(status.selection, approval) ||
+    !sameSelection(active.selection, approval)
+  ) {
+    throw new Error("Release state mismatch");
+  }
+  const {
+    activationId,
+    revision: { revisionId, sourceCommit, fingerprint },
+  } = active;
+  const prompt = {
+    activationId,
+    revisionId,
+    sourceCommit,
+    fingerprint,
+    model: active.selection.model,
+    providers: [...active.selection.providers].sort(),
+  };
+  if (activationId === prior.activationId) {
+    if (!equal(prompt, { ...prior, providers: [...prior.providers].sort() })) {
+      throw new Error("Release state mismatch");
+    }
+  } else {
+    const attempt = active.reviewReference?.match(
+      /^gh-run-([1-9]\d*)-([1-9]\d*)$/,
+    );
+    const approvedAttempt =
+      attempt?.[1] === approval.runId &&
+      Number(attempt[2]) <= approval.runAttempt;
+    if (
+      !appIsCurrent ||
+      !approvedAttempt ||
+      active.previousRevisionId !== prior.revisionId ||
+      revisionId === prior.revisionId ||
+      sourceCommit !== approval.sourceCommit ||
+      fingerprint !== approval.fingerprint ||
+      fingerprint === prior.fingerprint
+    ) {
+      throw new Error("Release state mismatch");
+    }
+  }
+  return prompt;
 }
 
 export async function promotePrompt(

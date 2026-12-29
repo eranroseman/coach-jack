@@ -14,6 +14,7 @@ import {
 } from "./live-release-health.mts";
 import {
   createLivePromptOperator,
+  inspectActivation,
   PromptPromotionError,
   promotePrompt,
   type PromptStatus,
@@ -29,7 +30,6 @@ import {
   receiptSchema,
   recordVerifiedRelease,
   type VerifiedRelease,
-  type ReleasePrompt,
 } from "./release-receipt.mts";
 import {
   verifyPromptEvidence,
@@ -125,53 +125,6 @@ function plan(
   } else check(!transition);
   return deployed;
 }
-function observedPrompt(
-  state: Observed,
-  { approval, prior }: Input,
-  deployed: string,
-): ReleasePrompt {
-  const { active } = state;
-  check(
-    state.target === target &&
-      active &&
-      matches(state.selection, approval) &&
-      matches(active.selection, approval),
-  );
-  const {
-    activationId,
-    revision: { revisionId, sourceCommit, fingerprint },
-  } = active;
-  const prompt = {
-    activationId,
-    revisionId,
-    sourceCommit,
-    fingerprint,
-    model: active.selection.model,
-    providers: [...active.selection.providers].sort(),
-  };
-  const previous = prior.prompt;
-  if (activationId === previous.activationId) {
-    check(
-      equal(prompt, { ...previous, providers: [...previous.providers].sort() }),
-    );
-  } else {
-    const attempt = active.reviewReference?.match(
-      /^gh-run-([1-9]\d*)-([1-9]\d*)$/,
-    );
-    check(
-      state.appCommit === deployed &&
-        attempt?.[1] === approval.runId &&
-        Number(attempt[2]) <= approval.runAttempt &&
-        active.previousRevisionId === previous.revisionId &&
-        revisionId !== previous.revisionId &&
-        sourceCommit === approval.sourceCommit &&
-        fingerprint === approval.fingerprint &&
-        fingerprint !== previous.fingerprint,
-    );
-  }
-  return prompt;
-}
-
 export async function promoteRelease(
   input: Input,
   live: ReleaseOperations,
@@ -188,7 +141,11 @@ export async function promoteRelease(
   const current = await live.readPrior();
   check(current, "Missing verified baseline");
   const observed = await live.readObserved();
-  const before = observedPrompt(observed, input, deployedAppCommit);
+  const before = inspectActivation(observed, {
+    prior: prior.prompt,
+    approval,
+    appIsCurrent: observed.appCommit === deployedAppCommit,
+  });
   check(
     observed.appCommit === prior.deployedAppCommit ||
       observed.appCommit === deployedAppCommit,
@@ -273,7 +230,11 @@ export async function promoteRelease(
       throw error;
     });
   const after = await live.readObserved();
-  const prompt = observedPrompt(after, input, deployedAppCommit);
+  const prompt = inspectActivation(after, {
+    prior: prior.prompt,
+    approval,
+    appIsCurrent: after.appCommit === deployedAppCommit,
+  });
   check(
     after.appCommit === deployedAppCommit &&
       verified.target === target &&

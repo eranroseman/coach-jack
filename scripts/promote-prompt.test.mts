@@ -8,6 +8,7 @@ import { expect, test, vi } from "vitest";
 import { liveConvexTarget } from "./convex-target.mjs";
 import {
   createLivePromptOperator,
+  inspectActivation,
   promotePrompt,
   type PromptOperator,
 } from "./promote-prompt.mts";
@@ -48,6 +49,48 @@ const active = {
   revision,
   selection,
 };
+
+test("only a successor of the verified revision on this app and run can resume", () => {
+  const prior = {
+    ...selection,
+    activationId: "activation-a",
+    revisionId: "revision-a",
+    sourceCommit: "e".repeat(40),
+    fingerprint: "d".repeat(64),
+  };
+  const context = {
+    prior,
+    appIsCurrent: true,
+    approval: { ...approval, runAttempt: 2, reviewReference: "gh-run-123-2" },
+  };
+  const current = { ...active, reviewReference: "gh-run-123-1" };
+  const status = { target, selection, active: current };
+  expect(inspectActivation(status, context)).toMatchObject({
+    activationId: "activation-b",
+    revisionId: "revision-b",
+    sourceCommit: approval.sourceCommit,
+  });
+  for (const change of [
+    { previousRevisionId: "other" },
+    { reviewReference: "gh-run-999-1" },
+    { reviewReference: "gh-run-123-3" },
+    { reviewReference: null },
+    { revision: { ...current.revision, sourceCommit: prior.sourceCommit } },
+  ]) {
+    expect(() =>
+      inspectActivation(
+        { ...status, active: { ...current, ...change } },
+        context,
+      ),
+    ).toThrow();
+  }
+  expect(() =>
+    inspectActivation(status, { ...context, appIsCurrent: false }),
+  ).toThrow();
+  expect(() =>
+    inspectActivation({ ...status, active: null }, context),
+  ).toThrow();
+});
 
 function fixtureOperator() {
   return {
