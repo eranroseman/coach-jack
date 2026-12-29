@@ -53,7 +53,6 @@ const change = z.discriminatedUnion("kind", [
     plannedId,
     activityId: text,
     basis: z.enum(["attempt", "fallback", "substitution"]),
-    condition: text.optional(),
   }),
 ]);
 const week = z.object({ week: text });
@@ -168,7 +167,7 @@ For barrier-only listening or a diagnosis request, use no tools. For any request
 An open-ended statement of uncertainty, such as “I have no idea where to begin,” is not a request for advice or a workout. Reflect it and explore what matters to the person, one question at a time; ask permission before offering concrete ideas. An explicit request for advice or a workout is permission to answer it. When giving a workout, tailor it to stated preferences and constraints, include exercises and sets or repetitions where relevant, and ask how it would fit into the person's life.
 Save only activities explicitly reported as completed in this message, together in one saveActivities call.
 For an explicitly identified planned attempt, get its plannedId from readWeek and include it on that item.
-Never guess a target. Use an offer to link a fallback with its condition or a substitution after the save.
+Never guess a target. Use an offer and the saved activity ID to link a substitution or a fallback. Offer a fallback link when the person identifies the agreed fallback or says its condition occurred.
 Use null for unknown minutes. Respect requests to avoid saving. A log-only request ends with its receipt.
 If a request combines saving activities with a weekly summary or check-in, save the activities before reading the updated week. After saveActivities succeeds, use readWeek for a summary or readReview for a check-in, even if you read the week earlier.
 Never repeat a save to retry a failed read. Only claim a save after success. For corrections use This week.

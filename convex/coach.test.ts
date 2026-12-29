@@ -997,6 +997,56 @@ test("planning instructions distinguish an empty plan from a missing plan", asyn
   );
 });
 
+test("a fallback proposal uses the selected plan's saved condition", async () => {
+  const { alice, send, turn, t } = await setup();
+  const { mondayId, indoorId } = await seedWeek45(t, turn.recordId);
+  await t.run(async (ctx) => {
+    const link = await weekly.plannedLink(ctx, turn.recordId, mondayId);
+    if (!link) throw new Error("Missing seeded fallback link");
+    await ctx.db.delete("activityLinks", link._id);
+  });
+  const change = {
+    kind: "linkActivity",
+    plannedId: mondayId,
+    activityId: indoorId,
+    basis: "fallback",
+  };
+  script(
+    summary,
+    {
+      name: "offer",
+      args: {
+        reason: "The planned fallback",
+        change: { ...change, condition: "it rained" },
+      },
+    },
+    "Please review.",
+  );
+  const { proposal } = await send(
+    "Count my saved indoor walk as Monday's rain fallback.",
+  );
+  expect(proposal).toMatchObject({
+    state: "pending",
+    change: { ...change, condition: "rain" },
+  });
+  const read = () =>
+    alice.query(api.weekly.get, { week: "2026-W51", asOf: "2026-12-20" });
+  expect((await read()).counts.fulfilled).toBe(0);
+  if (!proposal) throw new Error("Missing pending proposal");
+  await expect(
+    alice.mutation(api.proposals.respond, {
+      recordId: turn.recordId,
+      proposalId: proposal.id,
+      decision: "accept",
+    }),
+  ).resolves.toMatchObject({ state: "applied" });
+  expect(await read()).toMatchObject({
+    counts: { fulfilled: 1, partial: 1, unknown: 1 },
+    totalActivities: 3,
+    knownMinutes: 45,
+  });
+});
+
 test("the coach can propose clearing a planned time and fallback", async () => {
   const { send, turn, t } = await setup();
   const { fridayId } = await seedWeek45(t, turn.recordId);

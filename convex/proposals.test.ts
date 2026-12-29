@@ -521,10 +521,14 @@ test("replacing or dropping a link preserves both outings and does not steal ano
       "second",
     ),
   ).rejects.toThrow("INVALID_FALLBACK");
-  const fallback = await offer(
-    { ...link, activityId: indoorId, basis: "fallback", condition: "rain" },
-    "second",
-  );
+  const fallbackRequest = {
+    ...link,
+    activityId: indoorId,
+    basis: "fallback",
+  } as const;
+  const fallback = await offer(fallbackRequest, "second");
+  expect(fallback.change).toEqual({ ...fallbackRequest, condition: "rain" });
+  await expect(offer(fallbackRequest, "second")).resolves.toEqual(fallback);
   await respond(fallback);
   await expect(summary()).resolves.toMatchObject({
     counts: { fulfilled: 2, partial: 1 },
