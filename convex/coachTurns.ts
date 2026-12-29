@@ -1,5 +1,5 @@
 import { coachToolEvidence } from "./coachToolEvidence";
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import {
@@ -20,7 +20,12 @@ import {
 } from "./activities";
 import { currentPromptActivation } from "./coachPrompts";
 import { ACTIVITY_RECEIPT_BATCH_SIZE } from "./domain/activityLimits";
-import { localDateAt, weekOf } from "./domain/calendar";
+import {
+  localDateAt,
+  weekOf,
+  weekBounds,
+  splitProgressDates,
+} from "./domain/calendar";
 import { sameActivityType, type PlannedId } from "./domain/outcomes";
 import { pendingProposal, proposalValidator, retire } from "./proposals";
 import {
@@ -36,7 +41,13 @@ import {
   turnFields,
   turnState,
 } from "./schema";
-import { findTurn, requireRunningTurn, running, type Turn } from "./turnAccess";
+import {
+  findTurn,
+  requireContinuation,
+  requireRunningTurn,
+  running,
+  type Turn,
+} from "./turnAccess";
 import {
   coachProgressValidator,
   coachWeekValidator,
@@ -44,6 +55,118 @@ import {
   readCoachProgress,
   readCoachWeek,
 } from "./weekly";
+
+import { readReviewFacts, reviewFactsValidator } from "./coachingFacts";
+
+const weekArgs = v.object({ week: v.string() });
+const pendingRead = v.union(
+  v.object({
+    name: v.union(v.literal("readWeek"), v.literal("readReview")),
+    args: weekArgs,
+  }),
+  v.object({
+    name: v.literal("readProgress"),
+    args: v.object({
+      start: v.string(),
+      end: v.string(),
+      includePlanAdherence: v.optional(v.boolean()),
+    }),
+  }),
+);
+export type PendingRead = Infer<typeof pendingRead>;
+const scope = {
+  reads: v.array(pendingRead),
+  messages: v.array(
+    v.object({
+      role: v.union(v.literal("user"), v.literal("assistant")),
+      content: v.string(),
+    }),
+  ),
+};
+export const continuationFields = { ...turnFields, ...scope };
+const continuationValidator = v.object(continuationFields);
+export type Continuation = Infer<typeof continuationValidator>;
+
+export async function continuationDigest({
+  reads,
+  messages,
+}: Pick<Continuation, "reads" | "messages">) {
+  if (
+    !reads.length ||
+    messages.at(-1)?.role !== "user" ||
+    !messages.at(-1)?.content.trim()
+  )
+    throw new ConvexError("INVALID_CONTINUATION");
+  const ordered = reads.map((read) =>
+    read.name === "readProgress"
+      ? [
+          read.name,
+          read.args.start,
+          read.args.end,
+          read.args.includePlanAdherence ?? null,
+        ]
+      : [read.name, read.args.week],
+  );
+  const bytes = new TextEncoder().encode(
+    JSON.stringify([ordered, messages.map((m) => [m.role, m.content])]),
+  );
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+async function boundContinuation(ctx: QueryCtx, args: Continuation) {
+  const { record, current, selection } = await requireContinuation(ctx, args);
+  if ((await continuationDigest(args)) !== current.continuationDigest)
+    throw new ConvexError("INVALID_CONTINUATION");
+  const today = localDateAt(Math.floor(current._creationTime), record.timeZone);
+  return { current, selection, today };
+}
+
+export const continuationAccess = internalQuery({
+  args: continuationFields,
+  returns: v.object({
+    selection: modelSelection,
+    storageId: v.id("_storage"),
+    today: v.string(),
+    sequence: v.number(),
+  }),
+  handler: async (ctx, args) => {
+    const { current, selection, today } = await boundContinuation(ctx, args);
+    const revision = await ctx.db.get(
+      "coachPromptRevisions",
+      current.promptRevisionId!,
+    );
+    if (!revision?.storageId) throw new ConvexError("TURN_CLOSED");
+    return {
+      selection,
+      today,
+      storageId: revision.storageId,
+      sequence: current.sequence!,
+    };
+  },
+});
+
+export const continuationRead = internalQuery({
+  args: { ...continuationFields, index: v.number() },
+  returns: v.union(
+    reviewFactsValidator,
+    coachProgressValidator,
+    coachWeekValidator,
+  ),
+  handler: async (ctx, { index, ...args }) => {
+    const { today } = await boundContinuation(ctx, args);
+    const read = args.reads[index];
+    if (!Number.isSafeInteger(index) || !read)
+      throw new ConvexError("INVALID_CONTINUATION");
+    if (read.name === "readProgress")
+      return readCoachProgress(ctx, args.recordId, read.args, today);
+    if (read.name === "readReview")
+      return readReviewFacts(ctx, args.recordId, read.args.week, today);
+    return readCoachWeek(ctx, args.recordId, read.args.week, today);
+  },
+});
 
 export type ReviewedItem = ActivityDraft & {
   match?: { plannedId: PlannedId; version: number };
@@ -170,6 +293,7 @@ export const reserve = internalMutation({
         throw new ConvexError("STALE_TURN");
       await ctx.db.patch("coachTurns", previous._id, {
         current: false,
+        continuationDigest: undefined,
         declineReceipts: undefined,
         state: previous.state === "running" ? "failed" : previous.state,
       });
@@ -232,18 +356,31 @@ export const finish = internalMutation({
   args: {
     ...turnFields,
     failed: v.boolean(),
+    continuation: v.optional(v.object(scope)),
     draftOffered: v.optional(v.literal(true)),
   },
   returns: v.object({ ...snapshot, interrupted: v.optional(v.literal(true)) }),
-  handler: async (ctx, { failed, draftOffered, ...turn }) => {
+  handler: async (ctx, { failed, draftOffered, continuation, ...turn }) => {
     const { record, current } = await requireRunningTurn(ctx, turn);
     const interrupted = acceptedVersion(record) !== current.consentVersion;
     const state = failed || interrupted ? "failed" : "complete";
+    const offered =
+      state === "complete" && !current.proposalId && !current.activityIds
+        ? draftOffered
+        : undefined;
+    if (offered && continuation) {
+      for (const read of continuation.reads) {
+        if (read.name === "readProgress")
+          splitProgressDates(read.args.start, read.args.end);
+        else weekBounds(read.args.week);
+      }
+    }
     await ctx.db.patch("coachTurns", current._id, {
       state,
-      draftOffered:
-        state === "complete" && !current.proposalId && !current.activityIds
-          ? draftOffered
+      draftOffered: offered,
+      continuationDigest:
+        offered && continuation
+          ? await continuationDigest(continuation)
           : undefined,
       declineReceipts: undefined,
     });

@@ -9,7 +9,11 @@ import {
 } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { turnFields } from "./schema";
-import { requireRunningTurn, type Turn } from "./turnAccess";
+import {
+  requireContinuation,
+  requireRunningTurn,
+  type Turn,
+} from "./turnAccess";
 import { projectedStep } from "./acceptanceProjection";
 
 const accountId = v.id("users");
@@ -53,7 +57,9 @@ export const capture = internalMutation({
   args: { ...turnFields, step: projectedStep },
   returns: v.null(),
   handler: async (ctx, { step, ...turn }) => {
-    const { record, current } = await requireRunningTurn(ctx, turn);
+    const { record, current } = await (
+      step.phase === "continuation" ? requireContinuation : requireRunningTurn
+    )(ctx, turn);
     if (!(await registered(ctx, record.accountId))) return null;
     const row = await ctx.db
       .query("acceptanceTurns")

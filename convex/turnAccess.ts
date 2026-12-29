@@ -38,3 +38,27 @@ export async function running(ctx: QueryCtx, turn: Turn) {
     selection: requireConsent(record, current.consentVersion),
   };
 }
+
+export async function requireContinuation(
+  ctx: QueryCtx,
+  turn: Turn,
+): ReturnType<typeof running> {
+  const record = await requireActiveRecord(ctx, turn.recordId);
+  const current = await findTurn(ctx, turn);
+  if (!current?.current) throw new ConvexError("STALE_TURN");
+  if (
+    current.state !== "complete" ||
+    !current.draftOffered ||
+    !current.activityIds?.length ||
+    !current.continuationDigest ||
+    !current.promptRevisionId ||
+    current.consentVersion === undefined ||
+    current.sequence === undefined
+  )
+    throw new ConvexError("TURN_CLOSED");
+  return {
+    record,
+    current,
+    selection: requireConsent(record, current.consentVersion),
+  };
+}

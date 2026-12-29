@@ -19,7 +19,7 @@ const progress = {
   name: "readProgress",
   args: { start: "2026-09-28", end: walk.date },
 };
-type Step = string | { name: string; args: object };
+type Step = string | { name: string; args: object; content?: string };
 function script(...steps: Step[]) {
   vi.stubEnv("KILO_API_KEY", "fictional-key");
   const fetch = vi.fn(async (_url: string, _init: RequestInit) => {
@@ -29,7 +29,7 @@ function script(...steps: Step[]) {
       typeof step === "string"
         ? { content: step }
         : {
-            content: null,
+            content: step.content ?? null,
             tool_calls: [
               {
                 type: "function",
@@ -1515,4 +1515,131 @@ test("production turns emit no evidence and install no private tables", async ()
   } finally {
     log.mockRestore();
   }
+});
+
+test.each([true, false])(
+  "reviewed saves survive chat changes (%s)",
+  async (changed) => {
+    const { alice, turn, stagePrompt, activatePrompt } = await setup(
+      "",
+      "A {{localDate}} {{isoWeek}}",
+    );
+    const messages = [
+      { role: "user" as const, content: "Log my walk and show my week." },
+    ];
+    const reads = [{ ...summary, name: "readWeek" as const }];
+    const args = { ...turn, messages, reads };
+    await alice.mutation(internal.coachTurns.reserve, {
+      ...turn,
+      sequence: 1,
+      consentVersion: 1,
+    });
+    await alice.mutation(internal.coachTurns.finish, {
+      ...turn,
+      failed: false,
+      draftOffered: true,
+      continuation: { reads, messages },
+    });
+    const resume = () => alice.action(api.coach.continueAfterSave, args);
+    const fetch = script(summary, "One walk.");
+    await expect(resume()).rejects.toThrow("TURN_CLOSED");
+    await activatePrompt(await stagePrompt("B {{localDate}} {{isoWeek}}"));
+    if (changed) vi.stubEnv("COACH_MODEL", "new-model");
+    const saved = await alice.mutation(api.coachTurns.confirmActivities, {
+      ...turn,
+      activities: [walk],
+    });
+    expect(saved).toHaveLength(1);
+    if (changed) {
+      expect(await resume()).toMatchObject({ interrupted: true });
+      expect(fetch).not.toHaveBeenCalled();
+    } else {
+      await expect(
+        alice.action(api.coach.continueAfterSave, { ...args, reads: [] }),
+      ).rejects.toThrow("INVALID_CONTINUATION");
+      expect(await resume()).toEqual({ text: "One walk." });
+      const body = JSON.parse(String(fetch.mock.calls[0][1].body));
+      expect(
+        body.tools.map((t: { function: { name: string } }) => t.function.name),
+      ).toEqual(["readWeek"]);
+      expect(body.messages[0].content).toMatch(/^A /);
+      expect(
+        body.messages.filter((m: { role: string }) => m.role === "user"),
+      ).toEqual(messages);
+    }
+    expect((await alice.query(api.coachTurns.receipt, turn))?.receipts).toEqual(
+      saved,
+    );
+  },
+);
+
+test("continuations bind the indexed reads and retry only unfinished reads in an attempt", async () => {
+  const { alice, turn } = await setup("", "A {{localDate}} {{isoWeek}}");
+  const reads = [
+    { ...summary, name: "readWeek" as const },
+    { ...progress, name: "readProgress" as const },
+  ];
+  const messages = [
+    {
+      role: "user" as const,
+      content: "Log my walk and show my week and progress.",
+    },
+  ];
+  const args = { ...turn, reads, messages };
+  await alice.mutation(internal.coachTurns.reserve, {
+    ...turn,
+    sequence: 1,
+    consentVersion: 1,
+  });
+  await alice.mutation(internal.coachTurns.finish, {
+    ...turn,
+    failed: false,
+    draftOffered: true,
+    continuation: { reads, messages },
+  });
+  const saved = await alice.mutation(api.coachTurns.confirmActivities, {
+    ...turn,
+    activities: [walk],
+  });
+  const indexed = internal.coachTurns.continuationRead;
+  await expect(alice.query(indexed, { ...args, index: 2 })).rejects.toThrow(
+    "INVALID_CONTINUATION",
+  );
+  await expect(
+    alice.query(indexed, {
+      ...args,
+      index: 0,
+      messages: [{ role: "user", content: "different" }],
+    }),
+  ).rejects.toThrow("INVALID_CONTINUATION");
+  await expect(
+    alice.query(indexed, { ...args, index: 0, reads: [...reads].reverse() }),
+  ).rejects.toThrow("INVALID_CONTINUATION");
+  const resume = () => alice.action(api.coach.continueAfterSave, args);
+  script({ ...summary, args: { week: "2026-W50" } }, "Premature");
+  await expect(resume()).resolves.toMatchObject({ failed: true });
+  const wrong = { ...summary, args: { week: "2026-W50" } };
+  script(wrong, wrong, wrong, wrong, summary, {
+    ...progress,
+    content: "Premature totals.",
+  });
+  await expect(resume()).resolves.toMatchObject({ failed: true });
+  const week = vi.spyOn(weekly, "readCoachWeek");
+  const totals = vi
+    .spyOn(weekly, "readCoachProgress")
+    .mockRejectedValueOnce(new Error("unavailable"));
+  script(summary, progress, summary, progress, "Done.");
+  await expect(resume()).resolves.toEqual({ text: "Done." });
+  expect(week).toHaveBeenCalledTimes(1);
+  expect(totals).toHaveBeenCalledTimes(2);
+  await alice.mutation(internal.coachTurns.reserve, {
+    ...turn,
+    turnId: "next",
+    sequence: 2,
+    consentVersion: 1,
+  });
+  await expect(resume()).rejects.toThrow("STALE_TURN");
+  expect((await alice.query(api.coachTurns.receipt, turn))?.receipts).toEqual(
+    saved,
+  );
 });

@@ -1,5 +1,5 @@
 import { recomputeDue } from "./reminderSchedule";
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import {
   internalMutation,
   internalQuery,
@@ -104,26 +104,37 @@ export const saveAnswers = internalMutation({
   },
 });
 
+export const reviewFactsValidator = v.object({
+  started: v.boolean(),
+  answers,
+  complete: v.boolean(),
+  summary: checkInValidator,
+});
+export type ReviewFacts = Infer<typeof reviewFactsValidator>;
+export async function readReviewFacts(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  week: string,
+  asOf: string,
+): Promise<ReviewFacts> {
+  const [saved, summary] = await Promise.all([
+    review(ctx, recordId, week),
+    readCheckIn(ctx, recordId, week, asOf),
+  ]);
+  return {
+    started: saved !== null,
+    answers: saved?.answers ?? {},
+    complete: saved?.complete ?? false,
+    summary,
+  };
+}
+
 export const readReview = internalQuery({
   args: { ...turnFields, week: v.string(), asOf: v.string() },
-  returns: v.object({
-    started: v.boolean(),
-    answers,
-    complete: v.boolean(),
-    summary: checkInValidator,
-  }),
+  returns: reviewFactsValidator,
   handler: async (ctx, { week, asOf, ...turn }) => {
     await running(ctx, turn);
-    const [saved, summary] = await Promise.all([
-      review(ctx, turn.recordId, week),
-      readCheckIn(ctx, turn.recordId, week, asOf),
-    ]);
-    return {
-      started: saved !== null,
-      answers: saved?.answers ?? {},
-      complete: saved?.complete ?? false,
-      summary,
-    };
+    return readReviewFacts(ctx, turn.recordId, week, asOf);
   },
 });
 

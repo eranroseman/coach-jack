@@ -17,6 +17,11 @@ import {
   verificationArgs,
 } from "./coachPrompts";
 import { coachToolEvidence } from "./coachToolEvidence";
+import {
+  continuationFields,
+  type Continuation,
+  type PendingRead,
+} from "./coachTurns";
 import { renderCoachPrompt } from "./domain/coachPrompt";
 import { profileTopics, reviewTopics } from "./coachingFacts";
 import { weekOf, localDateAt } from "./domain/calendar";
@@ -381,5 +386,127 @@ export const sendTurn = action({
       ...saved,
       ...(!reply ? { failed: true as const } : {}),
     };
+  },
+});
+
+function continuationTools(
+  ctx: ActionCtx,
+  args: Continuation,
+  completed: Set<number>,
+) {
+  const claimed = new Set<number>();
+  async function read(
+    name: PendingRead["name"],
+    input: Record<string, unknown>,
+  ) {
+    const index = args.reads.findIndex(
+      (entry, i) =>
+        entry.name === name &&
+        !claimed.has(i) &&
+        Object.keys(input).length === Object.keys(entry.args).length &&
+        Object.entries(entry.args).every(
+          ([key, value]) => input[key] === value,
+        ),
+    );
+    if (index < 0) return { error: "INVALID_CONTINUATION" };
+    claimed.add(index);
+    try {
+      const facts = await ctx.runQuery(internal.coachTurns.continuationRead, {
+        ...args,
+        index,
+      });
+      completed.add(index);
+      return facts;
+    } catch {
+      claimed.delete(index);
+      return { error: "OPERATION_UNAVAILABLE" };
+    }
+  }
+  const names = new Set(args.reads.map((entry) => entry.name));
+  const weekInput = z.strictObject({ week: z.string() });
+  return {
+    ...(names.has("readWeek") && {
+      readWeek: tool({
+        inputSchema: weekInput,
+        execute: (input) => read("readWeek", input),
+      }),
+    }),
+    ...(names.has("readReview") && {
+      readReview: tool({
+        inputSchema: weekInput,
+        execute: (input) => read("readReview", input),
+      }),
+    }),
+    ...(names.has("readProgress") && {
+      readProgress: tool({
+        inputSchema: z.strictObject({
+          start: z.string(),
+          end: z.string(),
+          includePlanAdherence: z.boolean().optional(),
+        }),
+        execute: (input) => read("readProgress", input),
+      }),
+    }),
+  };
+}
+
+type ContinuationReply = { text: string; interrupted?: true; failed?: true };
+export const continueAfterSave = action({
+  args: continuationFields,
+  returns: v.object({
+    text: v.string(),
+    interrupted: v.optional(v.literal(true)),
+    failed: v.optional(v.literal(true)),
+  }),
+  handler: async (ctx, args): Promise<ContinuationReply> => {
+    const { recordId, conversationId, turnId } = args;
+    const turn = { recordId, conversationId, turnId };
+    const access = () =>
+      ctx.runQuery(internal.coachTurns.continuationAccess, args);
+    try {
+      const { selection, storageId, today, sequence } = await access();
+      const completed = new Set<number>();
+      const tools = continuationTools(ctx, args, completed);
+      let answer = "";
+      try {
+        const { template } = await readCoachPromptBlob(
+          await ctx.storage.get(storageId),
+        );
+        const result = await generateText({
+          ...gatewayOptions(selection, async () => (await access()).selection),
+          system:
+            renderCoachPrompt(template, today, weekOf(today)) +
+            "\nThe reviewed activity save is complete. Finish only the outstanding reads below. The user may have edited the original report. Use fresh record results for totals and credit.\n" +
+            JSON.stringify(args.reads),
+          messages: args.messages,
+          tools,
+          ...coachToolEvidence.captureOptions?.(ctx, turn, "continuation"),
+          stopWhen: isStepCount(6),
+        });
+        coachToolEvidence.onTurn?.(sequence, result.steps, Object.keys(tools));
+        if (
+          completed.size === args.reads.length &&
+          result.steps.at(-1)?.finishReason === "stop" &&
+          !result.steps.at(-1)?.toolCalls.length
+        )
+          answer = result.text.trim();
+      } catch {
+        // SDK errors can include the private request and response.
+      }
+      await access();
+      return answer
+        ? { text: answer }
+        : {
+            failed: true,
+            text: "Your activity was saved. Retry the answer to check the fresh record.",
+          };
+    } catch (error) {
+      if (error instanceof ConvexError && error.data === "CONSENT_REQUIRED")
+        return {
+          interrupted: true,
+          text: "Chat settings changed. Review consent before sending a new message.",
+        };
+      throw error;
+    }
   },
 });

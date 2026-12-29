@@ -92,6 +92,19 @@ test("real SDK preserves replies and privately projects registered calls only", 
     },
   ]);
   expect(JSON.stringify(rows)).not.toContain("private-fixture-sentinel");
+  {
+    const step = { ...rows[0].steps[0], phase: "continuation" as const };
+    await expect(
+      alice.mutation(evidence.capture, {
+        recordId: aliceRecord,
+        conversationId: args.conversationId,
+        turnId: args.turnId,
+        step,
+      }),
+    ).rejects.toThrow("TURN_CLOSED");
+    expect(await t.query(evidence.read, { accountId: aliceId })).toEqual(rows);
+  }
+
   const bobId = await t.run(
     async ({ db }) => (await db.get("records", bobRecord))!.accountId,
   );

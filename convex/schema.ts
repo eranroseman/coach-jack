@@ -229,6 +229,7 @@ export default defineSchema({
     consentVersion: v.optional(v.number()),
     sequence: v.optional(v.number()),
     state: v.optional(turnState),
+    continuationDigest: v.optional(v.string()),
     draftOffered: v.optional(v.literal(true)),
     activityIds: v.optional(v.array(v.id("activities"))),
     declineReceipts: v.optional(
