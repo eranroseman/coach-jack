@@ -52,6 +52,19 @@ export async function readCoachPromptBlob(
   return { bytes, template: decodeCoachPrompt(new Uint8Array(bytes)) };
 }
 
+export async function checkPromptFingerprint(
+  bytes: ArrayBuffer,
+  expected: string,
+) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const fingerprint = Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  if (fingerprint !== expected) {
+    throw new Error("PROMPT_FINGERPRINT_MISMATCH");
+  }
+}
+
 async function reusableRevision(
   ctx: MutationCtx,
   input: StageInput,
@@ -120,15 +133,9 @@ export const stage = internalMutation({
     const { bytes } = await readCoachPromptBlob(
       await ctx.storage.get(input.storageId),
     );
-    const digest = await crypto.subtle.digest("SHA-256", bytes);
-    const fingerprint = Array.from(new Uint8Array(digest), (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
-    if (fingerprint !== input.fingerprint) {
-      throw new Error("PROMPT_FINGERPRINT_MISMATCH");
-    }
+    await checkPromptFingerprint(bytes, input.fingerprint);
 
-    const { sourceCommit, storageId } = input;
+    const { sourceCommit, storageId, fingerprint } = input;
     const byteLength = bytes.byteLength;
     const revisionId = await ctx.db.insert("coachPromptRevisions", {
       sourceCommit,
@@ -136,7 +143,12 @@ export const stage = internalMutation({
       byteLength,
       storageId,
     });
-    return { revisionId, sourceCommit, fingerprint, byteLength };
+    return {
+      revisionId,
+      sourceCommit,
+      fingerprint,
+      byteLength,
+    };
   },
 });
 
@@ -168,6 +180,39 @@ export function currentPromptActivation(
     .order("desc")
     .first();
 }
+
+export const verificationArgs = {
+  targetUrl: v.string(),
+  activationId: v.id("coachPromptActivations"),
+};
+
+export const liveVerificationTarget = internalQuery({
+  args: verificationArgs,
+  handler: async (ctx, { targetUrl, activationId }) => {
+    requirePromptTarget(targetUrl);
+    const active = await currentPromptActivation(ctx);
+    if (active?._id !== activationId)
+      throw new ConvexError("STALE_PROMPT_ACTIVATION");
+    if (active.targetUrl !== targetUrl)
+      throw new ConvexError("PROMPT_TARGET_MISMATCH");
+    if (!active.reviewReference || active.proof.kind === "candidate")
+      throw new ConvexError("PROMPT_REVIEW_MISMATCH");
+    const selection = requestedModel();
+    if (!sameSelection(active.selection, selection))
+      throw new ConvexError("PROMPT_MODEL_MISMATCH");
+    const revision = await ctx.db.get(
+      "coachPromptRevisions",
+      active.revisionId,
+    );
+    if (!revision) throw new ConvexError("INVALID_COACH_PROMPT");
+    return {
+      revisionId: revision._id,
+      storageId: revision.storageId,
+      fingerprint: revision.fingerprint,
+      selection,
+    };
+  },
+});
 
 async function activationMetadata(
   ctx: QueryCtx | MutationCtx,

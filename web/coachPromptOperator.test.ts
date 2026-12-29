@@ -69,6 +69,9 @@ const revision = { revisionId: "revision-a", sourceCommit: "${sourceCommit}",
   fingerprint: "${fingerprint}", byteLength: ${bytes.byteLength}, storageId: "private-sentinel" };
 const selection = { model: "fixture/model", providers: ["fixture-provider"] };
 switch (name) {
+  case "coach:verifyLivePrompt":
+    console.log(JSON.stringify({ ...revision, activationId: "activation-a", reply: "private-sentinel" }));
+    break;
   case "coachPrompts:prepareStage":
     console.log(JSON.stringify({ uploadUrl: "${targetUrl}/private-sentinel" }));
     break;
@@ -320,4 +323,34 @@ test("gives stale-head recovery instructions without printing the raw Convex err
   expect(run.stderr).toContain("status");
   expect(run.stderr).toContain("new request ID");
   expect(run.stderr).not.toContain("private-sentinel");
+});
+
+test("verify-live reports only matching release metadata", async () => {
+  const result = await cli(["verify-live", "--expect", "activation-a"]);
+  expect(result.status).toBe(0);
+  expect(result.stderr).toBe("");
+  expect(JSON.parse(result.stdout)).toEqual({
+    target,
+    activationId: "activation-a",
+    revisionId: "revision-a",
+    fingerprint,
+  });
+  expect(calls()).toMatchObject([
+    {
+      name: "coach:verifyLivePrompt",
+      args: { targetUrl, activationId: "activation-a" },
+    },
+  ]);
+  const mismatch = await cli(["verify-live", "--expect", "activation-b"]);
+  expect(mismatch.status).toBe(1);
+  expect(mismatch.stdout).toBe("");
+});
+
+test("verify-live requires an explicit activation ID", async () => {
+  for (const args of [[], ["--expect", "none"]]) {
+    const result = await cli(["verify-live", ...args]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("--expect");
+  }
+  expect(calls()).toEqual([]);
 });

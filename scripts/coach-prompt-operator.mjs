@@ -229,6 +229,7 @@ const activationOptions = {
 };
 const commandOptions = new Map([
   ["stage", { source: string }],
+  ["verify-live", { expect: string }],
   ["status", { "before-sequence": string }],
   [
     "publish",
@@ -247,7 +248,9 @@ const commandOptions = new Map([
 function commandFlags(command, args) {
   const options = commandOptions.get(command);
   if (!options)
-    throw new OperatorError("Use stage, status, publish, or rollback.");
+    throw new OperatorError(
+      "Use stage, status, publish, rollback, or verify-live.",
+    );
   try {
     const parsed = parseArgs({
       args,
@@ -316,6 +319,20 @@ async function main([command, ...args]) {
   });
   if (command === "stage") {
     return { target, ...(await operator.stage(flags.source ?? "HEAD")) };
+  }
+  if (command === "verify-live") {
+    if (!isIdentifier(flags.expect) || flags.expect === "none")
+      throw new OperatorError("Supply a valid activation ID with --expect.");
+    const result = await operator.invoke("coach:verifyLivePrompt", {
+      activationId: flags.expect,
+    });
+    const { activationId, revisionId, fingerprint } = result ?? {};
+    requireResult(
+      activationId === flags.expect &&
+        isIdentifier(revisionId) &&
+        isFingerprint(fingerprint),
+    );
+    return { target, activationId, revisionId, fingerprint };
   }
   if (command === "status") {
     const input = {};

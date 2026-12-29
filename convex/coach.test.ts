@@ -1124,3 +1124,110 @@ test("the coach can propose clearing a planned time and fallback", async () => {
     ),
   ).toEqual({ proposalId: result.proposal?.id, state: "pending" });
 });
+
+async function liveFixture() {
+  vi.stubEnv("COACH_MODEL", "fixture/model");
+  const { t, stagePrompt, activatePrompt } = await newPilot({
+    initialPrompt: null,
+  });
+  const revision = await stagePrompt("Live {{localDate}} {{isoWeek}}");
+  const { activationId } = await activatePrompt(revision);
+  const targetUrl = "https://fixture.example.test";
+  const verify = () =>
+    t.action(internal.coach.verifyLivePrompt, { targetUrl, activationId });
+  return {
+    t,
+    revision,
+    activationId,
+    verify,
+    replace: () => activatePrompt(revision),
+  };
+}
+
+test("live verification renders the reviewed prompt and checks Kilo without a record or tools", async () => {
+  const { t, revision, activationId, verify } = await liveFixture();
+  const fetch = script("OK");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2027-01-02T01:00:00Z"));
+    expect(await verify()).toEqual({
+      activationId,
+      revisionId: revision.revisionId,
+      fingerprint: revision.fingerprint,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const [url, init] = fetch.mock.calls[0];
+  expect(String(url)).toBe(
+    "https://ai-gateway.kilo.ai/api/v1/chat/completions",
+  );
+  const body = JSON.parse(String(init.body));
+  expect(body.model).toBe("fixture/model");
+  expect(body.provider).toEqual({
+    only: ["amazon-bedrock", "azure", "google-vertex"],
+    data_collection: "deny",
+    allow_fallbacks: false,
+  });
+  expect(body.tools).toBeUndefined();
+  expect(body.messages).toEqual([
+    { role: "system", content: "Live 2027-01-02 2026-W53" },
+    { role: "user", content: "Are you available? Reply briefly." },
+  ]);
+  expect(await t.run(({ db }) => db.query("records").first())).toBeNull();
+  expect(await t.run(({ db }) => db.query("coachTurns").first())).toBeNull();
+});
+
+test.each(["stale", "missing", "fingerprint", "model", "unreviewed", "target"])(
+  "live verification rejects %s before inference",
+  async (failure) => {
+    const { t, revision, activationId, verify, replace } = await liveFixture();
+    const fetch = script("unexpected");
+    if (failure === "stale") await replace();
+    if (failure === "missing")
+      await t.run((ctx) => ctx.storage.delete(revision.storageId));
+    if (failure === "fingerprint")
+      await t.run((ctx) =>
+        ctx.db.patch("coachPromptRevisions", revision.revisionId, {
+          fingerprint: "0".repeat(64),
+        }),
+      );
+    if (failure === "model") vi.stubEnv("COACH_MODEL", "changed");
+    if (failure === "unreviewed")
+      await t.run((ctx) =>
+        ctx.db.patch("coachPromptActivations", activationId, {
+          reviewReference: null,
+          proof: { kind: "candidate" },
+        }),
+      );
+    if (failure === "target")
+      vi.stubEnv("CONVEX_CLOUD_URL", "https://other.example.test");
+    await expect(verify()).rejects.toThrow(/PROMPT/);
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
+
+test.each(["stale", "model"])(
+  "live verification rejects %s changes during inference",
+  async (change) => {
+    const { verify, replace } = await liveFixture();
+    const fetch = script("OK");
+    const next = fetch.getMockImplementation()!;
+    fetch.mockImplementationOnce(async (...args) => {
+      if (change === "stale") await replace();
+      else vi.stubEnv("COACH_MODEL", "changed");
+      return next(...args);
+    });
+    await expect(verify()).rejects.toThrow(/PROMPT/);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  },
+);
+
+test("live verification sanitizes gateway failures and rejects empty replies", async () => {
+  const { verify } = await liveFixture();
+  const fetch = script("   ");
+  await expect(verify()).rejects.toThrow("PROMPT_VERIFICATION_FAILED");
+  await expect(verify()).rejects.toThrow("PROMPT_VERIFICATION_FAILED");
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

@@ -4,13 +4,22 @@ import { ConvexError, v } from "convex/values";
 import { z } from "zod";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { action, env, type ActionCtx } from "./_generated/server";
+import {
+  action,
+  env,
+  internalAction,
+  type ActionCtx,
+} from "./_generated/server";
 import { receiptValidator, type ActivityReceipt } from "./activities";
 import { guidance } from "./coachGuidance";
-import { readCoachPromptBlob } from "./coachPrompts";
+import {
+  readCoachPromptBlob,
+  checkPromptFingerprint,
+  verificationArgs,
+} from "./coachPrompts";
 import { renderCoachPrompt } from "./domain/coachPrompt";
 import { profileTopics, reviewTopics } from "./coachingFacts";
-import { weekOf } from "./domain/calendar";
+import { weekOf, localDateAt } from "./domain/calendar";
 import type { PlannedId } from "./domain/outcomes";
 import {
   proposalValidator,
@@ -201,18 +210,18 @@ type Reply = {
   proposal?: ProposalView;
 };
 
-function gatewayFetch(
-  ctx: ActionCtx,
-  turn: Turn,
+function gatewayOptions(
   selection: ModelSelection,
-): typeof fetch {
-  return async (input, init) => {
+  checkAccess: () => Promise<ModelSelection>,
+) {
+  if (!env.KILO_API_KEY) throw new Error("Unavailable");
+  const gatewayFetch: typeof fetch = async (input, init) => {
     if (typeof init?.body !== "string")
       throw new Error("Invalid Kilo request body");
     const request = JSON.parse(init.body) as Record<string, unknown>;
     // Check at the last possible moment, including the first request and every
     // follow-up. Never switch a running conversation to a different model.
-    const current = await ctx.runQuery(internal.coachTurns.checkAccess, turn);
+    const current = await checkAccess();
     if (
       !sameSelection(selection, current) ||
       request.model !== selection.model
@@ -229,7 +238,57 @@ function gatewayFetch(
       body: JSON.stringify({ ...request, provider }),
     });
   };
+  const kilo = createOpenAI({
+    baseURL: "https://ai-gateway.kilo.ai/api/v1",
+    apiKey: env.KILO_API_KEY,
+    fetch: gatewayFetch,
+  });
+  return {
+    model: kilo.chat(selection.model),
+    providerOptions: {
+      openai: { parallelToolCalls: false, strictJsonSchema: false },
+    },
+    maxRetries: 0,
+  };
 }
+
+export const verifyLivePrompt = internalAction({
+  args: verificationArgs,
+  returns: v.object({
+    activationId: v.id("coachPromptActivations"),
+    revisionId: v.id("coachPromptRevisions"),
+    fingerprint: v.string(),
+  }),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{
+    activationId: Id<"coachPromptActivations">;
+    revisionId: Id<"coachPromptRevisions">;
+    fingerprint: string;
+  }> => {
+    const current = () =>
+      ctx.runQuery(internal.coachPrompts.liveVerificationTarget, args);
+    const { revisionId, fingerprint, storageId, selection } = await current();
+    try {
+      const { bytes, template } = await readCoachPromptBlob(
+        await ctx.storage.get(storageId),
+      );
+      await checkPromptFingerprint(bytes, fingerprint);
+      const today = localDateAt(Date.now(), "UTC");
+      const result = await generateText({
+        ...gatewayOptions(selection, async () => (await current()).selection),
+        system: renderCoachPrompt(template, today, weekOf(today)),
+        prompt: "Are you available? Reply briefly.",
+      });
+      if (!result.text.trim()) throw new Error("Unavailable");
+    } catch {
+      throw new ConvexError("PROMPT_VERIFICATION_FAILED");
+    }
+    await current();
+    return { activationId: args.activationId, revisionId, fingerprint };
+  },
+});
 
 export const sendTurn = action({
   args: {
@@ -297,17 +356,10 @@ export const sendTurn = action({
       } else {
         system = instructions(today);
       }
-      if (!env.KILO_API_KEY) throw new Error("Unavailable");
-      const kilo = createOpenAI({
-        baseURL: "https://ai-gateway.kilo.ai/api/v1",
-        apiKey: env.KILO_API_KEY,
-        fetch: gatewayFetch(ctx, turn, reservation.selection),
-      });
       const result = await generateText({
-        model: kilo.chat(reservation.selection.model),
-        providerOptions: {
-          openai: { parallelToolCalls: false, strictJsonSchema: false },
-        },
+        ...gatewayOptions(reservation.selection, () =>
+          ctx.runQuery(internal.coachTurns.checkAccess, turn),
+        ),
         messages,
         system,
         tools: coachTools(
@@ -319,7 +371,6 @@ export const sendTurn = action({
             : "Operation unavailable. Do not claim success.",
         ),
         stopWhen: isStepCount(6),
-        maxRetries: 0,
       });
       reply = result.text.trim();
     } catch {

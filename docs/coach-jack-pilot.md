@@ -38,7 +38,7 @@ npm run acceptance:hosted
 
 On GitHub, run **Actions → Hosted acceptance → Run workflow** from `main`, or run `gh workflow run hosted-acceptance.yml --ref main`. The workflow uses the environment settings and pins the prompt to the workflow commit. Locally the runner deploys and tests a Git archive of `HEAD` and stages the prompt from that same commit by default. Commit changes before running. Use `--prompt-source <git-ref>` to test another committed prompt against this app.
 
-The runner creates a fresh development deployment that expires in two hours. It scopes later CLI calls to that deployment and stages a Convex Auth username and password sign-in page for acceptance. The runner registers three fictional accounts with generated credentials, binds them to reserved fixture addresses, and admits two of them through the app's invitation gate. Before Playwright starts, the runner stages and activates the candidate and checks that an admitted Alice session cannot call any of the five internal prompt functions. Playwright signs in independently in each browser context. The suite covers the hosted stylesheet, Google authorization redirect and malformed callback, invitation gate, live coaching save receipt, shared week, stale proposals, account isolation and the 45-minute scenario. The runner revokes the invitations and removes local test artifacts after the suite. [Convex development deployment provisioning](https://docs.convex.dev/production/multiple-deployments) · [Convex Auth username and password](https://docs.convex.dev/auth/convex-auth/methods/username-password)
+The runner creates a fresh development deployment that expires in two hours. It scopes later CLI calls to that deployment and stages a Convex Auth username and password sign-in page for acceptance. The runner registers three fictional accounts with generated credentials, binds them to reserved fixture addresses, and admits two of them through the app's invitation gate. Before Playwright starts, the runner stages and activates the candidate and checks that an admitted Alice session cannot call the five internal staging, activation and status functions under test. Playwright signs in independently in each browser context. The suite covers the hosted stylesheet, Google authorization redirect and malformed callback, invitation gate, live coaching save receipt, shared week, stale proposals, account isolation and the 45-minute scenario. The runner revokes the invitations and removes local test artifacts after the suite. [Convex development deployment provisioning](https://docs.convex.dev/production/multiple-deployments) · [Convex Auth username and password](https://docs.convex.dev/auth/convex-auth/methods/username-password)
 
 ### Review on the disposable deployment
 
@@ -88,13 +88,28 @@ Confirm compatibility with the existing tool contract and consent before
 supplying `--confirm-compatible`.
 
 ```sh
-npm run prompt -- publish --target fictional-otter-123 \
+set -e
+published=$(npm run --silent prompt -- publish --target fictional-otter-123 \
   --revision fixture-revision-a --expect none --request-id fixture-publish-a \
   --operator fixture-operator --pass --review gh-run-12345 \
   --evaluated-fingerprint 2cbc3d42715d3a313e27f8bc71a7ded2917907b44d469462c23165e10bc6ce28 \
   --evaluated-model fixture/model --evaluated-providers fixture-provider \
-  --confirm-compatible
+  --confirm-compatible)
+activation=$(printf '%s' "$published" | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).activationId')
+npm run prompt -- verify-live --target fictional-otter-123 --expect "$activation"
 ```
+
+Run the same check after rollback using the activation ID returned by rollback.
+The operator check requires the reviewed activation to remain current and the
+configured model and providers to match. It checks the stored bytes against
+the revision fingerprint, renders the template using the UTC date and sends
+one synthetic request through Kilo. It requires a nonempty reply and reports
+only the deployment, activation ID, revision ID and fingerprint.
+
+Keep test accounts, Google redirect and callback checks, and signed-in Coach
+turns on the disposable hosted suite. The live check creates no session or
+record and sends no history or tool definitions. Require both hosted acceptance
+and live verification to pass before removing the migration fallback.
 
 For a rollback, select an earlier activation with approval for the same revision
 and current model selection. If fresh evidence is required, evaluate the
