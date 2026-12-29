@@ -76,6 +76,22 @@ test("accepts exact evidence and refuses previous attempts or missing and duplic
   }
 });
 
+test("release timestamps use canonical UTC milliseconds and valid calendar dates", () => {
+  for (const change of [
+    {
+      startedAt: "2026-01-01T00:00:00.0009Z",
+      finishedAt: "2026-01-01T00:00:00.0001Z",
+    },
+    { startedAt: "2026-01-01T00:00:00.000+00:00" },
+    { startedAt: "2026-01-01T00:00:00Z" },
+    { finishedAt: "2026-02-30T00:00:00.000Z" },
+  ]) {
+    expect(() =>
+      verifyHostedEvidence({ ...valid, ...change }, expected),
+    ).toThrow();
+  }
+});
+
 test("the runner rejects an evidence path outside a valid hosted CI run", () => {
   const github = {
     GITHUB_ACTIONS: "true",

@@ -7,6 +7,7 @@ const counts = z.strictObject({
   inserted: z.int().nonnegative(),
 });
 const commit = z.string().regex(/^[a-f0-9]{40}$/);
+const timestamp = z.iso.datetime({ precision: 3 });
 const evidenceSchema = z.strictObject({
   version: z.literal(1),
   runId: z.string().regex(/^[1-9][0-9]*$/),
@@ -18,8 +19,8 @@ const evidenceSchema = z.strictObject({
   activationId: z.string().regex(/^[a-zA-Z0-9_-]+$/),
   model: z.string().regex(/^[a-zA-Z0-9._/-]+$/),
   providers: z.array(z.string().regex(/^[a-zA-Z0-9._-]+$/)).min(1),
-  startedAt: z.iso.datetime({ offset: true }),
-  finishedAt: z.iso.datetime({ offset: true }),
+  startedAt: timestamp,
+  finishedAt: timestamp,
   visibility: z.literal("passed"),
   cases: z.array(
     z.strictObject({
