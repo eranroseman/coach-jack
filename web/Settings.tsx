@@ -1,5 +1,6 @@
 import { useConvex, useMutation, useQuery } from "convex/react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { ConvexError } from "convex/values";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../convex/_generated/api";
 import type { FunctionReturnType } from "convex/server";
 import type { Id } from "../convex/_generated/dataModel";
@@ -35,7 +36,11 @@ export function Settings({
       hidden={!active}
     >
       <h2 id="settings-heading">Settings</h2>
-      <RecordPreferences key={record.recordId} record={record} />
+      <RecordPreferences
+        key={record.recordId}
+        record={record}
+        active={active}
+      />
       <RecordDeletion
         key={`deletion-${record.recordId}`}
         record={record}
@@ -58,42 +63,61 @@ function RecordDeletion({
   const [notice, setNotice] = useState<
     "stale" | "previewFailed" | "confirmFailed"
   >();
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<"review" | "confirm">();
+  const requesting = useRef(false);
   const [deleting, setDeleting] = useState(false);
   const reviewButton = useRef<HTMLButtonElement>(null);
   const reviewHeading = useRef<HTMLHeadingElement>(null);
-  const focusTarget = useRef<"heading" | "button">(undefined);
+  const focusTarget = useRef<{
+    target: "heading" | "button";
+    from: Element | null;
+  } | null>(null);
 
   useLayoutEffect(() => {
-    const target = focusTarget.current;
-    focusTarget.current = undefined;
-    if (!active) return;
-    if (target === "heading") reviewHeading.current?.focus();
-    if (target === "button") reviewButton.current?.focus();
+    const move = focusTarget.current;
+    focusTarget.current = null;
+    if (!active || !move) return;
+    const focused = document.activeElement;
+    if (
+      focused !== move.from &&
+      (move.from?.isConnected || focused !== document.body)
+    )
+      return;
+    if (move.target === "heading") reviewHeading.current?.focus();
+    else reviewButton.current?.focus();
   });
 
+  function moveFocus(target: "heading" | "button", from: Element | null) {
+    if (document.activeElement === from) focusTarget.current = { target, from };
+  }
+
   async function review() {
-    if (pending) return;
-    setPending(true);
+    if (requesting.current) return;
+    const from = document.activeElement;
+    requesting.current = true;
+    setPending("review");
     setNotice(undefined);
     try {
       const next = await convex.query(api.records.previewDeletion, {
         recordId: record.recordId,
       });
-      focusTarget.current = "heading";
+      moveFocus("heading", from);
       setPreview(next);
     } catch {
-      focusTarget.current = "button";
+      moveFocus("button", from);
       setNotice("previewFailed");
     } finally {
-      setPending(false);
+      requesting.current = false;
+      setPending(undefined);
     }
   }
 
   async function confirm() {
-    if (!preview || pending) return;
+    if (!preview || requesting.current || deleting) return;
 
-    setPending(true);
+    const from = document.activeElement;
+    requesting.current = true;
+    setPending("confirm");
     setNotice(undefined);
     try {
       const result = await confirmDeletion({
@@ -101,6 +125,7 @@ function RecordDeletion({
         revision: preview.revision,
       });
       if (result === "deleting") {
+        moveFocus("heading", from);
         setDeleting(true);
         onDeletionRequested?.(preview.recordId);
       } else {
@@ -108,11 +133,11 @@ function RecordDeletion({
           const next = await convex.query(api.records.previewDeletion, {
             recordId: record.recordId,
           });
-          focusTarget.current = "heading";
+          moveFocus("heading", from);
           setPreview(next);
           setNotice("stale");
         } catch {
-          focusTarget.current = "button";
+          moveFocus("button", from);
           setPreview(undefined);
           setNotice("previewFailed");
         }
@@ -120,7 +145,8 @@ function RecordDeletion({
     } catch {
       setNotice("confirmFailed");
     } finally {
-      setPending(false);
+      requesting.current = false;
+      setPending(undefined);
     }
   }
 
@@ -139,68 +165,71 @@ function RecordDeletion({
           ? "Delete your coaching record?"
           : "Delete record"}
       </h3>
-      {deleting ? (
-        <p role="status">Coaching record deletion in progress…</p>
-      ) : preview ? (
-        <>
-          <p>
-            Deleting permanently removes your coaching record and the items
-            below. It also stops reminders and clears their preferences,
-            postponements and delivery history.
-          </p>
-          <dl>
-            {Object.entries(preview.counts).map(([table, count]) => (
-              <div key={table}>
-                <dt>{countLabels[table] ?? table}</dt>
-                <dd>{count}</dd>
-              </div>
-            ))}
-          </dl>
-          {notice === "stale" && (
-            <p role="status">
-              Your record changed. Review the updated counts before confirming.
+      {!deleting &&
+        (preview ? (
+          <>
+            <p>
+              Deleting permanently removes your coaching record and the items
+              below. It also stops reminders and clears their preferences,
+              postponements and delivery history.
             </p>
-          )}
-          {notice === "confirmFailed" && (
-            <p role="alert">Deletion couldn’t be started. Please try again.</p>
-          )}
-          <p id="deletion-scope" className="muted">
-            Kilo and the inference provider’s retention policies still apply to
-            copies already sent.
-          </p>
-          <div className="record-deletion-actions">
-            <button
-              className="button-danger"
-              type="button"
-              aria-describedby="deletion-scope"
-              onClick={confirm}
-              disabled={pending}
-            >
-              Delete coaching record
-            </button>
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => {
-                focusTarget.current = "button";
-                setPreview(undefined);
-                setNotice(undefined);
-              }}
-            >
-              Cancel
-            </button>
-          </div>
-        </>
-      ) : (
-        <button
-          ref={reviewButton}
-          type="button"
-          onClick={review}
-          aria-disabled={pending}
-        >
-          Review record deletion
-        </button>
-      )}
+            <dl>
+              {Object.entries(preview.counts).map(([table, count]) => (
+                <div key={table}>
+                  <dt>{countLabels[table] ?? table}</dt>
+                  <dd>{count}</dd>
+                </div>
+              ))}
+            </dl>
+            {notice === "confirmFailed" && (
+              <p role="alert">
+                Deletion couldn’t be started. Please try again.
+              </p>
+            )}
+            <p id="deletion-scope" className="muted">
+              Kilo and the inference provider’s retention policies still apply
+              to copies already sent.
+            </p>
+            <div className="record-deletion-actions">
+              <button
+                className="button-danger"
+                type="button"
+                aria-describedby="deletion-scope"
+                onClick={confirm}
+                aria-disabled={Boolean(pending) || undefined}
+              >
+                Delete coaching record
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(pending)}
+                onClick={() => {
+                  moveFocus("button", document.activeElement);
+                  setPreview(undefined);
+                  setNotice(undefined);
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </>
+        ) : (
+          <button
+            ref={reviewButton}
+            type="button"
+            onClick={review}
+            aria-disabled={Boolean(pending) || undefined}
+          >
+            Review record deletion
+          </button>
+        ))}
+      <p className="action-status" role="status">
+        {deleting && "Coaching record deletion in progress…"}
+        {pending === "review" && "Loading deletion preview…"}
+        {pending === "confirm" && !deleting && "Starting record deletion…"}
+        {notice === "stale" &&
+          "Your record changed. Review the updated counts before confirming."}
+      </p>
     </section>
   );
 }
@@ -214,11 +243,41 @@ type PreferencesDraft = {
   fallbackTime?: string;
 };
 
-function RecordPreferences({ record }: { record: RecordInfo }) {
-  const saved = useQuery(api.reminders.preferences, {});
+function RecordPreferences({
+  record,
+  active,
+}: {
+  record: RecordInfo;
+  active: boolean;
+}) {
+  const preferences = useQuery(api.reminders.preferences, active ? {} : "skip");
   const update = useMutation(api.reminders.update);
-  const [status, setStatus] = useState<"saving" | "saved" | "failed">();
+  const [lastSaved, setLastSaved] = useState<typeof preferences>();
+  const [status, setStatus] = useState<
+    "saving" | "saved" | "failed" | "invalidTimeZone"
+  >();
   const [draft, setDraft] = useState<PreferencesDraft>({});
+  const saveButton = useRef<HTMLButtonElement>(null);
+  const zoneInput = useRef<HTMLInputElement>(null);
+  const saving = useRef(false);
+  const invalidTimeZone = status === "invalidTimeZone";
+
+  useEffect(() => {
+    if (preferences?.recordId === record.recordId) setLastSaved(preferences);
+  }, [preferences, record.recordId]);
+
+  useLayoutEffect(() => {
+    if (
+      active &&
+      invalidTimeZone &&
+      document.activeElement === saveButton.current
+    ) {
+      zoneInput.current?.focus();
+    }
+  }, [active, invalidTimeZone]);
+
+  // Keep the editor mounted while its subscription pauses and reconnects.
+  const saved = preferences ?? lastSaved;
   if (!saved || saved.recordId !== record.recordId)
     return <p role="status">Loading settings…</p>;
 
@@ -241,10 +300,14 @@ function RecordPreferences({ record }: { record: RecordInfo }) {
     <form
       onSubmit={async (event) => {
         event.preventDefault();
-        if (status === "saving") return;
+        if (saving.current) return;
+        if (event.currentTarget.contains(document.activeElement)) {
+          saveButton.current?.focus();
+        }
+        saving.current = true;
         setStatus("saving");
         try {
-          await update({
+          const updated = await update({
             recordId: record.recordId,
             ...(timeZone !== saved.timeZone && { timeZone }),
             weekly: {
@@ -265,10 +328,17 @@ function RecordPreferences({ record }: { record: RecordInfo }) {
                 }),
             },
           });
+          setLastSaved(updated);
           setDraft({});
           setStatus("saved");
-        } catch {
-          setStatus("failed");
+        } catch (error) {
+          setStatus(
+            error instanceof ConvexError && error.data === "INVALID_TIME_ZONE"
+              ? "invalidTimeZone"
+              : "failed",
+          );
+        } finally {
+          saving.current = false;
         }
       }}
     >
@@ -277,9 +347,15 @@ function RecordPreferences({ record }: { record: RecordInfo }) {
         <label>
           Time zone
           <input
+            ref={zoneInput}
             name="zone"
             value={timeZone}
-            aria-describedby="record-time-zone-help"
+            aria-invalid={invalidTimeZone || undefined}
+            aria-describedby={
+              invalidTimeZone
+                ? "record-time-zone-error record-time-zone-help"
+                : "record-time-zone-help"
+            }
             onChange={(event) =>
               changeDraft("timeZone", event.currentTarget.value)
             }
@@ -295,6 +371,11 @@ function RecordPreferences({ record }: { record: RecordInfo }) {
         <p id="record-time-zone-help" className="muted">
           Used for activity dates, week boundaries and reminder times.
         </p>
+        {invalidTimeZone && (
+          <p id="record-time-zone-error" role="alert">
+            Enter a time zone such as America/Chicago.
+          </p>
+        )}
       </fieldset>
       <fieldset disabled={status === "saving"}>
         <legend>Email reminders</legend>
@@ -389,10 +470,17 @@ function RecordPreferences({ record }: { record: RecordInfo }) {
           )}
         </div>
       </fieldset>
-      <button type="submit" disabled={status === "saving"}>
-        {status === "saving" ? "Saving…" : "Save settings"}
+      <button
+        ref={saveButton}
+        type="submit"
+        aria-disabled={status === "saving" || undefined}
+      >
+        Save settings
       </button>
-      {status === "saved" && <p role="status">Settings saved.</p>}
+      <p className="action-status" role="status">
+        {status === "saving" && "Saving settings…"}
+        {status === "saved" && "Settings saved."}
+      </p>
       {status === "failed" && (
         <p role="alert">
           Couldn’t save settings. Check your time zone and try again.

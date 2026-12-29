@@ -1,5 +1,5 @@
 import { useMutation } from "convex/react";
-import { Fragment, useRef, useState } from "react";
+import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../convex/_generated/api";
 import type { PlannedDraft } from "../convex/domain/outcomes";
 import type {
@@ -163,11 +163,28 @@ function Card({ recordId, proposal, onDecision }: Props) {
   const [receipt, setReceipt] = useState<ProposalReceipt>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const heading = useRef<HTMLHeadingElement>(null);
-  const state = receipt?.state ?? proposal.state;
+  const submitting = useRef(false);
+  const actions = useRef<HTMLDivElement>(null);
+  const status = useRef<HTMLParagraphElement>(null);
+  const focusResult = useRef(false);
+  const state = receipt?.state ?? (busy ? "pending" : proposal.state);
+
+  useLayoutEffect(() => {
+    if (state === "pending" || !focusResult.current) return;
+    focusResult.current = false;
+    const result = status.current;
+    if (
+      result &&
+      !result.closest("[hidden]") &&
+      document.activeElement === document.body
+    ) {
+      result.focus();
+    }
+  }, [state]);
 
   async function decide(decision: "accept" | "decline") {
-    heading.current?.focus({ preventScroll: true });
+    if (submitting.current || state !== "pending") return;
+    submitting.current = true;
     setBusy(true);
     setFailed(false);
     try {
@@ -176,20 +193,21 @@ function Card({ recordId, proposal, onDecision }: Props) {
         proposalId: proposal.id,
         decision,
       });
+      focusResult.current =
+        actions.current?.contains(document.activeElement) ?? false;
       setReceipt(receipt);
       onDecision?.(proposal.id);
     } catch {
       setFailed(true);
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
 
   return (
     <article className="proposal" aria-label="Proposed plan change">
-      <h3 ref={heading} tabIndex={-1}>
-        Proposed plan change
-      </h3>
+      <h3>Proposed plan change</h3>
       {proposal.review
         ? proposal.review.map((line) => (
             <ReviewLine key={line.label} {...line} />
@@ -201,20 +219,20 @@ function Card({ recordId, proposal, onDecision }: Props) {
           ))}
       <Change change={proposal.change} />
       <p>{proposal.reason}</p>
-      {state === "pending" ? (
+      {state === "pending" && (
         <>
-          <div className="proposal-actions">
+          <div ref={actions} className="proposal-actions">
             <button
               className="button-primary"
               type="button"
-              disabled={busy}
+              aria-disabled={busy || undefined}
               onClick={() => void decide("accept")}
             >
               Accept
             </button>
             <button
               type="button"
-              disabled={busy}
+              aria-disabled={busy || undefined}
               onClick={() => void decide("decline")}
             >
               Decline
@@ -224,9 +242,12 @@ function Card({ recordId, proposal, onDecision }: Props) {
             <p role="alert">Couldn’t confirm the decision. Please try again.</p>
           )}
         </>
-      ) : (
-        <p role="status">{messages[state]}</p>
       )}
+      <p ref={status} className="action-status" role="status" tabIndex={-1}>
+        {state === "pending"
+          ? busy && "Saving proposal decision…"
+          : messages[state]}
+      </p>
     </article>
   );
 }

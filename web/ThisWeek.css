@@ -13,10 +13,6 @@
   align-items: center;
 }
 
-.week-records .week-quick-log {
-  display: none;
-}
-
 .week-records nav {
   justify-content: start;
 }
@@ -89,7 +85,7 @@
   margin-block-start: 0.4rem;
 }
 
-fieldset > .activity-actions {
+.edit-activity form > .activity-actions {
   display: flex;
   flex-wrap: wrap;
   margin: 0;
@@ -102,10 +98,6 @@ fieldset > .activity-actions {
 }
 
 @media (max-width: 43rem) {
-  .week-records .week-quick-log {
-    display: inline-block;
-  }
-
   .week-records nav {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -113,5 +105,12 @@ fieldset > .activity-actions {
 
   .week-records nav button {
     padding-inline: 0.45rem;
+  }
+}
+
+@media (max-width: 24rem) {
+  .week-records nav {
+    display: flex;
+    flex-wrap: wrap;
   }
 }

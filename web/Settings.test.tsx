@@ -12,12 +12,20 @@ const saved = {
   weekly: { enabled: false, weekday: 7, time: "18:00" },
   daily: { enabled: false },
 };
+const preferences = vi.fn((args: Record<string, never> | "skip") =>
+  args === "skip" ? undefined : saved,
+);
 const update = vi.fn();
 const query = vi.fn();
 const confirmDeletion = vi.fn();
 vi.mock("convex/react", () => ({
-  useQuery: (query: Parameters<typeof getFunctionName>[0]) =>
-    getFunctionName(query) === "reminders:preferences" ? saved : null,
+  useQuery: (
+    query: Parameters<typeof getFunctionName>[0],
+    args: Parameters<typeof preferences>[0],
+  ) =>
+    getFunctionName(query) === "reminders:preferences"
+      ? preferences(args)
+      : null,
   useMutation: (mutation: Parameters<typeof getFunctionName>[0]) =>
     getFunctionName(mutation) === "records:confirmDeletion"
       ? confirmDeletion
@@ -25,11 +33,12 @@ vi.mock("convex/react", () => ({
   useConvex: () => ({ query }),
 }));
 
-test("Settings keeps unsaved opt-ins and hides schedules until enabled", async () => {
+test("Settings keeps its editor and saves across a paused subscription", async () => {
   const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   document.body.append(container);
+  const otherTab = document.body.appendChild(document.createElement("button"));
   const root = createRoot(container);
   const show = (active: boolean) =>
     act(async () => root.render(<Settings record={record} active={active} />));
@@ -54,24 +63,51 @@ test("Settings keeps unsaved opt-ins and hides schedules until enabled", async (
     expect(container.querySelector('[name="fallback"]')).not.toBeNull();
     await show(false);
     expect(container.querySelector("section")!.hidden).toBe(true);
+    expect(preferences).toHaveBeenLastCalledWith("skip");
     await show(true);
+    expect(preferences).toHaveBeenLastCalledWith({});
+    expect(container.querySelector('[name="daily"]')).toBe(boxes[1]);
     expect(boxes[1].checked).toBe(true);
     expect(container.querySelector('[name="fallback"]')).not.toBeNull();
     expect(update).not.toHaveBeenCalled();
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>('button[type="submit"]')!
-        .click(),
+    let finish!: (value: typeof saved) => void;
+    update.mockReturnValueOnce(
+      new Promise<typeof saved>((resolve) => {
+        finish = resolve;
+      }),
     );
-    expect(update).toHaveBeenCalledWith({
+    const form = container.querySelector("form")!;
+    const save = form.querySelector("button")!;
+    const status = form.querySelector('[role="status"]')!;
+    expect(status.textContent).toBe("");
+    boxes[1].focus();
+    await act(async () => form.requestSubmit(save));
+    expect(save.disabled).toBe(false);
+    expect(save.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(save);
+    expect(status.textContent).toBe("Saving settings…");
+    await act(async () => save.click());
+    expect(update).toHaveBeenCalledExactlyOnceWith({
       recordId: record.recordId,
       weekly: {},
       daily: { enabled: true },
     });
-    expect(container.textContent).toContain("Settings saved.");
+    otherTab.focus();
+    await show(false);
+    expect(preferences).toHaveBeenLastCalledWith("skip");
+    const updated = { ...saved, daily: { enabled: true } };
+    await act(async () => finish(updated));
+    expect(status.textContent).toBe("Settings saved.");
+    expect(save.hasAttribute("aria-disabled")).toBe(false);
+    preferences.mockReturnValueOnce(undefined);
+    await show(true);
+    expect(status.textContent).toBe("Settings saved.");
+    expect(boxes[1].checked).toBe(true);
+    expect(document.activeElement).toBe(otherTab);
   } finally {
     await act(async () => root.unmount());
     container.remove();
+    otherTab.remove();
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
   }
 });
@@ -92,15 +128,19 @@ test("stale deletion shows the new scope and waits for fresh confirmation", asyn
       revision: 2,
       counts: { activities: 2 },
     });
+  let finish!: (result: "stale") => void;
   confirmDeletion
-    .mockResolvedValueOnce("stale")
+    .mockReturnValueOnce(
+      new Promise<"stale">((resolve) => {
+        finish = resolve;
+      }),
+    )
     .mockResolvedValueOnce("deleting");
-  const click = (name: string) =>
-    act(async () =>
-      [...container.querySelectorAll("button")]
-        .find((button) => button.textContent === name)!
-        .click(),
-    );
+  const button = (name: string) =>
+    [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === name,
+    )!;
+  const click = (name: string) => act(async () => button(name).click());
   try {
     await act(async () =>
       root.render(
@@ -115,18 +155,31 @@ test("stale deletion shows the new scope and waits for fresh confirmation", asyn
     await click("Cancel");
     expect(document.activeElement?.textContent).toBe("Review record deletion");
     await click("Review record deletion");
+    const confirm = button("Delete coaching record");
+    const status = container.querySelector('.record-deletion [role="status"]')!;
+    confirm.focus();
+    await click("Delete coaching record");
+    expect(document.activeElement).toBe(confirm);
+    expect(confirm.disabled).toBe(false);
+    expect(confirm.getAttribute("aria-disabled")).toBe("true");
+    expect(status.textContent).toBe("Starting record deletion…");
     await click("Delete coaching record");
     expect(confirmDeletion).toHaveBeenCalledExactlyOnceWith({
       recordId,
       revision: 1,
     });
+    await act(async () => finish("stale"));
+    expect(document.activeElement?.textContent).toBe(
+      "Delete your coaching record?",
+    );
     expect(container.querySelector("dd")?.textContent).toBe("2");
-    expect(container.textContent).toContain("Review the updated counts");
+    expect(status.textContent).toContain("Review the updated counts");
     expect(onDeletionRequested).not.toHaveBeenCalled();
     await click("Delete coaching record");
     expect(confirmDeletion).toHaveBeenLastCalledWith({ recordId, revision: 2 });
     expect(onDeletionRequested).toHaveBeenCalledExactlyOnceWith(recordId);
     expect(container.querySelector("dd")).toBeNull();
+    expect(status.textContent).toBe("Coaching record deletion in progress…");
   } finally {
     await act(async () => root.unmount());
     container.remove();

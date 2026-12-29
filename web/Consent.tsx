@@ -112,6 +112,7 @@ export function Consent(props: Props) {
             <input
               name="timeZone"
               required
+              readOnly={pending}
               defaultValue={Intl.DateTimeFormat().resolvedOptions().timeZone}
             />
           </label>
@@ -125,12 +126,18 @@ export function Consent(props: Props) {
         <button
           type="submit"
           aria-describedby="consent-decision"
-          disabled={pending}
+          aria-disabled={pending || undefined}
         >
           {renewing
             ? "Agree and continue chatting"
             : "Start my coaching record"}
         </button>
+        <p className="action-status" role="status">
+          {pending &&
+            (renewing
+              ? "Saving your agreement…"
+              : "Starting your coaching record…")}
+        </p>
       </form>
     </section>
   );

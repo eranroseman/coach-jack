@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vitest";
 import type { Id } from "../convex/_generated/dataModel";
-import type { ProposalView } from "../convex/proposals";
+import type { ProposalReceipt, ProposalView } from "../convex/proposals";
 import { ProposalCard } from "./ProposalCard";
 
 const respond = vi.fn();
@@ -38,10 +38,12 @@ test.each(["accept", "decline"] as const)(
     const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);
     try {
-      respond.mockResolvedValueOnce({
-        proposalId: proposal.id,
-        state: decision === "accept" ? "stale" : "declined",
-      });
+      let resolve!: (receipt: ProposalReceipt) => void;
+      respond.mockClear().mockReturnValueOnce(
+        new Promise<ProposalReceipt>((complete) => {
+          resolve = complete;
+        }),
+      );
       await act(async () =>
         root.render(<ProposalCard recordId={recordId} proposal={proposal} />),
       );
@@ -62,15 +64,30 @@ test.each(["accept", "decline"] as const)(
       const button = Array.from(container.querySelectorAll("button")).find(
         (b) => b.textContent?.toLowerCase() === decision,
       )!;
-      await act(async () => button.click());
-      expect(respond).toHaveBeenLastCalledWith({
+      const outcome = container.querySelector('[role="status"]');
+      expect(outcome?.textContent).toBe("");
+      button.focus();
+      await act(async () => {
+        button.click();
+        button.click();
+      });
+      expect(respond).toHaveBeenCalledExactlyOnceWith({
         recordId,
         proposalId: proposal.id,
         decision,
       });
+      expect(document.activeElement).toBe(button);
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      expect(outcome?.textContent).toBe("Saving proposal decision…");
+      await act(async () =>
+        resolve({
+          proposalId: proposal.id,
+          state: decision === "accept" ? "stale" : "declined",
+        }),
+      );
       expect(container.querySelector("button")).toBeNull();
-      expect(document.activeElement).toBe(container.querySelector("h3"));
-      expect(container.textContent).toMatch(
+      expect(document.activeElement).toBe(outcome);
+      expect(outcome?.textContent).toMatch(
         decision === "accept" ? /review/i : /declined/i,
       );
     } finally {
@@ -80,6 +97,69 @@ test.each(["accept", "decline"] as const)(
     }
   },
 );
+
+test("a decision can be retried and completion leaves independent focus alone", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const recordId = "record" as Id<"records">;
+  const proposal: ProposalView = {
+    id: "proposal" as Id<"proposals">,
+    state: "pending",
+    reason: "This fits your schedule",
+    change: {
+      kind: "skipActivity",
+      plannedId: "planned" as Id<"plannedActivities">,
+    },
+  };
+  let resolve!: (receipt: ProposalReceipt) => void;
+  try {
+    respond
+      .mockClear()
+      .mockRejectedValueOnce(new Error("Temporary failure"))
+      .mockReturnValueOnce(
+        new Promise<ProposalReceipt>((complete) => {
+          resolve = complete;
+        }),
+      );
+    await act(async () =>
+      root.render(
+        <>
+          <ProposalCard recordId={recordId} proposal={proposal} />
+          <button type="button" id="another-control">
+            Another control
+          </button>
+        </>,
+      ),
+    );
+    const accept =
+      container.querySelector<HTMLButtonElement>("article button")!;
+    accept.focus();
+    await act(async () => accept.click());
+    expect(document.activeElement).toBe(accept);
+    expect(accept.getAttribute("aria-disabled")).toBeNull();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Please try again.",
+    );
+    await act(async () => accept.click());
+    expect(respond).toHaveBeenCalledTimes(2);
+    const other =
+      container.querySelector<HTMLButtonElement>("#another-control")!;
+    other.focus();
+    await act(async () =>
+      resolve({ proposalId: proposal.id, state: "applied" }),
+    );
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      "Plan updated.",
+    );
+    expect(document.activeElement).toBe(other);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});
 
 test("renders a structured review and explains which revision fields are removed", async () => {
   const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");

@@ -261,11 +261,13 @@ type Draft = DraftSelection & { summary: WeekSummary };
 export function ThisWeek({
   recordId,
   timeZone,
+  active = true,
   onCoachDraft,
   logRequest,
 }: {
   recordId: RecordId;
   timeZone: string;
+  active?: boolean;
   onCoachDraft?: (message: string) => void;
   logRequest?: object;
 }) {
@@ -276,7 +278,10 @@ export function ThisWeek({
   const week = selected ?? draft?.week ?? currentWeek;
   const { start, end } = weekBounds(week);
   const lastLogDate = Temporal.PlainDate.compare(today, end) < 0 ? today : end;
-  const summary = useQuery(api.weekly.get, { week, asOf: today });
+  const summary = useQuery(
+    api.weekly.get,
+    active ? { week, asOf: today } : "skip",
+  );
   const visibleSummary =
     summary ?? (draft?.week === week ? draft.summary : undefined);
   const correct = useMutation(api.activities.correct);
@@ -376,7 +381,7 @@ export function ThisWeek({
           </h2>
           <button
             type="button"
-            className="button-primary week-quick-log"
+            className="button-primary"
             onClick={() => logInput.current?.focus()}
           >
             Log activity
@@ -449,6 +454,11 @@ export function ThisWeek({
                 item.outcome.reason === "no_link" &&
                 !upcoming(item, start, today);
               if (item.id !== logging?.id && !canLog) return null;
+              const logLabel =
+                item.id === logging?.id ? "Close log" : "Log this activity";
+              const labelDetails = item.date
+                ? `${item.type}, ${formatDate(item.date)}`
+                : `${item.type}, flexible day`;
               return (
                 <>
                   {canLog && (
@@ -457,6 +467,7 @@ export function ThisWeek({
                         type="button"
                         disabled={mutationPending}
                         aria-expanded={item.id === logging?.id}
+                        aria-label={`${logLabel}, ${labelDetails}`}
                         onClick={(event) => {
                           if (item.id === logging?.id) closeDraft();
                           else
@@ -466,13 +477,12 @@ export function ThisWeek({
                             );
                         }}
                       >
-                        {item.id === logging?.id
-                          ? "Close log"
-                          : "Log this activity"}
+                        {logLabel}
                       </button>
                       {onCoachDraft && (
                         <button
                           type="button"
+                          aria-label={`Match an entry with Coach, ${labelDetails}`}
                           onClick={() =>
                             onCoachDraft(
                               `Help me match an entry already in my record to my planned ${item.type} ${item.date ? `on ${item.date}` : `in the week starting ${start}`}.`,
@@ -516,63 +526,70 @@ export function ThisWeek({
                 </>
               );
             }}
-            actions={(activity, available) => (
-              <>
-                {available && (
-                  <div className="activity-actions">
-                    <button
-                      type="button"
+            actions={(activity, available) => {
+              const editLabel =
+                editing?.id === activity.id &&
+                editing.version !== activity.version
+                  ? "Reopen latest version"
+                  : "Edit";
+              const labelDetails = `${activity.type}, ${formatDate(activity.date)}, ${activity.entryLabel}`;
+              return (
+                <>
+                  {available && (
+                    <div className="activity-actions">
+                      <button
+                        type="button"
+                        disabled={mutationPending}
+                        aria-label={`${editLabel}, ${labelDetails}`}
+                        onClick={(event) =>
+                          openDraft(
+                            { kind: "edit", week, item: activity },
+                            event.currentTarget,
+                          )
+                        }
+                      >
+                        {editLabel}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={mutationPending}
+                        aria-label={`Remove, ${labelDetails}`}
+                        onClick={() => void confirmRemoval(activity)}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  )}
+                  {editing?.id === activity.id && (
+                    <ActivityForm
+                      key={`${editing.id}:${editing.version}`}
+                      initial={editing}
+                      timeZone={timeZone}
+                      focusOnOpen
                       disabled={mutationPending}
-                      onClick={(event) =>
-                        openDraft(
-                          { kind: "edit", week, item: activity },
-                          event.currentTarget,
-                        )
-                      }
-                    >
-                      {editing?.id === activity.id &&
-                      editing.version !== activity.version
-                        ? "Reopen latest version"
-                        : "Edit"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={mutationPending}
-                      onClick={() => void confirmRemoval(activity)}
-                    >
-                      Remove
-                    </button>
-                  </div>
-                )}
-                {editing?.id === activity.id && (
-                  <ActivityForm
-                    key={`${editing.id}:${editing.version}`}
-                    initial={editing}
-                    timeZone={timeZone}
-                    focusOnOpen
-                    disabled={mutationPending}
-                    unavailable={!available}
-                    cancel={closeDraft}
-                    correct={async (updated) => {
-                      setMutationPending(true);
-                      setNotice(undefined);
-                      try {
-                        await correct({
-                          recordId,
-                          activityId: editing.id,
-                          expectedVersion: editing.version,
-                          activity: updated,
-                        });
-                        setDraft(undefined);
-                        setNotice("updated");
-                      } finally {
-                        setMutationPending(false);
-                      }
-                    }}
-                  />
-                )}
-              </>
-            )}
+                      unavailable={!available}
+                      cancel={closeDraft}
+                      correct={async (updated) => {
+                        setMutationPending(true);
+                        setNotice(undefined);
+                        try {
+                          await correct({
+                            recordId,
+                            activityId: editing.id,
+                            expectedVersion: editing.version,
+                            activity: updated,
+                          });
+                          setDraft(undefined);
+                          setNotice("updated");
+                        } finally {
+                          setMutationPending(false);
+                        }
+                      }}
+                    />
+                  )}
+                </>
+              );
+            }}
           />
         )}
       </section>

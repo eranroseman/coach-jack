@@ -285,13 +285,15 @@ test("a pending edit or removal protects the open activity draft", async () => {
     await act(async () => editDance.click());
     input("minutes").value = "25";
     await act(async () => removeWalk.click());
-    expect(submit().closest("fieldset")?.disabled).toBe(true);
+    expect(input("type").closest("fieldset")?.disabled).toBe(true);
+    expect(submit().getAttribute("aria-disabled")).toBe("true");
     await act(async () => submit().click());
     expect(correct).toHaveBeenCalledTimes(1);
     await act(async () => removal.resolve());
     expect(input("type").value).toBe("Dance");
     expect(input("minutes").value).toBe("25");
-    expect(submit().closest("fieldset")?.disabled).toBe(false);
+    expect(input("type").closest("fieldset")?.disabled).toBe(false);
+    expect(submit().hasAttribute("aria-disabled")).toBe(false);
     await act(async () => submit().click());
     expect(correct).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -332,10 +334,18 @@ test("a stale draft keeps its version until the person reopens the latest entry"
     .mockRejectedValueOnce(new ConvexError("STALE_ACTIVITY"))
     .mockResolvedValue(undefined);
   useMutation.mockReturnValue(correct);
-  const render = (activity: typeof original) =>
+  const render = (activity: typeof original, active = true) =>
     act(async () => {
-      useQuery.mockReturnValue({ ...empty, activities: [activity] });
-      root.render(<ThisWeek recordId={recordId} timeZone="America/Chicago" />);
+      useQuery.mockReturnValue(
+        active ? { ...empty, activities: [activity] } : undefined,
+      );
+      root.render(
+        <ThisWeek
+          recordId={recordId}
+          timeZone="America/Chicago"
+          active={active}
+        />,
+      );
     });
   const click = (name: string) =>
     act(async () =>
@@ -349,6 +359,9 @@ test("a stale draft keeps its version until the person reopens the latest entry"
     await render(original);
     await click("Edit");
     input("minutes").value = "12";
+    await render(latest, false);
+    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.get, "skip");
+    expect(input("minutes").value).toBe("12");
     await render(latest);
     expect(input("minutes").value).toBe("12");
     await click("Save changes");
@@ -405,7 +418,8 @@ test("Monday lets the person edit and remove Sunday's entry and return to this w
       [...container.querySelectorAll("button")]
         .find(
           (button) =>
-            (button.getAttribute("aria-label") ?? button.textContent) === name,
+            button.getAttribute("aria-label") === name ||
+            button.textContent === name,
         )!
         .click(),
     );
