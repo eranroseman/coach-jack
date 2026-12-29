@@ -88,9 +88,11 @@ function coachTools(ctx: ActionCtx, turn: Turn, asOf: string) {
   function operation<Input, Output>(
     inputSchema: z.ZodType<Input>,
     run: (input: Input) => Promise<Output>,
+    description?: string,
   ) {
     return tool<Input, unknown, Record<string, never>>({
       inputSchema,
+      description,
       execute: async (input: Input) => {
         try {
           return await run(input);
@@ -113,6 +115,16 @@ function coachTools(ctx: ActionCtx, turn: Turn, asOf: string) {
     ),
     readWeek: operation(week, (input) =>
       ctx.runQuery(internal.coachTurns.week, { ...input, asOf, ...turn }),
+    ),
+    readProgress: operation(
+      z.object({
+        start: text,
+        end: text,
+        includePlanAdherence: z.boolean().optional(),
+      }),
+      (input) =>
+        ctx.runQuery(internal.coachTurns.progress, { ...input, asOf, ...turn }),
+      "Read exact-date activity totals and weekly comparisons for an inclusive date range of up to 84 days, with optional plan adherence.",
     ),
     saveActivities: operation(
       z.object({

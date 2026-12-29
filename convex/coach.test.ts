@@ -13,6 +13,10 @@ afterEach(() => {
 const walk = { date: "2026-12-20", type: "Walk", minutes: null };
 const log = { name: "saveActivities", args: { activities: [walk] } };
 const summary = { name: "readWeek", args: { week: "2026-W51" } };
+const progress = {
+  name: "readProgress",
+  args: { start: "2026-09-28", end: walk.date },
+};
 type Step = string | { name: string; args: object };
 function script(...steps: Step[]) {
   vi.stubEnv("KILO_API_KEY", "fictional-key");
@@ -282,6 +286,120 @@ test("a failed summary read retries with the saved untimed activity", async () =
     knownMinutes: 45,
     missingDurations: 1,
   });
+});
+
+test("a save and a twelve-week progress read fit in one coaching reply", async (context) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  context.onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(new Date("2026-12-21T04:00:00Z"));
+  const { t, turn, send } = await setup();
+  const fixtureIds = await seedWeek45(t, turn.recordId);
+  const notes = "fictional progress fixture note";
+  await t.run(({ db }) => db.patch("activities", fixtureIds.walkId, { notes }));
+  const args = { ...progress.args, includePlanAdherence: true };
+  const fetch = script(log, { ...progress, args }, "Four activities.");
+  const reply = await send(
+    "I walked Sunday. How did the last twelve weeks go?",
+  );
+  expect(reply).toEqual({
+    text: "Four activities.",
+    receipts: [{ activityId: expect.any(String), status: "saved" }],
+  });
+  expect(fetch).toHaveBeenCalledTimes(3);
+
+  const tools: Array<{ function: { name: string; parameters: unknown } }> =
+    JSON.parse(String(fetch.mock.calls[0][1].body)).tools;
+  expect(
+    tools.find(({ function: fn }) => fn.name === progress.name),
+  ).toMatchObject({
+    function: {
+      parameters: {
+        properties: {
+          start: { type: "string" },
+          end: { type: "string" },
+          includePlanAdherence: { type: "boolean" },
+        },
+        required: ["start", "end"],
+      },
+    },
+  });
+  const results = JSON.parse(String(fetch.mock.calls[2][1].body))
+    .messages.filter((message: { role: string }) => message.role === "tool")
+    .map((message: { content: string }) => JSON.parse(message.content));
+  expect(results).toHaveLength(2);
+  expect(results[0]).toEqual(reply.receipts);
+  expect(results[1]).toMatchObject({
+    totalActivities: 4,
+    knownMinutes: 45,
+    missingDurations: 1,
+  });
+  expect(results[1].weeks).toHaveLength(12);
+  expect(results[1]).toEqual(
+    await t.run((ctx) =>
+      weekly.readCoachProgress(ctx, turn.recordId, args, walk.date),
+    ),
+  );
+  const projection = JSON.stringify(results[1]);
+  for (const detail of [
+    ...Object.values(fixtureIds),
+    reply.receipts[0].activityId,
+    notes,
+    "Walk",
+    "Indoor walk",
+    "Dance",
+  ]) {
+    expect(projection).not.toContain(detail);
+  }
+});
+
+test("a failed progress read preserves the save and retries only the read", async (context) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  context.onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(new Date("2026-12-21T04:00:00Z"));
+  const { t, turn, send } = await setup();
+  await seedWeek45(t, turn.recordId);
+  const invalidProgress = {
+    ...progress,
+    args: { ...progress.args, start: "2026-09-27" },
+  };
+  const fetch = script(log, invalidProgress, progress, "Four activities.");
+  const reply = await send(
+    "I walked Sunday. How did the last twelve weeks go?",
+  );
+  expect(reply.text).toBe("Four activities.");
+  expect(reply.receipts).toHaveLength(1);
+  expect(fetch).toHaveBeenCalledTimes(4);
+  const messages = JSON.parse(String(fetch.mock.calls[3][1].body)).messages;
+  const operationNames = messages
+    .flatMap(
+      (message: { tool_calls?: Array<{ function: { name: string } }> }) =>
+        message.tool_calls ?? [],
+    )
+    .map((call: { function: { name: string } }) => call.function.name);
+  const toolOutputs = messages
+    .filter((message: { role: string }) => message.role === "tool")
+    .map((message: { content: string }) => JSON.parse(message.content));
+  expect(operationNames).toEqual([
+    "saveActivities",
+    "readProgress",
+    "readProgress",
+  ]);
+  expect(toolOutputs[0]).toEqual(reply.receipts);
+  expect(toolOutputs[1]).toEqual({ error: "OPERATION_UNAVAILABLE" });
+  expect(toolOutputs[2]).toMatchObject({
+    totalActivities: 4,
+    knownMinutes: 45,
+    missingDurations: 1,
+  });
+  const activities = await t.run(({ db }) => db.query("activities").collect());
+  expect(activities).toHaveLength(4);
+  expect(activities.filter(({ date }) => date === walk.date)).toEqual([
+    expect.objectContaining({ ...walk, _id: reply.receipts[0].activityId }),
+  ]);
 });
 
 test("a check-in summarizes the requested week after saving the newly reported walk", async () => {
