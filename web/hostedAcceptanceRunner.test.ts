@@ -19,6 +19,13 @@ test("the hosted workflow checks configuration before installing packages or Chr
   expect(preflight).toBeLessThan(
     workflow.indexOf("run: npx playwright install"),
   );
+  expect(workflow).toContain("github.ref == 'refs/heads/main'");
+  expect(workflow).toMatch(/inputs:\s+candidate_branch:/);
+  expect(workflow).toContain("candidate_sha:");
+  expect(workflow).toContain("fetch-depth: 0");
+  expect(workflow).toContain(
+    '"$CANDIDATE_BRANCH" --app-source "$CANDIDATE_SHA"',
+  );
 });
 
 test("configuration preflight reports invalid and missing setting names without their values", () => {
@@ -120,6 +127,193 @@ test("the acceptance runner rejects an unscoped deployment key without disposabl
 });
 
 const runnerPath = "../scripts/run-hosted-acceptance.mjs";
+
+test("only a same-repository branch tip built on main can pin the app and prompt", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "acceptance-candidate-"));
+  try {
+    const git = (...args: string[]) => {
+      const result = spawnSync("git", args, {
+        cwd: directory,
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim();
+    };
+    const commit = async (contents: string) => {
+      await writeFile(join(directory, "fixture.txt"), contents);
+      git("add", "fixture.txt");
+      git("commit", "-qm", contents);
+      return git("rev-parse", "HEAD");
+    };
+    git("init", "-q", "-b", "main");
+    git("config", "user.email", "fixture@example.test");
+    git("config", "user.name", "Fictional fixture author");
+    const main = await commit("main");
+    git("update-ref", "refs/remotes/origin/main", main);
+    git("switch", "-qc", "reviewed");
+    const candidate = await commit("candidate");
+    git("update-ref", "refs/remotes/origin/reviewed", candidate);
+    git("update-ref", "refs/remotes/fork/foreign", candidate);
+    git("switch", "-q", "main");
+
+    const { selectHostedRevision } = await import(runnerPath);
+    const select = (
+      branch?: string,
+      appSource?: string,
+      promptSource?: string,
+    ) => selectHostedRevision(directory, { branch, appSource, promptSource });
+    expect(select(undefined, undefined, candidate)).toEqual({
+      appCommit: main,
+      source: candidate,
+    });
+    expect(select("reviewed", candidate)).toEqual({
+      appCommit: candidate,
+      source: candidate,
+    });
+    expect(() => select("reviewed")).toThrow(/provided together/);
+    expect(() => select("reviewed", "HEAD")).toThrow(/full.*commit SHA/);
+    expect(() => select("reviewed", candidate, main)).toThrow(/same commit/);
+    expect(() => select("foreign", candidate)).toThrow(/origin branch tip/);
+    expect(() => select("reviewed", main)).toThrow(/origin branch tip/);
+
+    const advancedMain = await commit("advanced main");
+    git("update-ref", "refs/remotes/origin/main", advancedMain);
+    expect(() => select("reviewed", candidate)).toThrow(
+      /must contain origin\/main/,
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("candidate app files and dependency lock are selected before disposable provisioning", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "acceptance-candidate-app-"));
+  try {
+    const git = (...args: string[]) => {
+      const result = spawnSync("git", args, {
+        cwd: directory,
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim();
+    };
+    const save = (name: string, body: string, mode = 0o644) =>
+      writeFile(join(directory, name), body, { mode });
+    for (const path of [
+      "scripts/hosted-acceptance/convex",
+      "node_modules/.bin",
+      "convex",
+      "web",
+      "e2e",
+      "bin",
+    ]) {
+      await mkdir(join(directory, path), { recursive: true });
+    }
+    await cp(
+      "scripts/run-hosted-acceptance.mjs",
+      join(directory, "scripts/run-hosted-acceptance.mjs"),
+    );
+    await save(
+      "convex/convex.config.ts",
+      'import { defineApp } from "convex/server";\napp.use(staticHosting);',
+    );
+    await save("web/main.tsx", 'import App from "./App";\n      <App />');
+    await save("web/revision.txt", "main application");
+    await save("scripts/hosted-acceptance/convex/acceptanceAuth.ts", "fixture");
+    await save("e2e/fixture.spec.ts", "fixture test");
+    for (const file of [
+      "package.json",
+      "index.html",
+      "vite.config.ts",
+      "tsconfig.json",
+      "playwright.config.ts",
+    ]) {
+      await save(file, "{}");
+    }
+    await save("package-lock.json", "main lock");
+    git("init", "-q", "-b", "main");
+    git("config", "user.email", "fixture@example.test");
+    git("config", "user.name", "Fictional fixture author");
+    git(
+      "add",
+      "convex",
+      "web",
+      "scripts/hosted-acceptance",
+      "e2e",
+      "package-lock.json",
+      "package.json",
+      "index.html",
+      "vite.config.ts",
+      "tsconfig.json",
+      "playwright.config.ts",
+    );
+    git("commit", "-qm", "main");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("switch", "-qc", "reviewed");
+    await save("web/revision.txt", "candidate application");
+    await save("package-lock.json", "candidate lock");
+    git("commit", "-qam", "candidate");
+    git("update-ref", "refs/remotes/origin/reviewed", "HEAD");
+    const sha = git("rev-parse", "HEAD");
+    git("switch", "-q", "main");
+
+    const installed = join(directory, "candidate-installed");
+    const provisioned = join(directory, "candidate-provisioned");
+    await save(
+      "bin/npm",
+      `#!/bin/sh
+set -eu
+test "$1" = ci
+test -z "\${PILOT_CONVEX_ACCESS_TOKEN-}\${PILOT_KILO_API_KEY-}\${CONVEX_OVERRIDE_ACCESS_TOKEN-}"
+test "$(cat package-lock.json)" = 'candidate lock'
+test "$(cat web/revision.txt)" = 'candidate application'
+mkdir -p node_modules/.bin
+printf '#!/bin/sh\\nexit 0\\n' > node_modules/.bin/playwright
+chmod +x node_modules/.bin/playwright
+printf checked > '${installed}'
+`,
+      0o700,
+    );
+    await save(
+      "node_modules/.bin/convex",
+      `#!/bin/sh
+test -e '${installed}' || exit 2
+test "$(cat web/revision.txt)" = 'candidate application' || exit 2
+printf checked > '${provisioned}'
+exit 1
+`,
+      0o700,
+    );
+    const result = spawnSync(
+      process.execPath,
+      [
+        "scripts/run-hosted-acceptance.mjs",
+        "--candidate-branch",
+        "reviewed",
+        "--app-source",
+        sha,
+      ],
+      {
+        cwd: directory,
+        encoding: "utf8",
+        env: {
+          PATH: `${join(directory, "bin")}:${process.env.PATH}`,
+          PILOT_CONVEX_PROJECT: "fictional-team:fictional-project",
+          PILOT_CONVEX_ACCESS_TOKEN: "fixture-token",
+          PILOT_KILO_API_KEY: "fixture-key",
+        },
+      },
+    );
+    expect(result.stderr).toMatch(
+      /Hosted acceptance step failed \([^\n]*\/convex deployment\)/,
+    );
+    expect(await readFile(installed, "utf8")).toBe("checked");
+    expect(await readFile(provisioned, "utf8")).toBe("checked");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("stages and activates the committed candidate before the browser suite", async () => {
   const { evaluateCandidate } = await import(runnerPath);
   const events: string[] = [];
@@ -178,9 +372,9 @@ test("stages and activates the committed candidate before the browser suite", as
   await expect(evaluateCandidate(options)).rejects.toThrow(/incomplete/);
 });
 
-test("a successful browser process must report all six passing cases", async () => {
-  const { browserSmoke, requiredTitles } = await import(runnerPath);
-  expect(requiredTitles).toHaveLength(6);
+test("a successful browser process must pass every required case in the candidate", async () => {
+  const { browserSmoke } = await import(runnerPath);
+  const titles = ["first candidate case", "second candidate case"];
   const directory = await mkdtemp(join(tmpdir(), "acceptance-report-"));
   try {
     const executable = join(directory, "fake-playwright");
@@ -189,7 +383,12 @@ test("a successful browser process must report all six passing cases", async () 
       '#!/bin/sh\nprintf "%s" "$REPORT" > "$PLAYWRIGHT_JSON_OUTPUT_FILE"\n',
       { mode: 0o700 },
     );
-    const specs = requiredTitles.map((title: string) => ({
+    await mkdir(join(directory, "e2e"));
+    await writeFile(
+      join(directory, "e2e/required-cases.json"),
+      JSON.stringify(titles),
+    );
+    const specs = titles.map((title: string) => ({
       title,
       tests: [{ results: [{ status: "passed" }] }],
     }));
@@ -200,6 +399,14 @@ test("a successful browser process must report all six passing cases", async () 
         executable,
       );
     await run();
+    await expect(
+      browserSmoke(
+        directory,
+        { REPORT: JSON.stringify({ suites: [{ specs }] }) },
+        executable,
+        ["an existing required case"],
+      ),
+    ).rejects.toThrow(/did not pass/);
     specs[0].tests[0].results[0].status = "skipped";
     await expect(run()).rejects.toThrow(/did not pass/);
     specs.shift();

@@ -37,12 +37,86 @@ function run(cwd, command, args, env = deploymentEnv, quiet = false) {
   if (result.status !== 0) {
     throw new Error(`Hosted acceptance step failed (${command} ${args[0]}).`);
   }
+  return result.stdout;
 }
 
 async function update(file, before, after) {
   const original = await readFile(file, "utf8");
   if (!original.includes(before)) throw new Error(`Could not prepare ${file}.`);
   await writeFile(file, original.replace(before, after));
+}
+
+export function selectHostedRevision(cwd, { branch, appSource, promptSource }) {
+  function git(...args) {
+    return spawnSync("git", args, {
+      cwd,
+      env: deploymentEnv,
+      encoding: "utf8",
+    });
+  }
+
+  if (branch !== undefined || appSource !== undefined) {
+    if (!branch || !appSource)
+      throw new Error(
+        "Candidate branch and app source must be provided together.",
+      );
+    if (!/^[a-f0-9]{40}$/.test(appSource))
+      throw new Error("Candidate app source must be a full Git commit SHA.");
+    if (git("check-ref-format", `refs/heads/${branch}`).status !== 0)
+      throw new Error("Candidate branch is not a valid branch name.");
+    const tip = git(
+      "show-ref",
+      "--verify",
+      "--hash",
+      `refs/remotes/origin/${branch}`,
+    );
+    if (tip.status !== 0 || tip.stdout.trim() !== appSource)
+      throw new Error("Candidate SHA must match the origin branch tip.");
+    if (
+      git("merge-base", "--is-ancestor", "refs/remotes/origin/main", appSource)
+        .status !== 0
+    )
+      throw new Error("Candidate commit must contain origin/main.");
+    if (promptSource !== undefined && promptSource !== appSource)
+      throw new Error("Candidate app and prompt must use the same commit.");
+    return { appCommit: appSource, source: appSource };
+  }
+
+  const head = git("rev-parse", "--verify", "HEAD^{commit}");
+  const appCommit = head.stdout?.trim() ?? "";
+  if (head.status !== 0 || !/^[a-f0-9]{40}$/.test(appCommit))
+    throw new Error("Could not resolve HEAD.");
+  return { appCommit, source: promptSource ?? appCommit };
+}
+
+async function prepareHostedDependencies(directory) {
+  for (const manifest of ["package.json", "package-lock.json"]) {
+    const [driver, candidate] = await Promise.all([
+      readFile(join(root, manifest)),
+      readFile(join(directory, manifest)),
+    ]);
+    if (!driver.equals(candidate)) {
+      const env = {
+        PATH: process.env.PATH,
+        CI: process.env.CI,
+        PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
+      };
+      run(directory, "npm", ["ci"], env, true);
+      run(
+        directory,
+        join(directory, "node_modules/.bin/playwright"),
+        ["install", "chromium"],
+        env,
+        true,
+      );
+      return;
+    }
+  }
+  await symlink(
+    join(root, "node_modules"),
+    join(directory, "node_modules"),
+    "dir",
+  );
 }
 
 async function prepare(directory, appCommit) {
@@ -62,6 +136,7 @@ async function prepare(directory, appCommit) {
       archive,
       appCommit,
       ...entries,
+      "package-lock.json",
       "scripts/hosted-acceptance",
       "playwright.config.ts",
       "e2e",
@@ -73,11 +148,13 @@ async function prepare(directory, appCommit) {
       await cp(join(root, entry), join(directory, entry), { recursive: true });
     }
   }
-  await symlink(
-    join(root, "node_modules"),
-    join(directory, "node_modules"),
-    "dir",
-  );
+  if (appCommit) await prepareHostedDependencies(directory);
+  else
+    await symlink(
+      join(root, "node_modules"),
+      join(directory, "node_modules"),
+      "dir",
+    );
   await cp(
     join(appCommit ? directory : root, "scripts/hosted-acceptance"),
     directory,
@@ -141,20 +218,30 @@ async function verifyStaged(directory) {
   run(directory, "npm", ["run", "build"], localEnv);
 }
 
-export const requiredTitles = [
-  "the published sign-in loads and applies the app stylesheet",
-  "Google sign-in starts OAuth and the callback rejects incomplete requests",
-  "the same account shares a week across independent browser sessions",
-  "a different account sees only its own week",
-  "a signed-in fictional account without an invitation cannot start a record",
-  "the 45-minute week preserves attempts, approved links and unreported durations",
-];
+async function readRequiredTitles(directory) {
+  const titles = await readFile(
+    join(directory, "e2e/required-cases.json"),
+    "utf8",
+  ).then(JSON.parse);
+  if (
+    !Array.isArray(titles) ||
+    titles.length === 0 ||
+    !titles.every((title) => typeof title === "string" && title.trim())
+  ) {
+    throw new Error("Invalid required hosted browser cases.");
+  }
+  return titles;
+}
 
 export async function browserSmoke(
   directory,
   env,
   executable = join(root, "node_modules/.bin/playwright"),
+  baseline = [],
 ) {
+  const titles = [
+    ...new Set([...baseline, ...(await readRequiredTitles(directory))]),
+  ];
   const report = join(directory, "report.json");
   const result = spawnSync(
     executable,
@@ -178,12 +265,9 @@ export async function browserSmoke(
   } catch {
     throw new Error("Invalid Playwright report.");
   }
-  const cases = formatPlaywrightReport(suites, requiredTitles);
+  const cases = formatPlaywrightReport(suites, titles);
   for (const line of cases) console.log(line);
-  if (
-    result.status !== 0 ||
-    !requiredBrowserCasesPassed(suites, requiredTitles)
-  )
+  if (result.status !== 0 || !requiredBrowserCasesPassed(suites, titles))
     throw new Error("Hosted browser acceptance did not pass.");
   return cases;
 }
@@ -324,6 +408,8 @@ async function checkVisibility(cloudUrl, account) {
       ["mutation", "acceptancePrompt:activateCandidate"],
       ["query", "coachPrompts:liveVerificationTarget"],
       ["action", "coach:verifyLivePrompt"],
+      ["mutation", "planDeclines:backfill"],
+      ["mutation", "planDeclines:decline"],
     ]) {
       try {
         await client[method](ref(name), {});
@@ -425,11 +511,21 @@ async function main() {
       "check-config": { type: "boolean" },
       "build-only": { type: "boolean" },
       "verify-staged": { type: "boolean" },
+      "candidate-branch": { type: "string" },
+      "app-source": { type: "string" },
       "prompt-source": { type: "string" },
       "review-minutes": { type: "string" },
     },
   });
+  const candidate = {
+    branch: values["candidate-branch"],
+    appSource: values["app-source"],
+    promptSource: values["prompt-source"],
+  };
+  const hasCandidate =
+    candidate.branch !== undefined || candidate.appSource !== undefined;
   if (values["check-config"]) {
+    if (hasCandidate) selectHostedRevision(root, candidate);
     scope();
     return;
   }
@@ -438,20 +534,14 @@ async function main() {
     throw new Error("Supply --review-minutes from 1 to 60.");
   const project =
     values["build-only"] || values["verify-staged"] ? undefined : scope();
-  let appCommit;
-  if (project) {
-    appCommit = spawnSync("git", ["rev-parse", "--verify", "HEAD^{commit}"], {
-      cwd: root,
-      encoding: "utf8",
-    }).stdout?.trim();
-    if (!/^[a-f0-9]{40}$/.test(appCommit ?? ""))
-      throw new Error("Could not resolve HEAD.");
-  }
+  if (hasCandidate && !project)
+    throw new Error("Candidate selection requires hosted acceptance.");
+  const revision = project ? selectHostedRevision(root, candidate) : undefined;
   const directory = await mkdtemp(
     join(tmpdir(), "coach-jack-hosted-acceptance-"),
   );
   try {
-    await prepare(directory, appCommit);
+    await prepare(directory, revision?.appCommit);
     if (values["verify-staged"]) {
       await verifyStaged(directory);
       return;
@@ -464,6 +554,7 @@ async function main() {
       return;
     }
 
+    if (!revision) throw new Error("Missing hosted app revision.");
     const runId = randomUUID();
     const { baseUrl, cloudUrl, key, deployment } = await provision(
       directory,
@@ -471,13 +562,13 @@ async function main() {
       runId,
     );
     const scopedEnv = { ...deploymentEnv, CONVEX_DEPLOY_KEY: key };
-    const convex = (args, quiet) =>
+    const convex = (args) =>
       run(
         directory,
         join(root, "node_modules/.bin/convex"),
         args,
         scopedEnv,
-        quiet,
+        true,
       );
     const settings = {
       SITE_URL: baseUrl,
@@ -489,16 +580,22 @@ async function main() {
         ? { COACH_MODEL: deploymentEnv.PILOT_COACH_MODEL }
         : {}),
     };
-    const settingsFile = join(directory, ".acceptance-env");
-    await writeFile(
-      settingsFile,
-      Object.entries(settings)
-        .map(([name, value]) => `${name}=${JSON.stringify(value)}`)
-        .join("\n"),
-      { mode: 0o600 },
+    const settingsDirectory = await mkdtemp(
+      join(tmpdir(), "coach-hosted-settings-"),
     );
-    convex(["env", "set", "--force", "--from-file", settingsFile], true);
-    await rm(settingsFile);
+    try {
+      const settingsFile = join(settingsDirectory, "convex.env");
+      await writeFile(
+        settingsFile,
+        Object.entries(settings)
+          .map(([name, value]) => `${name}=${JSON.stringify(value)}`)
+          .join("\n"),
+        { mode: 0o600 },
+      );
+      convex(["env", "set", "--force", "--from-file", settingsFile]);
+    } finally {
+      await rm(settingsDirectory, { recursive: true, force: true });
+    }
     const { createPromptOperator } = await import(
       "./coach-prompt-operator.mjs"
     );
@@ -507,62 +604,82 @@ async function main() {
       target: deployment,
       deployKey: key,
     });
+    let backfill;
     const metadata = await evaluateCandidate({
-      appCommit,
+      appCommit: revision.appCommit,
       deployment,
       operator,
-      source: values["prompt-source"],
+      source: revision.source,
       deploy: () =>
-        convex([
-          "dev",
-          "--once",
-          "--typecheck",
-          "enable",
-          "--tail-logs",
-          "disable",
-        ]),
+        run(
+          directory,
+          join(directory, "node_modules/.bin/convex"),
+          ["dev", "--once", "--typecheck", "enable", "--tail-logs", "disable"],
+          scopedEnv,
+          true,
+        ),
       browser: async () => {
+        const { rehearseHostedBackfill } = await import(
+          "./hosted-backfill.mts"
+        );
+        backfill = rehearseHostedBackfill((args) =>
+          JSON.parse(
+            convex([
+              "run",
+              "planDeclines:backfill",
+              JSON.stringify(args),
+            ]).toString(),
+          ),
+        );
         run(
           directory,
           "npx",
           ["--no-install", "@convex-dev/static-hosting", "upload", "--build"],
           scopedEnv,
+          true,
         );
 
         const accounts = await provisionAccounts(
           cloudUrl,
           runId,
           (userId, username) => {
-            convex(
-              [
-                "run",
-                "acceptanceAuth:setFixtureEmail",
-                JSON.stringify({ userId, username }),
-              ],
-              true,
-            );
+            convex([
+              "run",
+              "acceptanceAuth:setFixtureEmail",
+              JSON.stringify({ userId, username }),
+            ]);
           },
         );
         const addresses = [accounts.alice, accounts.bob].map(
           ({ username }) => `${username}@example.test`,
         );
         const setInvite = (email, enabled) =>
-          convex(
-            ["run", "pilot:setInvite", JSON.stringify({ email, enabled })],
-            true,
-          );
+          convex([
+            "run",
+            "pilot:setInvite",
+            JSON.stringify({ email, enabled }),
+          ]);
         try {
           for (const email of addresses) setInvite(email, true);
           await checkVisibility(cloudUrl, accounts.alice).catch(() => {
-            throw new Error("Admitted session prompt visibility check failed.");
+            throw new Error(
+              "Admitted session internal function visibility check failed.",
+            );
           });
-          console.log("Admitted session prompt visibility check passed.");
+          console.log(
+            "Admitted session internal function visibility check passed.",
+          );
           const browserEnv = {
             ...deploymentEnv,
             PILOT_BASE_URL: baseUrl,
             PILOT_TEST_ACCOUNTS: JSON.stringify(accounts),
           };
-          const cases = await browserSmoke(directory, browserEnv);
+          const cases = await browserSmoke(
+            directory,
+            browserEnv,
+            join(directory, "node_modules/.bin/playwright"),
+            await readRequiredTitles(root),
+          );
           if (minutes) await reviewWindow(Number(minutes), baseUrl, accounts);
           return cases;
         } finally {
@@ -579,7 +696,16 @@ async function main() {
         }
       },
     });
-    console.log("Hosted evidence", JSON.stringify(metadata));
+    console.log(
+      "Hosted evidence",
+      JSON.stringify({
+        ...metadata,
+        ...(values["candidate-branch"]
+          ? { candidateBranch: values["candidate-branch"] }
+          : {}),
+        backfill,
+      }),
+    );
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
