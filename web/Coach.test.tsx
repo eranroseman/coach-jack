@@ -9,7 +9,9 @@ import type { RecordId } from "../convex/records";
 import App from "./App";
 import { Coach } from "./Coach";
 
-const send = vi.fn();
+const send = vi.fn(),
+  confirm = vi.fn(),
+  resume = vi.fn();
 const removed = new Set<string>();
 const watch = vi.fn(
   (
@@ -46,8 +48,18 @@ const queries = vi.fn((name: string) => {
 });
 vi.mock("convex/react", () => ({
   useQueries: (input: Parameters<typeof watch>[0]) => watch(input),
-  useAction: () => send,
-  useMutation: () => vi.fn(),
+  useAction: (fn: Parameters<typeof getFunctionName>[0]) => {
+    switch (getFunctionName(fn)) {
+      case "coach:sendTurn":
+        return send;
+      case "coach:continueAfterSave":
+        return resume;
+      default:
+        return vi.fn();
+    }
+  },
+  useMutation: (fn: Parameters<typeof getFunctionName>[0]) =>
+    getFunctionName(fn) === "coachTurns:confirmActivities" ? confirm : vi.fn(),
   usePaginatedQuery: () => ({
     results: [],
     status: "Exhausted",
@@ -83,6 +95,8 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   window.history.replaceState(null, "", "/");
   send.mockReset();
+  confirm.mockReset();
+  resume.mockReset();
   removed.clear();
   historyError = undefined;
   watch.mockClear();
@@ -140,20 +154,26 @@ function renderApp() {
 }
 
 async function submit(text = "First message") {
-  container.querySelector("textarea")!.value = text;
+  container.querySelector<HTMLTextAreaElement>(
+    "textarea[name=message]",
+  )!.value = text;
   await click("Send");
 }
 
-function deferredReply() {
-  let resolve!: (value: typeof reply) => void;
+function deferred<T>() {
+  let resolve!: (value: T) => void;
   let reject!: (error: Error) => void;
-  send.mockReturnValueOnce(
-    new Promise<typeof reply>((done, fail) => {
-      resolve = done;
-      reject = fail;
-    }),
-  );
-  return { resolve, reject };
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+function deferredReply() {
+  const pending = deferred<typeof reply>();
+  send.mockReturnValueOnce(pending.promise);
+  return pending;
 }
 
 test("retry before reservation uses the same request and replacement clears the conversation", async () => {
@@ -170,6 +190,7 @@ test("retry before reservation uses the same request and replacement clears the 
   expect(container.textContent).toContain("Activity saved");
   expect(container.textContent).toContain("More daylight");
   await render(1, "second");
+  expect(editor()).toBeNull();
   expect(container.textContent).not.toMatch(
     /First message|Original answer|More daylight|Activity saved/,
   );
@@ -454,6 +475,24 @@ test("revocation clears protected text and results, including late replies", asy
   await render();
   observed = new Error("private access error");
   await render();
+  await act(async () => pending.resolve(reply));
+  expect(watch).toHaveBeenLastCalledWith({});
+  expect(container.textContent).not.toMatch(
+    /First message|Original answer|More daylight|Activity saved|Retry|private access/,
+  );
+  expect(container.querySelector("textarea")).toBeNull();
+});
+
+test("revocation clears a draft while another dispatch is pending", async () => {
+  send.mockResolvedValueOnce(invitation);
+  await render();
+  await submit();
+  expect(editor()).toBeTruthy();
+  const pending = deferredReply();
+  await submit("Next");
+  observed = new Error("private access error");
+  await render();
+  expect(editor()).toBeNull();
   await act(async () => pending.resolve(reply));
   expect(watch).toHaveBeenLastCalledWith({});
   expect(container.textContent).not.toMatch(
@@ -789,5 +828,365 @@ test("a proposal removes deleted activity details even when an older action resu
   assertStale();
   expect(container.textContent).not.toContain(
     "Deleted activity private detail",
+  );
+});
+
+const draft = {
+  activities: [{ type: "Walk", date: "2026-12-20", minutes: 20 }],
+  reads: [{ name: "readReview", args: { week: "2026-W51" } }],
+};
+test("save retry freezes edits, then retrying the answer only reads", async () => {
+  send.mockResolvedValueOnce({ draft, text: "Review.", receipts: [] });
+  confirm
+    .mockRejectedValueOnce(new Error("lost"))
+    .mockResolvedValueOnce([saved]);
+  resume
+    .mockRejectedValueOnce(new Error("lost"))
+    .mockResolvedValueOnce({ text: "40 minutes." });
+  await render();
+  await submit();
+  expect(confirm).not.toHaveBeenCalled();
+  await click("Save activity");
+  expect(container.querySelector("input[type=date]:disabled")).toBeTruthy();
+  expect(container.textContent).toContain("Week");
+  expect(resume).not.toHaveBeenCalled();
+  await click("Retry save");
+  expect(confirm.mock.calls[1]).toEqual(confirm.mock.calls[0]);
+  expect(container.textContent).toContain("Activity saved.");
+  await click("Retry answer");
+  expect(resume).toHaveBeenCalledTimes(2);
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(container.querySelectorAll('[data-author="user"]')).toHaveLength(1);
+  expect(container.textContent).toContain("40 minutes.");
+});
+
+test("consent renewal never replays an outstanding read", async () => {
+  send.mockResolvedValueOnce({ draft, text: "Review.", receipts: [] });
+  confirm.mockResolvedValueOnce([saved]);
+  await render();
+  await submit();
+  await render(null);
+  await click("Save activity");
+  await render(2);
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(resume).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+test("a changed match keeps the edited batch until explicit unlink", async () => {
+  const planned = {
+    type: "Walk",
+    date: "2026-12-18",
+    minutes: 30,
+    intensity: "moderate",
+    schedule: "",
+  };
+  const row = {
+    ...draft.activities[0],
+    planned,
+    match: { plannedId: "p", version: 1 },
+  };
+  send.mockResolvedValueOnce({
+    draft: { activities: [row, ...draft.activities], reads: [] },
+    text: "Review.",
+    receipts: [],
+  });
+  confirm
+    .mockRejectedValueOnce(new ConvexError({ code: "MATCH_CHANGED", index: 0 }))
+    .mockResolvedValueOnce([saved]);
+  await render();
+  await submit();
+  await click("Remove activity 2");
+  const input = container.querySelector<HTMLInputElement>(
+    'input[name="minutes"]',
+  )!;
+  await updateView(() => {
+    input.value = "10";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click("Save activity");
+  expect(container.textContent).toContain("This match changed");
+  expect(input.value).toBe("10");
+  expect(document.activeElement).toBe(editor()!.querySelector("fieldset"));
+  expect(editor()!.querySelector("button[type=submit]:disabled")).toBeTruthy();
+  expect(confirm.mock.calls[0][0].activities).toEqual([
+    { ...draft.activities[0], minutes: 10, match: row.match },
+  ]);
+  await click("Remove match");
+  await click("Save activity");
+  expect(confirm.mock.calls[1][0].activities).toEqual([
+    { ...draft.activities[0], minutes: 10 },
+  ]);
+});
+
+test("the warning precedes send and the next reservation retires the draft", async () => {
+  send.mockResolvedValueOnce({ draft, text: "Review.", receipts: [] });
+  await render();
+  await submit();
+  const editor = () =>
+    container.querySelector('[aria-label="Activity log draft"]');
+  expect(editor()).toBeTruthy();
+  expect(container.textContent).toContain("discard the unsaved draft");
+  const pending = deferredReply();
+  await submit("Another message");
+  expect(editor()).toBeTruthy();
+  observed = { state: "running", receipts: [] };
+  await render();
+  expect(editor()).toBeNull();
+  await act(async () => pending.resolve(reply));
+  expect(editor()).toBeNull();
+});
+
+const invitation = { draft, text: "Review.", receipts: [] };
+const editor = () =>
+  container.querySelector('[aria-label="Activity log draft"]');
+
+test.each(["mutation", "subscription"])(
+  "%s first resolves the snapshot once and removal stays final",
+  async (first) => {
+    const mutation = deferred<(typeof saved)[]>();
+    send.mockResolvedValueOnce(invitation).mockResolvedValueOnce(reply);
+    confirm.mockReturnValueOnce(mutation.promise);
+    resume.mockResolvedValueOnce({ text: "Final answer" });
+    await render();
+    await submit();
+    const button = editor()!.querySelector<HTMLButtonElement>(
+      "button[type=submit]",
+    )!;
+    button.focus();
+    await click("Save activity");
+    expect(
+      container.querySelector(".coach-composer button[type=submit]:disabled"),
+    ).toBeTruthy();
+    if (first === "mutation") await updateView(() => mutation.resolve([saved]));
+    else {
+      observed = { state: "complete", receipts: [saved] };
+      await render();
+    }
+    expect(document.activeElement).toBe(
+      container.querySelector(".chat-response"),
+    );
+    expect(editor()).toBeNull();
+    expect(container.querySelector(".chat-receipt span")?.textContent).toBe(
+      "Activity saved.",
+    );
+    expect(container.querySelector(".chat-receipt")?.textContent).toMatch(
+      /Walk.*2026-12-20.*20 minutes/,
+    );
+    expect(
+      container.querySelector(
+        "[data-author=assistant][data-continuation=complete]",
+      )?.textContent,
+    ).toContain("Final answer");
+    observed = {
+      state: "complete",
+      receipts: [{ ...saved, status: "removed" }],
+    };
+    await render();
+    await updateView(() => mutation.resolve([saved]));
+    expect(container.querySelector(".chat-receipt")?.textContent).toBe(
+      "Activity removed.",
+    );
+    expect(resume).toHaveBeenCalledTimes(1);
+    observed = null;
+    await submit("Next");
+    expect(send.mock.calls[1][0].messages[1].content).toBe("Final answer");
+  },
+);
+
+test("failed dispatch preserves the original review scope", async () => {
+  send.mockResolvedValueOnce(invitation);
+  confirm.mockResolvedValueOnce([saved]);
+  resume.mockResolvedValueOnce({ text: "Done" });
+  await render();
+  await submit();
+  const pending = deferredReply();
+  expect(
+    container.querySelector("[name=message]")?.getAttribute("aria-describedby"),
+  ).toContain("draft-warning");
+  await submit("Next");
+  expect(editor()!.querySelector("input:disabled")).toBeTruthy();
+  await updateView(() => pending.reject(new Error("lost")));
+  await click("Save activity");
+  const { recordId, conversationId, turnId, messages } = send.mock.calls[0][0];
+  expect(confirm).toHaveBeenCalledWith({
+    recordId,
+    conversationId,
+    turnId,
+    activities: draft.activities,
+  });
+  expect(resume).toHaveBeenCalledWith({
+    recordId,
+    conversationId,
+    turnId,
+    messages,
+    reads: draft.reads,
+  });
+  expect(container.querySelectorAll(".chat-turn")[0].textContent).toContain(
+    "Done",
+  );
+});
+
+test.each(["before", "during"])(
+  "pausing consent %s the answer prevents replay even with the same selection",
+  async (when) => {
+    send.mockResolvedValueOnce(invitation).mockResolvedValueOnce(reply);
+    confirm.mockResolvedValueOnce([saved]);
+    const answer = deferred<{ text: string }>();
+    resume.mockReturnValueOnce(answer.promise);
+    await render();
+    await submit();
+    if (when === "during") await click("Save activity");
+    await render(null);
+    await render(1);
+    if (when === "before") await click("Save activity");
+    await updateView(() => answer.resolve({ text: "Late answer" }));
+    expect(resume).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
+    expect(container.textContent).not.toMatch(/Late answer|Retry answer/);
+    await submit("Fresh");
+    expect(send.mock.calls[1][0].messages).toEqual([
+      { role: "user", content: "Fresh" },
+    ]);
+  },
+);
+
+test("duplicate rows retain independent edits and blank minutes save as null", async () => {
+  send.mockResolvedValueOnce({
+    ...invitation,
+    draft: {
+      activities: [...draft.activities, ...draft.activities],
+      reads: [],
+    },
+  });
+  confirm.mockRejectedValueOnce(new ConvexError("FUTURE_ACTIVITY_DATE"));
+  await render();
+  await submit();
+  const second =
+    editor()!.querySelectorAll<HTMLInputElement>("[name=minutes]")[1];
+  const edit = (text: string) =>
+    updateView(() => {
+      second.value = text;
+      second.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  await edit("1.5");
+  expect(editor()!.querySelector("button[type=submit]:disabled")).toBeTruthy();
+  await click("Remove activity 1");
+  expect(second.isConnected).toBe(true);
+  await edit("");
+  await click("Save activity");
+  expect(confirm.mock.calls[0][0].activities).toEqual([
+    { ...draft.activities[0], minutes: null },
+  ]);
+  expect(second.disabled).toBe(false);
+  await click("Remove activity 1");
+  expect(editor()!.querySelector("button[type=submit]:disabled")).toBeTruthy();
+  await click("Discard draft");
+  expect(editor()).toBeNull();
+});
+
+test("a record change clears the draft and pending reads", async () => {
+  send.mockResolvedValueOnce(invitation);
+  await render();
+  await submit();
+  expect(editor()).toBeTruthy();
+  await render(1, "second");
+  expect(editor()).toBeNull();
+  expect(resume).not.toHaveBeenCalled();
+});
+
+test.each(["send", "revoke"])(
+  "a late answer is ignored after %s",
+  async (event) => {
+    const pending = deferred<{ text: string }>();
+    send.mockResolvedValueOnce(invitation).mockResolvedValueOnce(reply);
+    confirm.mockResolvedValueOnce([saved]);
+    resume.mockReturnValueOnce(pending.promise);
+    await render();
+    await submit();
+    await click("Save activity");
+    expect(resume).toHaveBeenCalledTimes(1);
+    if (event === "send") await submit("Next");
+    else {
+      observed = new Error("lost access");
+      await render();
+    }
+    await updateView(() => pending.resolve({ text: "Late answer" }));
+    expect(container.textContent).not.toContain("Late answer");
+    expect(container.querySelector("[data-continuation]")).toBeNull();
+  },
+);
+
+test("a completed dispatch replaces the editor and hidden saves leave focus alone", async () => {
+  send.mockResolvedValueOnce(invitation).mockResolvedValueOnce({
+    ...invitation,
+    draft: {
+      activities: [{ ...draft.activities[0], type: "Cycle" }],
+      reads: [],
+    },
+  });
+  confirm.mockResolvedValueOnce([saved]);
+  await render();
+  await submit();
+  await submit("Next");
+  expect(editor()!.querySelector<HTMLInputElement>("[name=type]")!.value).toBe(
+    "Cycle",
+  );
+  await render(1, "r", false);
+  const button = editor()!.querySelector<HTMLButtonElement>(
+    "button[type=submit]",
+  )!;
+  button.focus();
+  await click("Save activity");
+  expect(document.activeElement).not.toBe(
+    container.querySelectorAll(".chat-response")[1],
+  );
+  expect(resume).not.toHaveBeenCalled();
+});
+
+test("deletion unmounts the tab's draft", async () => {
+  send.mockResolvedValueOnce(invitation);
+  await renderApp();
+  await submit();
+  expect(editor()).toBeTruthy();
+  deletionStatus = "deleting";
+  record = null;
+  await renderApp();
+  expect(editor()).toBeNull();
+});
+
+test("a late mutation can remove an earlier confirmation without another read", async () => {
+  send
+    .mockResolvedValueOnce(invitation)
+    .mockResolvedValueOnce({ text: "Next", receipts: [] });
+  const mutation = deferred<(typeof saved)[]>();
+  confirm.mockReturnValueOnce(mutation.promise);
+  resume.mockResolvedValueOnce({ text: "Answer" });
+  await render();
+  await submit();
+  await updateView(() => {
+    const save = editor()!.querySelector<HTMLButtonElement>(
+      "button[type=submit]",
+    )!;
+    save.click();
+    save.click();
+    container.querySelector<HTMLTextAreaElement>("[name=message]")!.value =
+      "Blocked";
+    container
+      .querySelector<HTMLButtonElement>(".coach-composer button[type=submit]")!
+      .click();
+  });
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledTimes(1);
+  observed = { state: "complete", receipts: [saved] };
+  await render();
+  observed = null;
+  await submit("Next");
+  await updateView(() => mutation.resolve([{ ...saved, status: "removed" }]));
+  expect(container.querySelector(".chat-receipt")?.textContent).toBe(
+    "Activity removed.",
+  );
+  expect(resume).toHaveBeenCalledTimes(1);
+  expect(container.querySelectorAll(".chat-turn")[1].textContent).toContain(
+    "Next",
   );
 });

@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { RecordId } from "../convex/records";
 import { useConversation } from "./useConversation";
+import { ActivityLogDraft } from "./ActivityLogDraft";
 import "./Coach.css";
 
 const ProposalCard = lazy(() =>
@@ -53,6 +54,7 @@ function Conversation({
   const revokedNotice = useRef<HTMLParagraphElement>(null);
   const handledFocus = useRef<Props["focusRequest"]>(undefined);
   const latestResponse = useRef<HTMLElement>(null);
+  const reviewResponse = useRef<HTMLElement>(null);
   const focusTurn = useRef<string | undefined>(undefined);
   const restoreRecoveryFocus = useRef(false);
   const earlierMessage = useRef<HTMLParagraphElement>(null);
@@ -173,6 +175,19 @@ function Conversation({
       </p>
     );
 
+  function save() {
+    const target = reviewResponse.current;
+    if (
+      active &&
+      !document.hidden &&
+      target &&
+      !target.closest("[hidden]") &&
+      document.activeElement?.closest(".draft-controls")
+    )
+      target.focus();
+    void chat.saveDraft();
+  }
+
   const receiptsByTurn = new Map<string, typeof chat.receipts>();
   const visibleTurns = chat.transcript.slice(transcriptStart);
   const visibleTurnIds = new Set(visibleTurns.map(({ id }) => id));
@@ -260,25 +275,63 @@ function Conversation({
               </p>
               <article
                 className="chat-response"
-                ref={latest ? latestResponse : undefined}
-                tabIndex={latest ? -1 : undefined}
+                ref={(node) => {
+                  if (latest) latestResponse.current = node;
+                  if (entry.id === chat.draftTurnId)
+                    reviewResponse.current = node;
+                }}
+                tabIndex={
+                  latest ||
+                  entry.id === chat.draftTurnId ||
+                  entry.id === chat.savedTurnId
+                    ? -1
+                    : undefined
+                }
                 aria-label={
                   latest ? "Coach Jack’s reply and status" : undefined
                 }
               >
                 {entry.reply !== undefined && (
-                  <p className="message" data-author="assistant">
+                  <p
+                    className="message"
+                    data-author="assistant"
+                    data-continuation={entry.continued ? "complete" : undefined}
+                  >
                     <strong>Coach Jack</strong>
                     {entry.reply}
                   </p>
                 )}
-                {receiptsByTurn.get(entry.id)?.map(({ activityId, status }) => (
-                  <p className="chat-receipt" key={activityId}>
-                    {status === "saved"
-                      ? "Activity saved."
-                      : "Activity removed."}
-                  </p>
-                ))}
+                {receiptsByTurn
+                  .get(entry.id)
+                  ?.map(({ activityId, status, detail }) => (
+                    <p className="chat-receipt" key={activityId}>
+                      <span>
+                        {status === "saved"
+                          ? "Activity saved."
+                          : "Activity removed."}
+                      </span>
+                      {detail && (
+                        <>
+                          {" "}
+                          {detail.type} ·{" "}
+                          <time dateTime={detail.date}>{detail.date}</time>
+                          {detail.minutes !== null &&
+                            ` · ${detail.minutes} minutes`}
+                        </>
+                      )}
+                    </p>
+                  ))}
+                {entry.id === chat.savedTurnId && chat.retryRead && (
+                  <>
+                    <p role="alert">
+                      The activity was saved. Coach Jack couldn’t finish the
+                      answer.
+                    </p>
+                    <button type="button" onClick={chat.retryRead}>
+                      Retry answer
+                    </button>
+                  </>
+                )}
                 {latest && (
                   <>
                     <p role="status" className="action-status">
@@ -341,6 +394,37 @@ function Conversation({
           </Suspense>
         </div>
       )}
+      {chat.draft && (
+        <div className="draft-controls">
+          <ActivityLogDraft
+            key={chat.draftTurnId}
+            draft={chat.draft}
+            locked={chat.draftLocked}
+            conflict={chat.conflict}
+            onChange={chat.changeDraft}
+            onSave={save}
+            onDiscard={chat.discardDraft}
+          />
+          {chat.invalidDraft && (
+            <p role="alert">
+              Check each activity and date. Only completed activities through
+              today can be saved.
+            </p>
+          )}
+          {chat.saveState === "saving" && <p role="status">Saving activity…</p>}
+          {chat.saveState === "uncertain" && (
+            <>
+              <p role="alert">
+                The save couldn’t be confirmed. Reloading clears this draft.
+                Check Week for saved activities.
+              </p>
+              <button type="button" onClick={save}>
+                Retry save
+              </button>
+            </>
+          )}
+        </div>
+      )}
       {consentVersion !== null && (
         <form
           className="coach-composer"
@@ -388,6 +472,7 @@ function Conversation({
                 [
                   invalid && "chat-error",
                   pendingProposal && "proposal-warning",
+                  chat.draft && "draft-warning",
                   starterChoice && draftChoiceId,
                 ]
                   .filter(Boolean)
@@ -437,6 +522,11 @@ function Conversation({
           {pendingProposal && (
             <p id="proposal-warning" className="muted">
               Sending another message closes this pending proposal.
+            </p>
+          )}
+          {chat.draft && (
+            <p id="draft-warning" className="muted">
+              Sending another message will discard the unsaved draft.
             </p>
           )}
           <button type="submit" disabled={chat.busy}>
