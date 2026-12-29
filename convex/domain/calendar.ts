@@ -59,3 +59,25 @@ export function weekBounds(week: IsoWeek): {
     end: sunday.year > 9999 ? "9999-12-31" : sunday.toString(),
   };
 }
+
+export function splitProgressDates(
+  start: LocalDate,
+  end: LocalDate,
+): Array<{ week: IsoWeek; start: LocalDate; end: LocalDate }> {
+  const first = plainDate(start);
+  const last = plainDate(end);
+  if (start > end) throw new ConvexError("INVALID_PROGRESS_RANGE");
+  if (first.until(last, { largestUnit: "day" }).days >= 84)
+    throw new ConvexError("PROGRESS_RANGE_TOO_LONG");
+
+  const slices = [];
+  let date = start;
+  while (true) {
+    const week = weekOf(date);
+    const weekEnd = weekBounds(week).end;
+    const sliceEnd = weekEnd < end ? weekEnd : end;
+    slices.push({ week, start: date, end: sliceEnd });
+    if (sliceEnd === end) return slices;
+    date = plainDate(sliceEnd).add({ days: 1 }).toString();
+  }
+}

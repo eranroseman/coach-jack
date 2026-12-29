@@ -510,3 +510,159 @@ test("deleting a record purges private plan data", async () => {
     vi.useRealTimers();
   }
 });
+
+async function progressFixture() {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(new Date("2026-12-21T04:00:00Z"));
+  const { t, alice, bob } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  const bobRecordId = await startFixtureRecord(bob);
+  await seedWeek45(t, recordId);
+  for (const [type, minutes] of [
+    ["Walk", null],
+    ["Stretch", 5],
+  ] as const) {
+    await alice.mutation(api.activities.log, {
+      recordId,
+      activity: { type, minutes, date: asOf },
+      submissionId: `progress-${type}`,
+    });
+  }
+  await bob.mutation(api.activities.log, {
+    recordId: bobRecordId,
+    activity: { type: "Dance", minutes: 30, date: "2026-12-17" },
+    submissionId: "progress-bob",
+  });
+  const turn = { recordId, conversationId: "progress", turnId: "1" };
+  const reserved = await alice.mutation(internal.coachTurns.reserve, {
+    ...turn,
+    consentVersion: 1,
+    sequence: 1,
+  });
+  expect(reserved).toMatchObject({ today: asOf });
+  const progress = (
+    start: string,
+    end: string,
+    options: { includePlanAdherence?: boolean; asOf?: string } = {},
+  ) =>
+    alice.query(internal.coachTurns.progress, {
+      ...turn,
+      start,
+      end,
+      asOf,
+      ...options,
+    });
+  return { alice, bob, turn, progress };
+}
+
+test("progress clips activity totals and labels adherence with the full week", async () => {
+  const { progress } = await progressFixture();
+  const totals = {
+    start: "2026-12-16",
+    end: "2026-12-20",
+    open: true,
+    totalActivities: 4,
+    activeDays: 3,
+    knownMinutes: 40,
+    missingDurations: 1,
+  };
+  expect(
+    await progress(totals.start, totals.end, { includePlanAdherence: true }),
+  ).toStrictEqual({
+    ...totals,
+    weeks: [
+      {
+        ...totals,
+        week,
+        planAdherence: {
+          start: "2026-12-14",
+          end: "2026-12-20",
+          counts: { fulfilled: 1, partial: 1, skipped: 0, unknown: 1 },
+        },
+      },
+    ],
+  });
+  expect(await progress(totals.start, totals.end)).toStrictEqual({
+    ...totals,
+    weeks: [{ ...totals, week }],
+  });
+});
+
+test("progress returns empty weeks and enforces the inclusive 84-day bound", async () => {
+  const { progress } = await progressFixture();
+  const result = await progress("2026-09-28", asOf);
+  expect(result).toMatchObject({
+    totalActivities: 5,
+    activeDays: 4,
+    knownMinutes: 50,
+    missingDurations: 1,
+  });
+  expect(result.weeks.map((row) => row.week)).toEqual(
+    Array.from({ length: 12 }, (_, index) => `2026-W${40 + index}`),
+  );
+  for (const row of result.weeks.slice(0, 11)) {
+    expect(row).toMatchObject({
+      open: false,
+      totalActivities: 0,
+      activeDays: 0,
+      knownMinutes: 0,
+      missingDurations: 0,
+    });
+  }
+  await expect(progress("2026-09-27", asOf)).rejects.toThrow(
+    "PROGRESS_RANGE_TOO_LONG",
+  );
+  await expect(progress(asOf, "2026-09-28")).rejects.toThrow(
+    "INVALID_PROGRESS_RANGE",
+  );
+  await expect(progress("2026-02-30", asOf)).rejects.toThrow("INVALID_DATE");
+
+  const rolling = await progress("2026-09-29", "2026-12-21");
+  expect(rolling.weeks).toHaveLength(13);
+  expect(rolling.weeks[0]).toMatchObject({
+    week: "2026-W40",
+    start: "2026-09-29",
+    end: "2026-10-04",
+  });
+  expect(rolling.weeks.at(-1)).toMatchObject({
+    week: "2026-W52",
+    start: "2026-12-21",
+    end: "2026-12-21",
+    open: false,
+  });
+});
+
+test("progress partitions dates across the ISO week year", async () => {
+  const { progress } = await progressFixture();
+  const result = await progress("2026-12-30", "2027-01-05", {
+    asOf: "2027-01-05",
+  });
+  expect(result.open).toBe(true);
+  expect(result.weeks).toMatchObject([
+    { week: "2026-W53", start: "2026-12-30", end: "2027-01-03", open: false },
+    { week: "2027-W01", start: "2027-01-04", end: "2027-01-05", open: true },
+  ]);
+
+  const last = "9999-12-31";
+  expect(await progress(last, last, { asOf: last })).toMatchObject({
+    open: true,
+    weeks: [{ week: "9999-W52", start: last, end: last, open: true }],
+  });
+});
+
+test("progress requires the active record and a running turn", async () => {
+  const { alice, bob, turn, progress } = await progressFixture();
+  await expect(
+    bob.query(internal.coachTurns.progress, {
+      ...turn,
+      start: asOf,
+      end: asOf,
+      asOf,
+    }),
+  ).rejects.toThrow("ACTIVE_RECORD_REQUIRED");
+  await alice.mutation(internal.coachTurns.finish, { ...turn, failed: false });
+  await expect(progress(asOf, asOf)).rejects.toThrow("TURN_CLOSED");
+});

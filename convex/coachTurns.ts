@@ -28,7 +28,12 @@ import {
   turnState,
 } from "./schema";
 import { findTurn, requireRunningTurn, running } from "./turnAccess";
-import { coachWeekValidator, readCoachWeek } from "./weekly";
+import {
+  coachProgressValidator,
+  coachWeekValidator,
+  readCoachProgress,
+  readCoachWeek,
+} from "./weekly";
 
 const receipts = v.array(receiptValidator);
 const snapshot = { receipts, proposal: v.optional(proposalValidator) };
@@ -197,6 +202,26 @@ export const week = internalQuery({
   handler: async (ctx, { week, asOf, ...turn }) => {
     await running(ctx, turn);
     return readCoachWeek(ctx, turn.recordId, week, asOf);
+  },
+});
+
+export const progress = internalQuery({
+  args: {
+    ...turnFields,
+    start: v.string(),
+    end: v.string(),
+    includePlanAdherence: v.optional(v.boolean()),
+    asOf: v.string(),
+  },
+  returns: coachProgressValidator,
+  handler: async (ctx, { start, end, includePlanAdherence, asOf, ...turn }) => {
+    await running(ctx, turn);
+    return readCoachProgress(
+      ctx,
+      turn.recordId,
+      { start, end, includePlanAdherence },
+      asOf,
+    );
   },
 });
 

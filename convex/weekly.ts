@@ -3,6 +3,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { ActivityId } from "./activities";
 import {
+  splitProgressDates,
   validateLocalDate,
   weekBounds,
   type IsoWeek,
@@ -13,8 +14,7 @@ import { declinesForPlan, type SubstitutionPair } from "./planDeclines";
 import { requireActiveRecord, type RecordId } from "./records";
 import { activityFields, plannedFields } from "./schema";
 
-const totalFields = {
-  week: v.string(),
+const activityTotalFields = {
   start: v.string(),
   end: v.string(),
   open: v.boolean(),
@@ -22,13 +22,35 @@ const totalFields = {
   activeDays: v.number(),
   knownMinutes: v.number(),
   missingDurations: v.number(),
-  counts: v.object({
-    fulfilled: v.number(),
-    partial: v.number(),
-    skipped: v.number(),
-    unknown: v.number(),
-  }),
 };
+const outcomeCountsValidator = v.object({
+  fulfilled: v.number(),
+  partial: v.number(),
+  skipped: v.number(),
+  unknown: v.number(),
+});
+const totalFields = {
+  ...activityTotalFields,
+  week: v.string(),
+  counts: outcomeCountsValidator,
+};
+export const coachProgressValidator = v.object({
+  ...activityTotalFields,
+  weeks: v.array(
+    v.object({
+      ...activityTotalFields,
+      week: v.string(),
+      planAdherence: v.optional(
+        v.object({
+          start: v.string(),
+          end: v.string(),
+          counts: outcomeCountsValidator,
+        }),
+      ),
+    }),
+  ),
+});
+export type CoachProgress = Infer<typeof coachProgressValidator>;
 const outcomeFields = {
   status: v.union(
     v.literal("fulfilled"),
@@ -259,6 +281,65 @@ async function completedWeek(
   return { activities, activeDays: days.size, knownMinutes, missingDurations };
 }
 
+function outcomeCounts(planned: Awaited<ReturnType<typeof plannedOutcomes>>) {
+  const counts = { fulfilled: 0, partial: 0, skipped: 0, unknown: 0 };
+  for (const { outcome } of planned) counts[outcome.status]++;
+  return counts;
+}
+
+export async function readCoachProgress(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  {
+    start,
+    end,
+    includePlanAdherence,
+  }: {
+    start: LocalDate;
+    end: LocalDate;
+    includePlanAdherence?: boolean;
+  },
+  asOf: LocalDate,
+): Promise<CoachProgress> {
+  const slices = splitProgressDates(start, end);
+  const today = validateLocalDate(asOf);
+  const weeks = await Promise.all(
+    slices.map(async (slice) => {
+      const { week, start, end } = slice;
+      const [completed, planned] = await Promise.all([
+        completedWeek(ctx, recordId, start, end),
+        includePlanAdherence ? plannedOutcomes(ctx, recordId, week) : null,
+      ]);
+      const { activities, ...totals } = completed;
+      return {
+        ...slice,
+        ...totals,
+        open: today >= start && today <= end,
+        totalActivities: activities.length,
+        ...(planned && {
+          planAdherence: {
+            ...weekBounds(week),
+            counts: outcomeCounts(planned),
+          },
+        }),
+      };
+    }),
+  );
+  const totals = {
+    totalActivities: 0,
+    activeDays: 0,
+    knownMinutes: 0,
+    missingDurations: 0,
+  };
+  for (const week of weeks) {
+    totals.totalActivities += week.totalActivities;
+    totals.activeDays += week.activeDays;
+    totals.knownMinutes += week.knownMinutes;
+    totals.missingDurations += week.missingDurations;
+  }
+  return { ...totals, start, end, open: today >= start && today <= end, weeks };
+}
+
 async function weekFacts(
   ctx: QueryCtx,
   recordId: RecordId,
@@ -272,8 +353,6 @@ async function weekFacts(
       completedWeek(ctx, recordId, start, end),
       plannedOutcomes(ctx, recordId, week),
     ]);
-  const counts = { fulfilled: 0, partial: 0, skipped: 0, unknown: 0 };
-  for (const { outcome } of planned) counts[outcome.status]++;
   return {
     activities,
     planned,
@@ -282,7 +361,7 @@ async function weekFacts(
       start,
       end,
       open: today >= start && today <= end,
-      counts,
+      counts: outcomeCounts(planned),
       totalActivities: activities.length,
       activeDays,
       knownMinutes,
