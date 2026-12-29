@@ -7,6 +7,13 @@ import {
   decodeCoachPrompt,
   MAX_COACH_PROMPT_BYTES,
 } from "../convex/domain/coachPrompt.ts";
+import {
+  convexCloudUrl,
+  convexCommandEnvironment,
+  isConvexDeploymentName,
+  isScopedDeployKey,
+  liveConvexTarget,
+} from "./convex-target.mjs";
 
 class OperatorError extends Error {}
 
@@ -81,43 +88,19 @@ function activationMetadata(value) {
 /** Invoke an internal function with the selected deployment URL bound in its arguments. */
 export function createPromptOperator({ root, target, deployKey }) {
   // Match the installed CLI's absolute deployment selector syntax.
-  if (
-    typeof target !== "string" ||
-    !/^[a-z]+-[a-z]+-[0-9]+$/.test(target) ||
-    target.length > 63
-  ) {
+  if (!isConvexDeploymentName(target)) {
     throw new OperatorError(
       "Supply an exact Convex cloud deployment name with --target.",
     );
   }
-  if (
-    deployKey !== undefined &&
-    (typeof deployKey !== "string" ||
-      !deployKey.split("|")[1] ||
-      ![`dev:${target}|`, `prod:${target}|`].some((prefix) =>
-        deployKey.startsWith(prefix),
-      ))
-  ) {
+  if (deployKey !== undefined && !isScopedDeployKey(deployKey, target)) {
     throw new OperatorError(
       "The deployment key must be scoped to the named target.",
     );
   }
 
-  const targetUrl = `https://${target}.convex.cloud`;
-  const env = { ...process.env };
-  // Empty shell values prevent the CLI from restoring selectors from its dotenv files.
-  for (const name of [
-    "CONVEX_DEPLOYMENT",
-    "CONVEX_DEPLOY_KEY",
-    "CONVEX_DEPLOYMENT_TOKEN",
-    "CONVEX_SELF_HOSTED_URL",
-    "CONVEX_SELF_HOSTED_ADMIN_KEY",
-    "CONVEX_DEPLOY_CONFIG",
-    "CONVEX_OVERRIDE_ACCESS_TOKEN",
-    "CONVEX_PROVISION_HOST",
-  ])
-    env[name] = "";
-  if (deployKey !== undefined) env.CONVEX_DEPLOY_KEY = deployKey;
+  const targetUrl = convexCloudUrl(target);
+  const env = convexCommandEnvironment(deployKey);
 
   async function invoke(name, args) {
     const flags = deployKey === undefined ? ["--deployment", target] : [];
@@ -254,7 +237,7 @@ function commandFlags(command, args) {
   try {
     const parsed = parseArgs({
       args,
-      options: { ...options, target: string },
+      options: { ...options, live: boolean, target: string },
       tokens: true,
     });
     const names = parsed.tokens.map((token) => token.name);
@@ -311,7 +294,10 @@ function activationArguments(command, flags) {
 
 async function main([command, ...args]) {
   const flags = commandFlags(command, args);
-  const target = flags.target;
+  if ((flags.live === true) === (flags.target !== undefined)) {
+    throw new OperatorError("Supply exactly one of --live or --target.");
+  }
+  const target = flags.live ? liveConvexTarget().target : flags.target;
   const operator = createPromptOperator({
     root: fileURLToPath(new URL("../", import.meta.url)),
     target,
