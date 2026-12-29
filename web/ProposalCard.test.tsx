@@ -226,7 +226,7 @@ test("renders a structured review and explains which revision fields are removed
 test.each([
   [
     "unskipActivity",
-    "Restore this planned activity. Its outcome will be unknown.",
+    "Restore this planned activity. Its status will be unknown.",
   ],
   [
     "unlinkActivity",

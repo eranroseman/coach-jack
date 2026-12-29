@@ -25,7 +25,7 @@ async function fixture({ pending = false } = {}) {
     alice.mutation(internal.coachTurns.finish, { ...turn, failed: false });
   await save();
   const saved = await t.run(({ db }) => db.query("reflections").unique());
-  if (!saved) throw new Error("Fixture reflection was not saved");
+  if (!saved) throw new Error("Fixture self-reflection was not saved");
   if (!pending) await finish();
 
   const week = "2026-W51";
@@ -59,7 +59,7 @@ async function fixture({ pending = false } = {}) {
   };
 }
 
-test("a legacy reflection can be corrected in place during renewed consent", async () => {
+test("a legacy self-reflection can be corrected while consent to continue coaching chat is pending", async () => {
   const { t, alice, saved, list, correct, preview } = await fixture();
   expect(saved.version).toBe(1);
   await t.run(({ db }) =>
@@ -121,7 +121,7 @@ test("a running source turn protects its write from edit and removal", async () 
   });
 });
 
-test("old confirmations cannot overwrite newer reflection text", async () => {
+test("old confirmations cannot overwrite newer self-reflection text", async () => {
   const { t, aliceId, alice, recordId, list, input, correct, preview } =
     await fixture();
   const secondTab = t.withIdentity({ subject: aliceId });
@@ -145,7 +145,7 @@ test("old confirmations cannot overwrite newer reflection text", async () => {
   });
 });
 
-test("reflection reads and writes are confined to the active record", async () => {
+test("self-reflection reads and writes are confined to the active coaching record", async () => {
   const { bob, input, recordId } = await fixture();
   const bobsRecordId = await startFixtureRecord(bob);
   await expect(

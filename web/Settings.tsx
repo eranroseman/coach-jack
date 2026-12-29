@@ -14,7 +14,7 @@ type SettingsProps = {
 };
 
 const countLabels: Record<string, string> = {
-  coachingFacts: "Coaching profiles, reviews and reflections",
+  coachingFacts: "Coaching profiles, weekly check-ins and self-reflections",
   records: "Coaching records",
   activities: "Completed activities",
   weeklyPlans: "Weekly plans",

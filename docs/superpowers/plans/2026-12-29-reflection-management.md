@@ -8,7 +8,7 @@
 
 **Tech Stack:** TypeScript, Convex, React, Vitest with convex-test and Happy DOM, and Playwright.
 
-**Spec:** [Plan decisions and reflection management](../specs/2026-12-29-record-corrections-design.md#reflection-management).
+**Spec:** [Plan decisions and self-reflection management](../specs/2026-12-29-record-corrections-design.md#self-reflection-management).
 
 ## Global Constraints
 

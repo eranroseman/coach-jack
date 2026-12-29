@@ -14,7 +14,7 @@ type Selection = {
 };
 
 const staleMessage =
-  "This reflection changed. Open it again to review the latest text.";
+  "This self-reflection changed. Open it again to review the latest text.";
 
 export function WeekReflections({
   recordId,
@@ -109,7 +109,9 @@ export function WeekReflections({
       finished = true;
       setNotice({
         text:
-          next.kind === "edit" ? "Reflection updated" : "Reflection removed",
+          next.kind === "edit"
+            ? "Self-reflection updated"
+            : "Self-reflection removed",
         error: false,
       });
     } catch (error) {
@@ -140,14 +142,14 @@ export function WeekReflections({
   return (
     <section className="week-section" aria-labelledby={headingId}>
       <h3 id={headingId} ref={heading} tabIndex={-1}>
-        Reflections
+        Self-reflections
       </h3>
       {notice && <p role={notice.error ? "alert" : "status"}>{notice.text}</p>}
       {status === "LoadingFirstPage" && (
-        <p role="status">Loading reflections…</p>
+        <p role="status">Loading self-reflections…</p>
       )}
       {status === "Exhausted" && results.length === 0 && (
-        <p className="muted">No reflections recorded</p>
+        <p className="muted">No self-reflections saved</p>
       )}
       {[...groups].map(([date, rows]) => (
         <div key={date} className="week-reflection-date">
@@ -200,7 +202,7 @@ export function WeekReflections({
                     </div>
                   ) : (
                     <p className="muted" role="status">
-                      Saving reflection…
+                      Saving self-reflection…
                     </p>
                   )}
                   {selected?.kind === "edit" && (
@@ -211,7 +213,7 @@ export function WeekReflections({
                         void submit(selected);
                       }}
                     >
-                      <label htmlFor={formId}>Reflection</label>
+                      <label htmlFor={formId}>Self-reflection</label>
                       <textarea
                         id={formId}
                         ref={editor}
@@ -240,7 +242,7 @@ export function WeekReflections({
                   )}
                   {selected?.kind === "remove" && (
                     <fieldset className="week-reflection-form">
-                      <legend>Remove this reflection?</legend>
+                      <legend>Remove this self-reflection?</legend>
                       <blockquote
                         id={`${headingId}-${row.id}`}
                         className="week-reflection-text"
@@ -253,7 +255,7 @@ export function WeekReflections({
                           disabled={pending}
                           onClick={() => void submit(selected)}
                         >
-                          Remove reflection
+                          Remove self-reflection
                         </button>
                         <button
                           type="button"
@@ -279,8 +281,8 @@ export function WeekReflections({
           onClick={() => loadMore(20)}
         >
           {status === "LoadingMore"
-            ? "Loading reflections…"
-            : "Show more reflections"}
+            ? "Loading self-reflections…"
+            : "Show more self-reflections"}
         </button>
       )}
     </section>

@@ -17,7 +17,11 @@ function upcoming(item: PlannedActivity, start: string, today: string) {
   return item.outcome.reason === "no_link" && (item.date ?? start) > today;
 }
 
-function outcomeLabel(item: PlannedActivity, start: string, today: string) {
+function plannedActivityStatusLabel(
+  item: PlannedActivity,
+  start: string,
+  today: string,
+) {
   if (upcoming(item, start, today)) return "Upcoming";
   const { status, reason } = item.outcome;
   if (reason === "untimed_attempt") return "Logged without a duration";
@@ -26,7 +30,7 @@ function outcomeLabel(item: PlannedActivity, start: string, today: string) {
   if (status === "fulfilled") return "Matched the plan";
   if (status === "partial") return "Partly completed";
   if (status === "skipped") return "Skipped";
-  return "Outcome unconfirmed";
+  return "Status unknown";
 }
 
 function countLabel(count: number, singular: string, plural: string) {
@@ -95,7 +99,10 @@ export function WeekDetails({
           )}
         </div>
         {planned.length > 0 && (
-          <ul className="week-plan-totals" aria-label="Plan outcomes">
+          <ul
+            className="week-plan-totals"
+            aria-label="Planned activity statuses"
+          >
             {counts.fulfilled > 0 && <li>{counts.fulfilled} matched</li>}
             {counts.partial > 0 && <li>{counts.partial} partial</li>}
             {counts.skipped > 0 && <li>{counts.skipped} skipped</li>}
@@ -111,7 +118,7 @@ export function WeekDetails({
                   <h4>{item.type}</h4>
                   {available && (
                     <p className="week-outcome">
-                      {outcomeLabel(item, start, today)}
+                      {plannedActivityStatusLabel(item, start, today)}
                     </p>
                   )}
                 </div>
@@ -184,12 +191,12 @@ export function WeekDetails({
       <section className="week-section" aria-labelledby="week-completed">
         <h3 id="week-completed">Completed activities</h3>
         {activities.length === 0 ? (
-          <p className="muted">No activity recorded</p>
+          <p className="muted">No activity logged</p>
         ) : (
           <div className="week-completed-totals">
             <p>
               <strong>
-                {countLabel(knownMinutes, "minute", "minutes")} recorded
+                {countLabel(knownMinutes, "minute", "minutes")} logged
               </strong>
             </p>
             <p className="muted">

@@ -78,7 +78,7 @@ function button(name: string) {
   )!;
 }
 
-test("editing a reflection keeps its ID and version", async () => {
+test("editing a self-reflection keeps its ID and version", async () => {
   await render();
   expect(
     [...container.querySelectorAll("time")].map((date) => date.dateTime),
@@ -86,12 +86,12 @@ test("editing a reflection keeps its ID and version", async () => {
   expect(container.textContent).toContain("Entry #1");
   expect(container.textContent).toContain(second.text);
   expect(container.querySelector("strong")).toBeNull();
-  expect(container.textContent).toContain("Saving reflection…");
+  expect(container.textContent).toContain("Saving self-reflection…");
   expect(container.querySelectorAll("li button")).toHaveLength(2);
 
   await act(async () => button("Edit").click());
   const textarea = container.querySelector("textarea")!;
-  expect(textarea.labels?.[0]?.textContent).toBe("Reflection");
+  expect(textarea.labels?.[0]?.textContent).toBe("Self-reflection");
   expect(document.activeElement).toBe(textarea);
   expect(textarea.value).toBe(first.text);
   await act(async () => {
@@ -121,7 +121,7 @@ test("removal requires a fresh confirmation of the visible version", async () =>
   expect(document.activeElement).toBe(button("Remove"));
 
   await act(async () => button("Remove").click());
-  const outdated = button("Remove reflection");
+  const outdated = button("Remove self-reflection");
   results = [{ ...first, text: "A newer reflection.", version: 2 }, second];
   await render();
   expect(container.contains(outdated)).toBe(false);
@@ -130,7 +130,7 @@ test("removal requires a fresh confirmation of the visible version", async () =>
 
   await act(async () => button("Remove").click());
   expect(container.textContent).toContain("A newer reflection.");
-  await act(async () => button("Remove reflection").click());
+  await act(async () => button("Remove self-reflection").click());
   expect(remove).toHaveBeenCalledWith({
     recordId,
     reflectionId,
@@ -148,13 +148,13 @@ test("a stale mutation asks for a fresh review and guards duplicate submissions"
   await render();
   await act(async () => button("Remove").click());
   await act(async () => {
-    button("Remove reflection").click();
-    button("Remove reflection").click();
+    button("Remove self-reflection").click();
+    button("Remove self-reflection").click();
   });
   expect(remove).toHaveBeenCalledTimes(1);
   await act(async () => reject(new ConvexError("STALE_REFLECTION")));
   expect(container.querySelector("[role=alert]")?.textContent).toBe(
-    "This reflection changed. Open it again to review the latest text.",
+    "This self-reflection changed. Open it again to review the latest text.",
   );
   expect(button("Remove").disabled).toBe(false);
 });

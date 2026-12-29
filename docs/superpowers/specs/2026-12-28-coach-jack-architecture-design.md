@@ -6,19 +6,19 @@ This design extends the [web app design](2026-12-28-coach-jack-web-design.md)
 and uses the [coaching glossary](../../../GLOSSARY.md). Five modules own
 the decisions that callers previously shared.
 
-| Module                | Interface                                          |
-| --------------------- | -------------------------------------------------- |
-| Coaching record       | Start, renew consent, preview and confirm deletion |
-| Weekly plan           | Select one of four views of the week               |
-| Coaching conversation | Send, retry and stop waiting                       |
-| Coaching turn         | Reserve, check eligibility, finish and observe     |
-| Pending proposal      | Offer, respond and retire                          |
+| Module                | Interface                                      |
+| --------------------- | ---------------------------------------------- |
+| Coaching record       | Start, save chat consent, review and delete    |
+| Weekly plan           | Select one of four views of the week           |
+| Coaching conversation | Send, retry and stop waiting                   |
+| Coaching turn         | Reserve, check eligibility, finish and observe |
+| Pending proposal      | Offer, respond and retire                      |
 
 Tests use the same operations as the app. Each weekly view returns only the
 facts its caller needs. The coaching record module maintains revisions and
 counts in the transaction that saves each change.
 
-## 1. First-save and renewed consent
+## 1. Coaching record and chat consent
 
 One server-side selection supplies the notice in [Consent](../../../web/Consent.tsx)
 and the request made by the [gateway adapter](../../../convex/coach.ts).
@@ -26,16 +26,16 @@ Keep the evaluated model override. Resolve it or the default, normalize the set
 of allowed providers and preserve the existing restrictions on collection and
 fallbacks. Only the facts needed for the notice reach the browser.
 
-- **First save.** The person confirms the notice they saw and their time zone.
-  The server compares the displayed selection with the current selection in
-  the transaction that starts the record or renews consent. A mismatch
-  refreshes the notice and requires a new decision.
+- **Consent to start a coaching record.** The person confirms the notice they
+  saw and their time zone. When starting the record or saving consent to
+  continue coaching chat, the server compares the displayed selection with the
+  current selection. A mismatch refreshes the notice and requires a new decision.
 - **Existing record.** Store the agreed model and providers on that record.
   Missing agreement, a different model or a different provider set requires
-  renewed consent. Reordering the same set changes nothing. Acceptance on one
-  device applies across devices. Direct logging, viewing and deleting the
-  record remain available while chat waits. Starting again after deletion
-  requires first-save consent.
+  consent to continue coaching chat. Reordering the same set changes nothing.
+  Acceptance on one device applies across devices. Direct logging, viewing
+  and deleting the record remain available while chat waits. Starting again
+  after deletion requires consent to start a coaching record.
 - **Every model request.** Bind each new turn to the accepted consent version.
   Reject a message from a tab still using an earlier consent version.
   Before every gateway request, including the first, make one fresh server
@@ -45,14 +45,15 @@ fallbacks. Only the facts needed for the notice reach the browser.
 - **Interrupted turn.** On a mismatch, stop further inference. Prevent late
   tool writes and keep late replies out of the new conversation. Finish the
   interrupted turn as failed if still current. With record access intact, the
-  person can recover saved receipts and a still-pending proposal. Renewing
-  consent never resends the interrupted message.
+  person can recover activity log confirmations and a proposal that still
+  awaits a decision. Agreeing to continue coaching chat never resends the
+  interrupted message.
 
 Keep the consent version independent of the deletion preview revision.
 A saved activity should never interrupt its own turn. Each tab keeps earlier
 messages visible in memory and sends only messages from the fresh conversation
-after renewal. The person supplies the first new message. Relevant saved
-coaching facts remain available.
+after the person agrees to continue coaching chat. The person supplies the
+first new message. Relevant saved coaching facts remain available.
 
 ## 2. Four views of the weekly plan
 
@@ -61,18 +62,18 @@ latest agreed week, date, local time and schedule while the planned activity
 is available. Compare the week even if both dates are open. A complete
 reversal leaves no timing change. Keep duration separate from time of day.
 
-| View               | Included facts                                               |
-| ------------------ | ------------------------------------------------------------ |
-| This week          | Plan, moves out, outcomes, totals and editable activities    |
-| Coach summary      | Totals, outcomes, move count and facts for planning or links |
-| Weekly check-in    | Totals, plan adherence, outcomes and timing changes          |
-| Activity follow-up | Planned activity ID, date, local time and outcome            |
+| View                       | Included facts                                               |
+| -------------------------- | ------------------------------------------------------------ |
+| This week                  | Plan, moves out, outcomes, totals and editable activities    |
+| Coach summary              | Totals, outcomes, move count and facts for planning or links |
+| Weekly check-in            | Totals, plan adherence, outcomes and timing changes          |
+| Planned activity follow-up | Planned activity ID, date, local time and outcome            |
 
 Each view explicitly selects its fields. The caller's authorized operation
 chooses the view. Only This week exposes private notes and editing details.
 The check-in explains unknown outcomes and compares original and current
 timing where they differ.
-[Weekly review answers](../../../convex/coachingFacts.ts) join the check-in
+[Weekly check-in responses](../../../convex/coachingFacts.ts) join the check-in
 view without fetching each planned activity again. [Reminder scheduling](../../../convex/reminderSchedule.ts)
 uses the follow-up view without loading unrelated completed activities or
 computing totals.
@@ -99,21 +100,21 @@ A turn is identified by record, conversation and turn IDs. The
 to a duplicate send and to the existing receipt query. The original reply
 text travels with the original response and stays out of persistent storage.
 
-| Event              | Browser behavior                                                |
-| ------------------ | --------------------------------------------------------------- |
-| Send               | Observe immediately. A missing turn can still be starting.      |
-| Running            | Show each saved receipt once, keeping pending proposals hidden. |
-| Reply lost         | Retry the same turn only under the original valid consent.      |
-| Complete or failed | Show receipts and any still-pending proposal.                   |
-| Stop waiting       | End observation and keep receipts. The turn continues.          |
-| Access revoked     | Clear protected results and stop recovery.                      |
+| Event              | Browser behavior                                                            |
+| ------------------ | --------------------------------------------------------------------------- |
+| Send               | Observe immediately. A missing turn can still be starting.                  |
+| Running            | Show each activity log confirmation once, keeping pending proposals hidden. |
+| Reply lost         | Retry the same turn only under the original valid consent.                  |
+| Complete or failed | Show activity log confirmations and any still-pending proposal.             |
+| Stop waiting       | End observation and keep activity log confirmations. The turn continues.    |
+| Access revoked     | Clear protected results and stop recovery.                                  |
 
 Merge updates by activity ID, including later removals from earlier turns
-with visible receipts. Resume observation
-with the same turn identity. Only a request that never reached reservation
+with visible activity log confirmations. Resume observation with the same
+turn identity. Only a request that never reached reservation
 can start inference on retry. If the original reply was lost, display a
 recovery notice. A person with access to the record can recover saved results
-even while chat awaits renewed consent.
+even while chat awaits the person's agreement to continue.
 
 When the receipt query reports completion before the response arrives,
 the matching reply can still appear once. Ignore replies from superseded
@@ -157,7 +158,7 @@ change the plan. Neither path duplicates a completed activity.
 Keep [preview and confirmation](../../../convex/records.ts) tied to the active
 record ID and its revision. Each writer compares the normalized result with
 the saved facts, including merged answers and the completion of a weekly
-review. A small internal operation in the coaching record module takes the
+check-in. A small internal operation in the coaching record module takes the
 kind of change and any quantities it needs. It owns the revision increment
 and count arithmetic in the writer's transaction.
 
@@ -170,7 +171,7 @@ and count arithmetic in the writer's transaction.
 | Proposal           | Offer or close                     | Repeat decision               |
 | Turn               | Only when a proposal changes       | Routine transitions           |
 
-Coaching facts include profile answers, weekly reviews and self-reflections.
+Coaching facts include profile answers, weekly check-in responses and self-reflections.
 Closing a proposal includes applying it, declining it, retiring it or marking
 it stale. Retirement advances the revision once, even when a new turn causes
 it.
@@ -194,19 +195,21 @@ outcome tests. Replace tests tied to intermediate calls or manual revision
 patches once the caller's interface tests cover the same behavior.
 
 - **Notice and mock gateway adapter.** Compare the rendered notice with
-  default and overridden requests. Change the selection before first save,
-  between requests and during a retry. Verify that a second device observes
-  renewal and the new request excludes earlier messages. A change between
-  requests must stop the next call and preserve committed receipts.
+  default and overridden requests. Change the selection before the person
+  starts a coaching record, between requests and during a retry. Verify that a
+  second device observes the agreement to continue coaching chat and the new
+  request excludes earlier messages. A change between requests must stop the
+  next call and preserve committed receipts.
 - **Weekly reads with `convex-test`.** Accept date-only and time-only changes.
   Move a planned activity with an open day to a date in another week, clear
   the date, then reverse the move. Compare totals across the three views
   that expose them and assert the exact fields of all four.
-- **Activity follow-up.** Correct an accepted substitution and verify that
-  follow-up reopens. A linked attempt with unknown duration keeps it closed.
-- **Browser recovery.** Interrupt before and after a save. Show each receipt
-  once, including after Stop waiting. Recover a pending proposal on success
-  or failure without a third send. Exercise revocation and late responses.
+- **Planned activity follow-up.** Correct an accepted substitution and verify
+  that follow-up reopens. A linked attempt with unknown duration keeps it closed.
+- **Browser recovery.** Interrupt before and after a save. Show each activity
+  log confirmation once, including after Stop waiting. Recover a pending
+  proposal on success or failure without a third send. Exercise revocation
+  and late responses.
 - **Turns and proposals with `convex-test`.** Reserve through the normal
   path. Reject new offers after completion. Exercise both orders of acceptance
   and supersession, unrelated weeks, stale changes and separate accounts.
@@ -223,8 +226,9 @@ handled a request.
 
 ## Conversation continuity after renewal
 
-- **Provider-only changes.** Start fresh chat context after any renewed
-  consent, including a change to the provider set with the same model.
+- **Provider-only changes.** Start a fresh coaching conversation after the
+  person agrees to continue coaching chat, including a change to the provider
+  set with the same model.
 - **An unanswered proposal across renewal.** Keep its card available while
   the person decides. Preserve the tab's turn ordering across the fresh
   context so the next successfully reserved message retires the old card.

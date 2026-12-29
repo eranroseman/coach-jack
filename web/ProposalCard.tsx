@@ -96,7 +96,7 @@ function Change({ change }: { change: PlanChange }) {
         </p>
       );
     case "unskipActivity":
-      return <p>Restore this planned activity. Its outcome will be unknown.</p>;
+      return <p>Restore this planned activity. Its status will be unknown.</p>;
     case "unlinkActivity":
       return (
         <p>

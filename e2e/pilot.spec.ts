@@ -390,13 +390,15 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
     missing: number,
   ) {
     const week = await readWeek();
-    const outcomes = [`${fulfilled} matched`, "1 partial"];
-    if (unknown > 0) outcomes.push(`${unknown} unconfirmed`);
+    const statuses = [`${fulfilled} matched`, "1 partial"];
+    if (unknown > 0) statuses.push(`${unknown} unconfirmed`);
     await expect(
-      week.getByRole("list", { name: "Plan outcomes" }).getByRole("listitem"),
-    ).toHaveText(outcomes);
+      week
+        .getByRole("list", { name: "Planned activity statuses" })
+        .getByRole("listitem"),
+    ).toHaveText(statuses);
     await expect(
-      week.getByText("45 minutes recorded", { exact: true }),
+      week.getByText("45 minutes logged", { exact: true }),
     ).toBeVisible();
     const unreported = missing === 0 ? "" : ` · ${missing} duration unreported`;
     await expect(
@@ -415,7 +417,7 @@ test("the 45-minute week preserves attempts, approved links and unreported durat
     emptyWeek.getByText("No activities planned", { exact: true }),
   ).toBeVisible();
   await expect(
-    emptyWeek.getByText("No activity recorded", { exact: true }),
+    emptyWeek.getByText("No activity logged", { exact: true }),
   ).toBeVisible();
   await send(
     page,

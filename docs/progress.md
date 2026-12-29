@@ -2,7 +2,7 @@
 
 These definitions apply to **Week** and to the coach’s weekly summaries. A completed activity can be linked to a planned activity as an attempt, an agreed fallback or an accepted substitution. See [Plan changes and progress](coaching.md#plan-changes-and-progress).
 
-## Outcomes of a planned activity
+## Planned activity status
 
 | Status    | When it applies                                                                                                                                                                              |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -17,17 +17,17 @@ Reporting a walk without its duration can settle a planned activity follow-up ev
 
 ## Measures
 
-| Measure                 | What it counts                                                                                                                                 |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Plan adherence          | The planned activity statuses above for the week's agreed plan.                                                                                |
-| Total physical activity | Every completed activity in the record by the date it happened, planned or not. Each counts once.                                              |
-| Active days             | Days with at least one completed activity.                                                                                                     |
-| Known minutes           | The sum of reported durations. Activities without a duration are counted separately.                                                           |
-| Consistency             | Active days, duration and plan adherence by week, weeks with recorded activity, and returns after gaps. There is no composite score or streak. |
+| Measure                 | What it counts                                                                                                                               |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plan adherence          | The planned activity statuses above for the week's agreed plan.                                                                              |
+| Total physical activity | Every completed activity in the record by the date it happened, planned or not. Each counts once.                                            |
+| Active days             | Days with at least one completed activity.                                                                                                   |
+| Known minutes           | The sum of reported durations. Activities without a duration are counted separately.                                                         |
+| Consistency             | Active days, duration and plan adherence by week, weeks with logged activity, and returns after gaps. There is no composite score or streak. |
 
 A week counts as a week with plans or logged activity if it has an original weekly plan, a planned activity currently assigned to it or a completed activity dated to it after any corrections. For example, a walk moved from week 52 to week 50 and then back contributes only to week 52.
 
-A week without entries reads “no activity recorded.” A period that includes today is still open, so its numbers are “so far.”
+A week without entries reads “No activity logged.” A period that includes today is still open, so its numbers are “so far.”
 
 ## Reminder preferences
 

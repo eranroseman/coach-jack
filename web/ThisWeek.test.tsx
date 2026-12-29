@@ -49,7 +49,7 @@ function deferred() {
 
 test("an empty week shows its empty state", () => {
   const html = renderToStaticMarkup(<WeekDetails summary={empty} />);
-  expect(html).toContain("No activity recorded");
+  expect(html).toContain("No activity logged");
 });
 
 test("the Coach planning action follows the selected week's plan", async () => {
@@ -548,7 +548,7 @@ test("show more loads the next page and a week change closes the old editor", as
       { recordId, week: "2026-W52" },
       { initialNumItems: 20 },
     );
-    await act(async () => button("Show more reflections").click());
+    await act(async () => button("Show more self-reflections").click());
     expect(loadMore).toHaveBeenCalledWith(20);
     await act(async () => button("Edit").click());
     expect(container.querySelector("textarea")).toBeTruthy();

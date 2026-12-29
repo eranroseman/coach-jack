@@ -1,13 +1,13 @@
-# Plan decisions and reflection management
+# Plan decisions and self-reflection management
 
-Coach Jack carries forward four behaviors identified in the [coaching source audit](https://github.com/eranroseman/coach-jack/issues/8#issuecomment-8184785377). Plan decisions and reflection management can ship independently.
+Coach Jack carries forward four behaviors identified in the [coaching source audit](https://github.com/eranroseman/coach-jack/issues/8#issuecomment-8184785377). Plan decisions and self-reflection management can ship independently.
 
 ## Shared requirements
 
 - Use fictional accounts and disposable records for development and evaluation.
 - Keep coaching data, captured model requests and replies, credentials and browser session files out of Git and review artifacts. Save manual captures and exports containing that data in the ignored `.local/` directory.
 - Use the existing TypeScript, Convex, React, Vitest and Playwright stack with no new dependencies.
-- Own every read and write through the signed-in person's active coaching record. Keep direct record management available during a pause for renewed model consent.
+- Own every read and write through the signed-in person's active coaching record. Keep direct record management available while the person decides whether to consent to continue coaching chat.
 - Preserve existing records and existing approval behavior. Advance the whole-record deletion preview revision for each effective change.
 
 ## Plan decisions
@@ -24,9 +24,9 @@ Carry forward unambiguous decisions from previously declined substitution cards.
 
 ### Reverse a skip or remove a link
 
-An **Undo skip** card restores the same skipped planned item to active, preserving dates, schedule and plan history. The outcome is unknown until an activity is credited. The app re-evaluates reminder eligibility under the existing scheduling rules.
+An **Undo skip** card restores the same skipped planned activity to active, preserving dates, schedule and plan history. The planned activity status is unknown until an activity is credited. The app re-evaluates reminder eligibility under the existing scheduling rules.
 
-A **Remove link** card names the current planned and completed entries. Accepting it removes that exact association and returns the plan outcome to unknown. Both entries stay saved. The completed entry's ID, minutes and count stay the same, including when it was recorded in a different week.
+A **Remove link** card names the current planned and completed activities. Accepting it removes that exact association and returns the planned activity status to unknown. Both entries stay saved. The completed activity's ID, minutes and count stay the same, including when it was logged in a different week.
 
 Use the current proposal confirmation and stale-card flow for all three changes. A client must identify the new kind of change it reviewed to accept it. A confirmation from an earlier app bundle or from a stale review cannot modify the record.
 
@@ -34,14 +34,14 @@ Use the current proposal confirmation and stale-card flow for all three changes.
 
 Give `prompts/coach-system.md` the H1 **Coach Jack system prompt** and the H2 **Operating instructions** before the opening instructions. Separate the opening topics into paragraphs with blank lines. Keep the date placeholders, instruction order, and later heading levels.
 
-## Reflection management
+## Self-reflection management
 
-Show date-grouped saved reflections in **Week** for the selected week. List all reflections through pagination. Show the linked entry label when the entry still exists in the record. A reflection whose linked activity was removed remains an editable reflection.
+Show date-grouped self-reflections in **Week** for the selected week. List all self-reflections through pagination. Show the linked entry label when the entry still exists in the record. A self-reflection whose linked activity was removed remains editable.
 
-**Edit** changes the text in place, keeping the same reflection ID, date, provenance and activity link. Save exact nonblank wording. **Remove** shows the selected reflection and requires a separate confirmation. Cancel leaves it intact. Only the reflection is removed and the coaching-fact count decreases by one. An older edit or removal cannot overwrite a more recent change.
+**Edit** changes the text in place, keeping the same self-reflection ID, date, provenance and activity link. Save exact nonblank wording. **Remove** shows the selected self-reflection and requires a separate confirmation. Cancel leaves it intact. Removal deletes only the selected self-reflection and decreases the coaching-fact count by one. An older edit or removal cannot overwrite a more recent change.
 
-Keep reflection text in the browser's direct record view for this flow. The existing coach can continue to save and read reflections on request. An entry is read-only until its source coaching turn finishes or expires so a retried save cannot recreate old wording. The initial version for existing rows is `1`.
+Keep self-reflection text in the browser's direct record view for this flow. The existing coach can continue to save and read self-reflections on request. An entry is read-only until its source coaching turn finishes or expires so a retried save cannot recreate old wording. The initial version for existing rows is `1`.
 
 ## Release verification
 
-Verify plan decisions with two independent signed-in sessions on a disposable deployment, including an older card and a new conversation. Verify reflections in **Week**, including cancel, a stale confirmation and the revised whole-record deletion preview. Evaluate the exact app and revised prompt together through the [prompt publishing workflow](2026-12-28-coaching-prompt-publishing-design.md) where the tool contract changes.
+Verify plan decisions with two independent signed-in sessions on a disposable deployment, including an older card and a new conversation. Verify self-reflections in **Week**, including cancel, a stale confirmation and the revised whole-record deletion preview. Evaluate the exact app and revised prompt together through the [prompt publishing workflow](2026-12-28-coaching-prompt-publishing-design.md) where the tool contract changes.

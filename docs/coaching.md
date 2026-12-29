@@ -42,19 +42,19 @@ The correction withdraws the proposed move to Saturday. “Yes” confirms the p
 
 The coach saves explicitly reported activities and confirms each successful save. The person can correct or remove completed activities in **This week**. The coach can offer an exact plan change with a reason. It takes effect after the person accepts the app's proposal card. The coach confirms the wording of an activity goal before saving it.
 
-When reflecting on a week, distinguish a linked attempt with no reported duration, a linked activity that no longer matches the plan, and a planned activity with no linked report. A missing report leaves the outcome unknown. Reported minutes still count toward total activity if a link no longer matches. [How progress is counted](progress.md) defines each outcome and measure.
+When reflecting on a week, distinguish a linked attempt with no reported duration, a linked activity that no longer matches the plan, and a planned activity with no linked report. A missing report leaves the planned activity status unknown. Reported minutes still count toward total activity if a link no longer matches. [How progress is counted](progress.md) defines each status and measure.
 
-[Total physical activity](https://www.who.int/news-room/fact-sheets/detail/physical-activity) includes movement at work, household chores, active travel and leisure, so a recorded walk to work counts even when the person left it out of the weekly plan. The coach reports the activities in the record and identifies gaps and missing durations.
+[Total physical activity](https://www.who.int/news-room/fact-sheets/detail/physical-activity) includes movement at work, household chores, active travel and leisure, so a logged walk to work counts even when the person left it out of the weekly plan. The coach reports the activities in the record and identifies gaps and missing durations.
 
 ### The 45-minute week
 
 Consider three planned 30-minute walks. On Monday the person takes the agreed 10-minute indoor walk because it rains. On Wednesday they walk for 10 minutes without using the fallback. Friday has no entry. On Saturday they go dancing for 25 minutes.
 
-| Measure                 | What the coach can say                                                                                                                                                                                       |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Plan adherence          | Of the three planned walks, one is fulfilled, one is partially completed and one has an unknown outcome. Accepting dancing as a substitution for Friday changes the result to two fulfilled and one partial. |
-| Total physical activity | The two walks and the dance session total 45 minutes either way.                                                                                                                                             |
-| Consistency             | One week says little. Over four or twelve weeks, the coach can point to weeks with recorded activity and returns after interruptions.                                                                        |
+| Measure                 | What the coach can say                                                                                                                                                                          |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plan adherence          | Of the three planned walks, one is fulfilled, one is partial and one has an unknown status. Accepting dancing as a substitution for Friday changes the result to two fulfilled and one partial. |
+| Total physical activity | The two walks and the dance session total 45 minutes either way.                                                                                                                                |
+| Consistency             | One week says little. Over four or twelve weeks, the coach can point to weeks with logged activity and returns after interruptions.                                                             |
 
 The coach describes consistency through these observations. A streak or composite score would hide the very return after a hard week that this coaching is meant to support.
 
@@ -74,9 +74,9 @@ The person can say whether the change helped and decide whether to keep it next 
 
 The [coaching record](../GLOSSARY.md#coaching-record-and-consent) carries saved facts across devices. The active conversation stays in its browser tab. A new conversation can pick up from confirmed answers, agreed plans, logged activities and saved weekly check-in responses.
 
-After renewing consent for a change to the requested model or allowed inference providers, the person starts a fresh conversation with the same coaching record.
+After a change to the requested model or allowed inference providers, the person starts a fresh conversation with the same coaching record once they give consent to continue coaching chat.
 
-In **Settings**, the person can opt in to email reminders for weekly check-ins and planned activities. Coach Jack checks the latest plan, outcomes, preferences and postponements before sending. Coincident invitations share an email.
+In **Settings**, the person can opt in to email reminders for weekly check-ins and planned activities. Coach Jack checks the latest plan, planned activity statuses, preferences and postponements before sending. Coincident invitations share an email.
 
 ### Log first, then discuss the week
 
@@ -86,7 +86,7 @@ Suppose the person missed Sunday's check-in and returns on Monday.
 >
 > **Coach** — Saved your 20-minute walk for Monday morning.
 
-That completes a quick log, a request that ends once the activity is saved. If the person asks to log an activity and review the week in the same turn, the coach saves the activity, reads the requested week after the save, and gives the updated known minutes before inviting reflection. When resuming a check-in, the coach uses the saved weekly check-in responses as well. The person can ask to postpone a specific due invitation. Changing the reminder time leaves the weekly plan as agreed.
+That completes a quick log, a request that ends once the activity is saved. If the person asks to log an activity and review the week in the same coaching turn, the coach saves the activity, reads the requested week after the save, and gives the updated known minutes before inviting self-reflection. When resuming a weekly check-in, the coach uses the saved weekly check-in responses as well. The person can ask to postpone a specific due invitation. Changing the reminder time leaves the weekly plan as agreed.
 
 ## Design decisions
 
