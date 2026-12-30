@@ -44,8 +44,14 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci
-      - if: github.event_name == 'pull_request'
-        run: npx playwright install --with-deps --only-shell chromium
+      - name: Install Chromium headless shell
+        if: github.event_name == 'pull_request'
+        run: |
+          npx playwright install --only-shell chromium
+          # Avoid an apt update when the runner image already supports the shell.
+          if ! node --input-type=module -e 'import { chromium } from "@playwright/test"; await (await chromium.launch()).close()'; then
+            npx playwright install-deps chromium
+          fi
       - if: github.event_name != 'pull_request'
         run: npx playwright install --with-deps chromium
       - run: npm run acceptance:local
