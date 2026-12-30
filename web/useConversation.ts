@@ -66,9 +66,13 @@ type TranscriptTurn = {
   reply?: string;
   continued?: boolean;
 };
+type ContextMessage = Request["messages"][number] & {
+  reviewedTurnId?: string;
+  continued?: boolean;
+};
 type Conversation = {
   transcript: TranscriptTurn[];
-  context: Request["messages"];
+  context: ContextMessage[];
   receipts: (Reply["receipts"][number] & {
     turnId: string;
     detail?: Pick<Draft["activities"][number], "type" | "date" | "minutes">;
@@ -94,10 +98,10 @@ type Conversation = {
 };
 const empty: Conversation = { transcript: [], context: [], receipts: [] };
 
-function recentContext(
-  messages: Request["messages"],
+function recentContext<Message extends Request["messages"][number]>(
+  messages: Message[],
   budget = CONTEXT_CHARACTER_BUDGET,
-): Request["messages"] {
+): Message[] {
   // The context contains complete successful exchanges. Keep a contiguous
   // suffix and never split a user's message from its reply.
   let start = messages.length;
@@ -385,7 +389,11 @@ export function useConversation(
           !reply.pending,
         );
         if (delivery !== "answered") return updated;
-        const message = { role: "assistant" as const, content: reply.text };
+        const message: ContextMessage = {
+          role: "assistant",
+          content: reply.text,
+          reviewedTurnId: reply.draft ? next.turnId : undefined,
+        };
         return {
           ...updated,
           review: reply.draft
@@ -525,10 +533,13 @@ export function useConversation(
                 ? { ...entry, reply: answer.text, continued: true }
                 : entry,
             ),
-            context: recentContext([
-              ...source.messages,
-              { role: "assistant", content: answer.text },
-            ]),
+            context: recentContext(
+              state.context.map((message) =>
+                message.reviewedTurnId === source.turnId
+                  ? { ...message, content: answer.text, continued: true }
+                  : message,
+              ),
+            ),
           };
         });
       } catch (error) {
@@ -578,6 +589,22 @@ export function useConversation(
     // replay a request the person stopped waiting for or chose not to retry.
     const context =
       request?.consentVersion === consentVersion ? chat.context : [];
+    const modelContext = context.map(
+      ({ role, content, reviewedTurnId, continued }) => {
+        if (!reviewedTurnId) return { role, content };
+        // Use the receipts for this draft, including removals received later.
+        const receipts = chat.receipts.filter(
+          (r) => r.turnId === reviewedTurnId,
+        );
+        if (receipts.length === 0) return { role, content };
+        const saved = receipts.filter((r) => r.status === "saved").length;
+        const confirmation = `Activity review completed. Activities saved: ${saved}. Activities removed: ${receipts.length - saved}.`;
+        return {
+          role,
+          content: continued ? `${confirmation}\n\n${content}` : confirmation,
+        };
+      },
+    );
     const message = { role: "user" as const, content: content.trim() };
     const next: Request = {
       recordId,
@@ -587,7 +614,7 @@ export function useConversation(
       sequence: (request?.sequence ?? 0) + 1,
       messages: [
         ...recentContext(
-          context,
+          modelContext,
           CONTEXT_CHARACTER_BUDGET - message.content.length,
         ),
         message,

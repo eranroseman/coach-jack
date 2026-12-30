@@ -950,6 +950,47 @@ const editor = () =>
   container.querySelector('[aria-label="Activity log draft"]');
 
 test.each(["mutation", "subscription"])(
+  "an unrelated message after %s confirmation carries the saved activity status",
+  async (first) => {
+    const mutation = deferred<(typeof saved)[]>();
+    const review = "Review the activities below and choose Save activity.";
+    send
+      .mockResolvedValueOnce({
+        ...invitation,
+        draft: { ...draft, reads: [] },
+        text: review,
+      })
+      .mockResolvedValueOnce({
+        text: "Try stretching with music.",
+        receipts: [],
+      });
+    confirm.mockReturnValueOnce(mutation.promise);
+    await render();
+    await submit("Please log my walk yesterday.");
+    await click("Save activity");
+    if (first === "mutation") await updateView(() => mutation.resolve([saved]));
+    else {
+      observed = { state: "complete", receipts: [saved] };
+      await render();
+    }
+    expect(container.textContent).toContain(review);
+    expect(container.textContent).toContain("Activity saved.");
+    observed = null;
+    await submit("How can I make stretching fun?");
+    expect(send.mock.calls[1][0].messages).toEqual([
+      { role: "user", content: "Please log my walk yesterday." },
+      {
+        role: "assistant",
+        content:
+          "Activity review completed. Activities saved: 1. Activities removed: 0.",
+      },
+      { role: "user", content: "How can I make stretching fun?" },
+    ]);
+    expect(resume).not.toHaveBeenCalled();
+  },
+);
+
+test.each(["mutation", "subscription"])(
   "%s first resolves the snapshot once and removal stays final",
   async (first) => {
     const mutation = deferred<(typeof saved)[]>();
@@ -998,7 +1039,9 @@ test.each(["mutation", "subscription"])(
     expect(resume).toHaveBeenCalledTimes(1);
     observed = null;
     await submit("Next");
-    expect(send.mock.calls[1][0].messages[1].content).toBe("Final answer");
+    expect(send.mock.calls[1][0].messages[1].content).toBe(
+      "Activity review completed. Activities saved: 0. Activities removed: 1.\n\nFinal answer",
+    );
   },
 );
 

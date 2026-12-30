@@ -28,6 +28,13 @@ const callSchema = z.object({
 });
 
 const markerFields = { sequence: z.number().int() };
+const phase = z.enum(["initial", "continuation"]);
+const gatewayStatus = z.number().int().min(400).max(599);
+export const gatewayFailureMarkerSchema = z.object({
+  ...markerFields,
+  phase,
+  status: gatewayStatus,
+});
 export const successfulMarkerSchema = z.object({
   ...markerFields,
   calls: z.array(callSchema.extend({ status: z.literal("ok") })),
@@ -36,6 +43,7 @@ const diagnosticCalls = z.array(callSchema).max(48);
 const markerSchema = z.object({ ...markerFields, calls: diagnosticCalls });
 
 const stage = z.enum([
+  "shared-week-review",
   "twelve-week-range",
   "twelve-week-review",
   "twelve-week-partial",
@@ -45,6 +53,10 @@ const stage = z.enum([
   "forty-five-minute-plan",
   "forty-five-minute-batch",
   "forty-five-minute-fallback",
+  "quick-log-clarify",
+  "quick-log-draft",
+  "quick-log-advice",
+  "quick-log-save-status",
 ]);
 export type DiagnosticStage = z.infer<typeof stage>;
 
@@ -52,8 +64,9 @@ const callsUnavailable = z.enum(["missing", "invalid"]);
 export const coachDiagnosticSchema = z.union([
   z.object({
     stage,
-    phase: z.enum(["initial", "continuation"]),
+    phase,
     calls: z.union([diagnosticCalls, callsUnavailable]),
+    gatewayStatus: gatewayStatus.optional(),
   }),
   z.object({
     stage,

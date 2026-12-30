@@ -5,6 +5,11 @@ import type { Turn } from "./turnAccess";
 
 export type EvidencePhase = "initial" | "continuation";
 export type CoachEvidence = {
+  onGatewayFailure?(
+    sequence: number,
+    phase: EvidencePhase,
+    status: number,
+  ): void;
   onTurn?(
     sequence: number,
     steps: readonly Pick<StepResult<ToolSet>, "toolCalls" | "toolResults">[],

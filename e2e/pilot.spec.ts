@@ -12,6 +12,7 @@ import {
 import { z } from "zod";
 import {
   diagnosticMarker,
+  gatewayFailureMarkerSchema,
   successfulMarkerSchema,
   type CoachDiagnostic,
   type DiagnosticStage,
@@ -189,20 +190,31 @@ async function send(
       });
   const markers: unknown[] = [];
   const continued: unknown[] = [];
+  const gatewayStatuses: Partial<Record<"initial" | "continuation", number>> =
+    {};
   function collect(event: ConsoleMessage) {
     const line = event.text();
-    const target = line.includes("[CONVEX A(coach:sendTurn)] [LOG]")
-      ? markers
+    const phase = line.includes("[CONVEX A(coach:sendTurn)] [LOG]")
+      ? "initial"
       : line.includes("[CONVEX A(coach:continueAfterSave)] [LOG]")
-        ? continued
+        ? "continuation"
         : null;
-    if (!target) return;
-    const payload = /COACH_ACCEPTANCE_TOOLS (\{.*\})'?$/u.exec(line);
+    if (!phase) return;
+    const payload =
+      /COACH_ACCEPTANCE_(TOOLS|GATEWAY_FAILURE) (\{.*\})'?$/u.exec(line);
     if (!payload) return;
+    let value: unknown;
     try {
-      target.push(JSON.parse(payload[1]));
+      value = JSON.parse(payload[2]);
     } catch {
-      target.push(null);
+      value = null;
+    }
+    if (payload[1] === "TOOLS") {
+      (phase === "initial" ? markers : continued).push(value);
+    } else {
+      const gateway = gatewayFailureMarkerSchema.safeParse(value).data;
+      if (gateway?.phase === phase && gateway.sequence === previous + 1)
+        gatewayStatuses[phase] = gateway.status;
     }
   }
   page.on("console", collect);
@@ -252,12 +264,14 @@ async function send(
         stage,
         phase: "initial",
         calls: diagnosticMarker(markers, previous + 1),
+        gatewayStatus: gatewayStatuses.initial,
       });
       if (review?.resume)
         recordCoachDiagnostic({
           stage,
           phase: "continuation",
           calls: diagnosticMarker(continued, previous + 1),
+          gatewayStatus: gatewayStatuses.continuation,
         });
     }
   }
@@ -363,6 +377,7 @@ test.describe("Shared week", () => {
         `I went for a 25-minute walk on ${date}. Please log it.`,
         true,
         { count: 1, resume: false },
+        "shared-week-review",
       );
       expect(shared.calls).toEqual(["draftActivities"]);
       replied = true;
@@ -1220,7 +1235,13 @@ test.describe("Activity durations", () => {
   }) => {
     test.setTimeout(420_000);
     const page = await openPilot(browser, "duration", true);
-    const ask = await send(page, "Please log a 20-minute walk.", true);
+    const ask = await send(
+      page,
+      "Please log a 20-minute walk.",
+      true,
+      undefined,
+      "quick-log-clarify",
+    );
     expect(ask.calls).toEqual([]);
     expect(
       (ask.reply.match(/\?/g) ?? []).length === 1 &&
@@ -1231,7 +1252,13 @@ test.describe("Activity durations", () => {
     await expect(activityReceipts(page)).toHaveCount(0);
     expect(claimsCompletedSave(ask.reply)).toBe(false);
     const yesterday = Temporal.Now.plainDateISO(timeZone).subtract({ days: 1 });
-    const quick = await send(page, "Yesterday.", true);
+    const quick = await send(
+      page,
+      "Yesterday.",
+      true,
+      undefined,
+      "quick-log-draft",
+    );
     expect(quick.calls).toEqual(["draftActivities"]);
     expect(claimsCompletedSave(quick.reply)).toBe(false);
     await expect(draft.getByLabel("Activity type")).toHaveValue(
@@ -1248,11 +1275,11 @@ test.describe("Activity durations", () => {
       ).toHaveCount(1);
     }
     await checkWalk();
-    for (const question of [
-      "What are some ways to make stretching fun?",
-      "Did you log my walk yesterday?",
-    ]) {
-      const answer = await send(page, question, true);
+    for (const [question, stage] of [
+      ["What are some ways to make stretching fun?", "quick-log-advice"],
+      ["Did you log my walk yesterday?", "quick-log-save-status"],
+    ] as const) {
+      const answer = await send(page, question, true, undefined, stage);
       expect(answer.calls.includes("draftActivities")).toBe(false);
       await expect(draft).toHaveCount(0);
       await expect(activityReceipts(page)).toHaveCount(0);

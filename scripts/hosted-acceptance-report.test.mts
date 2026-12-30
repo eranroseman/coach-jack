@@ -104,6 +104,14 @@ test("a failed pilot case reports ordered tool statuses and proposal state witho
                         stage: "twelve-week-partial",
                         phase: "initial",
                         calls: "missing",
+                        gatewayStatus: 429,
+                        response: "fixture-private gateway response",
+                      }),
+                      observation({
+                        stage: "quick-log-advice",
+                        phase: "initial",
+                        calls: "missing",
+                        gatewayStatus: 999,
                       }),
                       observation({ stage, proposal: "substitution" }),
                       observation({ stage, proposal: "fixture-private kind" }),
@@ -141,7 +149,7 @@ test("a failed pilot case reports ordered tool statuses and proposal state witho
     "failed 45-minute week 42ms",
     `  Coach diagnostic ${stage} initial calls=readWeek:ok@0,offer:unavailable@1`,
     "  Coach diagnostic twelve-week-review continuation calls=readProgress:invalid_continuation@0",
-    "  Coach diagnostic twelve-week-partial initial calls=missing",
+    "  Coach diagnostic twelve-week-partial initial calls=missing gateway_http=429",
     `  Coach diagnostic ${stage} proposal=substitution`,
   ]);
   expect(passed).toBe(false);

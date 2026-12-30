@@ -12,7 +12,11 @@ async function fixture(interrupt = false) {
   let count = 0;
   vi.stubGlobal("fetch", async () => {
     const read = count++ % 2 === 0;
-    if (!read && interrupt) return new Response(null, { status: 400 });
+    if (!read && interrupt)
+      return Response.json(
+        { error: { message: "private-fixture-sentinel" } },
+        { status: 429 },
+      );
     return Response.json({
       id: `upstream-${count}`,
       model: "fake",
@@ -171,10 +175,22 @@ test("an interrupted coaching turn keeps one partial capture until purge", async
   const { t, alice, aliceId, aliceRecord, args, evidence, initialRevision } =
     await fixture(true);
   const request = { ...args, recordId: aliceRecord };
-  expect(await alice.action(api.coach.sendTurn, request)).toMatchObject({
-    failed: true,
-  });
-  await alice.action(api.coach.sendTurn, request);
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  try {
+    expect(await alice.action(api.coach.sendTurn, request)).toMatchObject({
+      failed: true,
+      receipts: [],
+    });
+    await alice.action(api.coach.sendTurn, request);
+    expect(log.mock.calls).toContainEqual([
+      'COACH_ACCEPTANCE_GATEWAY_FAILURE {"sequence":1,"phase":"initial","status":429}',
+    ]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(
+      "private-fixture-sentinel",
+    );
+  } finally {
+    log.mockRestore();
+  }
   const read = () => t.query(evidence.read, { accountId: aliceId });
   expect(await read()).toMatchObject([
     {

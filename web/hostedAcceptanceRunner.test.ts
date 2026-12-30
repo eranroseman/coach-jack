@@ -13,6 +13,7 @@ test("only the disposable Coach evidence adapter emits tool order", async () => 
   const adapterPath = "../scripts/hosted-acceptance/convex/coachToolEvidence";
   const disposable: typeof production = await import(adapterPath);
   expect(production.coachToolEvidence.onTurn).toBeUndefined();
+  expect(production.coachToolEvidence.onGatewayFailure).toBeUndefined();
   const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
   try {
     const save = {

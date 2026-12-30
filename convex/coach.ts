@@ -16,6 +16,7 @@ import {
   checkPromptFingerprint,
   verificationArgs,
 } from "./coachPrompts";
+import type { EvidencePhase } from "./coachEvidenceTypes";
 import { coachToolEvidence } from "./coachToolEvidence";
 import {
   continuationFields,
@@ -315,6 +316,7 @@ type Reply = {
 function gatewayOptions(
   selection: ModelSelection,
   checkAccess: () => Promise<ModelSelection>,
+  evidence?: { sequence: number; phase: EvidencePhase },
 ) {
   if (!env.KILO_API_KEY) throw new Error("Unavailable");
   const gatewayFetch: typeof fetch = async (input, init) => {
@@ -335,10 +337,17 @@ function gatewayOptions(
       data_collection: "deny",
       allow_fallbacks: false,
     };
-    return fetch(input, {
+    const response = await fetch(input, {
       ...init,
       body: JSON.stringify({ ...request, provider }),
     });
+    if (!response.ok && evidence)
+      coachToolEvidence.onGatewayFailure?.(
+        evidence.sequence,
+        evidence.phase,
+        response.status,
+      );
+    return response;
   };
   const kilo = createOpenAI({
     baseURL: "https://ai-gateway.kilo.ai/api/v1",
@@ -459,8 +468,10 @@ export const sendTurn = action({
       }
       const tools = coachTools(ctx, turn, today, state);
       const result = await generateText({
-        ...gatewayOptions(reservation.selection, () =>
-          ctx.runQuery(internal.coachTurns.checkAccess, turn),
+        ...gatewayOptions(
+          reservation.selection,
+          () => ctx.runQuery(internal.coachTurns.checkAccess, turn),
+          { sequence, phase: "initial" },
         ),
         prepareStep: () =>
           state.attempted ? { activeTools: [], toolChoice: "none" } : {},
@@ -626,7 +637,10 @@ export const continueAfterSave = action({
           await ctx.storage.get(storageId),
         );
         const result = await generateText({
-          ...gatewayOptions(selection, async () => (await access()).selection),
+          ...gatewayOptions(selection, async () => (await access()).selection, {
+            sequence,
+            phase: "continuation",
+          }),
           system:
             renderCoachPrompt(template, today, weekOf(today)) +
             "\nThe reviewed activity save is complete. Finish only the outstanding reads below. The user may have edited the original report. Use fresh record results for totals and credit.\n" +

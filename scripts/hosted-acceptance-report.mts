@@ -167,5 +167,8 @@ function coachDiagnosticLine(description: string): string | undefined {
         .map(({ name, status, stepIndex }) => `${name}:${status}@${stepIndex}`)
         .join(",") || "none"
     : data.calls;
-  return `${label} ${data.phase} calls=${calls}`;
+  const gateway = data.gatewayStatus
+    ? ` gateway_http=${data.gatewayStatus}`
+    : "";
+  return `${label} ${data.phase} calls=${calls}${gateway}`;
 }

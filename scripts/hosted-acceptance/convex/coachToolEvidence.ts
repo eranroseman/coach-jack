@@ -17,6 +17,12 @@ function resultStatus(output: unknown): Status {
 }
 
 export const coachToolEvidence: CoachEvidence = {
+  onGatewayFailure(sequence, phase, status) {
+    if (!Number.isInteger(status) || status < 400 || status > 599) return;
+    console.log(
+      `COACH_ACCEPTANCE_GATEWAY_FAILURE ${JSON.stringify({ sequence, phase, status })}`,
+    );
+  },
   onTurn(sequence, steps, toolNames) {
     const resultStatuses = new Map<string, Status>();
     for (const step of steps) {
