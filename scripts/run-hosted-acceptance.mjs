@@ -1944,6 +1944,20 @@ async function runHosted(values, comparison) {
           closing,
           complete: Boolean(evidence),
         });
+        // The temporary diagnostic file disappears with the runner. Keep the
+        // outcome and purge verdict available even when a case fails.
+        console.log(
+          "Hosted trial outcome",
+          JSON.stringify({
+            runId: rehearsal.runId,
+            runAttempt,
+            appCommit: rehearsal.appCommit,
+            fingerprint: rehearsal.fingerprint,
+            workers,
+            outcome: row.outcome,
+            cleanup: row.cleanup,
+          }),
+        );
         await writeFile(
           `${evidenceFile}.diagnostic.json`,
           JSON.stringify({ ...rehearsal, ...row }),

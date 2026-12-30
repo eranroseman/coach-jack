@@ -110,6 +110,7 @@ function pairsOf(trials: readonly BenchmarkTrial[]) {
   });
 }
 class EvidenceGap extends Error {}
+class FailedTrial extends Error {}
 export async function runWorkerBenchmark(pin: BenchmarkPin, ports: Ports) {
   const trials: BenchmarkTrial[] = [];
   const dispatches: Dispatch[] = [];
@@ -191,6 +192,7 @@ export async function runWorkerBenchmark(pin: BenchmarkPin, ports: Ports) {
       ? result("passed", "Matched browser median improved by at least 20%.")
       : result("failed", "Matched worker benchmark did not qualify.");
   } catch (error) {
+    if (error instanceof FailedTrial) return result("failed", error.message);
     return result(
       "blocked",
       error instanceof EvidenceGap
@@ -293,14 +295,13 @@ export function githubTrials(): Ports["runTrial"] {
       await delay(15000);
       run = api(endpoint);
     }
-    if (run.conclusion !== "success")
+    if (run.conclusion !== "success" && run.conclusion !== "failure")
       throw new EvidenceGap(
         "Hosted run " +
           runId +
           " attempt 1 concluded " +
           z
             .enum([
-              "failure",
               "cancelled",
               "timed_out",
               "neutral",
@@ -321,11 +322,36 @@ export function githubTrials(): Ports["runTrial"] {
       String(job.run_id) !== runId ||
       job.run_attempt !== attempt ||
       job.status !== "completed" ||
-      job.conclusion !== "success" ||
+      job.conclusion !== run.conclusion ||
       job.labels.length !== 1 ||
       job.labels[0] !== pin.runnerClass
     )
       throw new Error("Unverified acceptance job.");
+    // Job IDs are immutable. Read only the verified attempt's job log in memory.
+    const jobId = z.number().int().positive().parse(job.id);
+    const logs = gh(["api", `${root}/actions/jobs/${jobId}/logs`]);
+    if (run.conclusion === "failure") {
+      const diagnostic = summary(logs, "Hosted trial outcome");
+      if (
+        diagnostic.runId !== runId ||
+        diagnostic.runAttempt !== attempt ||
+        diagnostic.appCommit !== pin.appCommit ||
+        diagnostic.fingerprint !== pin.fingerprint ||
+        diagnostic.workers !== workers
+      )
+        throw new EvidenceGap("Failed trial identity is unverified.");
+      if (diagnostic.cleanup === "failed")
+        throw new FailedTrial("Hosted fixture cleanup failed.");
+      if (diagnostic.cleanup !== "confirmed")
+        throw new EvidenceGap("Hosted fixture cleanup is unconfirmed.");
+      if (diagnostic.outcome === "failed")
+        throw new FailedTrial(
+          "Hosted checks failed with fixture cleanup confirmed.",
+        );
+      throw new EvidenceGap(
+        "Incomplete hosted evidence with fixture cleanup confirmed.",
+      );
+    }
     const steps = z.array(stepSchema).parse(job.steps);
     function step(matches: (name: string) => boolean) {
       const found = steps.filter((s) => matches(s.name));
@@ -344,9 +370,6 @@ export function githubTrials(): Ports["runTrial"] {
     const invocation = step((n) =>
       n.startsWith('Run args=(--prompt-source "$GITHUB_SHA")'),
     );
-    // Job IDs are immutable. Read only the verified attempt's job log in memory.
-    const jobId = z.number().int().positive().parse(job.id);
-    const logs = gh(["api", `${root}/actions/jobs/${jobId}/logs`]);
     verifyHostedCandidate(run, logs, pin.appCommit, pin.fingerprint);
     const evidence = summary(logs, "Hosted evidence");
     const hostedRow = summary(logs, "Hosted worker benchmark");
@@ -361,10 +384,13 @@ export function githubTrials(): Ports["runTrial"] {
         Date.parse(invocation.completed_at) + 1000,
       ).toISOString(),
     };
-    const hostedStart = Date.parse(z.iso.datetime().parse(evidence.startedAt));
+    const timestamp = z.iso.datetime({ precision: 3 });
+    const hostedStart = Date.parse(timestamp.parse(evidence.startedAt));
+    const hostedEnd = Date.parse(timestamp.parse(evidence.finishedAt));
     if (
       hostedStart < Date.parse(window.startedAt) ||
-      hostedStart >= Date.parse(window.finishedAt) ||
+      hostedEnd < hostedStart ||
+      hostedEnd >= Date.parse(window.finishedAt) ||
       phase.setupMs + phase.browserMs + phase.cleanupMs >
         duration(window.startedAt, window.finishedAt) ||
       evidence.candidateBranch !== pin.branch ||

@@ -278,6 +278,31 @@ test("the adapter confirms both hosting URLs before deploying either component",
   ]);
 });
 
+test.each([
+  ["wrong-attempt", "WRONG_ATTEMPT_REJECTED"],
+  ["missing-case", "MISSING_CASE_REJECTED"],
+  ["missing-criterion", "MISSING_CRITERION_REJECTED"],
+] as const)(
+  "the %s rehearsal records only the demonstrated rejection",
+  (mode, reason) => {
+    const evidence = files();
+    expect(() =>
+      validateRehearsalEvidence(evidence, expected, binding, mode),
+    ).toThrow(expect.objectContaining({ reason }));
+    expect(
+      validateRehearsalEvidence(evidence, expected, binding).candidate,
+    ).toEqual(evidence.hosted);
+  },
+);
+
+test("a pre-existing identity mismatch cannot prove the wrong-attempt injection", () => {
+  const evidence = files();
+  evidence.hosted.runAttempt++;
+  expect(() =>
+    validateRehearsalEvidence(evidence, expected, binding, "wrong-attempt"),
+  ).toThrow(expect.not.objectContaining({ reason: expect.any(String) }));
+});
+
 test("wrong evidence performs zero writes", async () => {
   const { writes, operations } = fixture();
   const { hosted, prompt, transition } = files();

@@ -255,6 +255,7 @@ test("authenticated gh adapter consumes only its dispatch receipt and exact atte
         sourceCommit: pin.appCommit,
         gateway: "kilo",
         startedAt: "2026-01-01T01:00:08.500Z",
+        finishedAt: "2026-01-01T01:00:09.999Z",
         visibility: "passed",
         backfill: {
           dryRun: { eligible: 1, inserted: 0 },
@@ -353,6 +354,49 @@ console.log(typeof value==="string" ? value : JSON.stringify(value));
         verify_fixture_cleanup: "true",
       },
     });
+    const failure = {
+      runId: "73",
+      runAttempt: 1,
+      appCommit: pin.appCommit,
+      fingerprint: pin.fingerprint,
+      workers: 1,
+      outcome: "failed",
+      cleanup: "confirmed",
+    };
+    for (const [diagnostic, status] of [
+      [failure, "failed"],
+      [{ ...failure, runAttempt: 2 }, "blocked"],
+      [{ ...failure, cleanup: "unconfirmed" }, "blocked"],
+    ] as const) {
+      const jobs = ["api", `${attempt}/jobs?per_page=100`];
+      writeFileSync(
+        config,
+        JSON.stringify({
+          ...responses,
+          [JSON.stringify(["api", attempt])]: { ...run, conclusion: "failure" },
+          [JSON.stringify(jobs)]: {
+            total_count: 1,
+            jobs: [{ ...job, conclusion: "failure" }],
+          },
+          [JSON.stringify(logArgs)]:
+            `private fixture\nHosted trial outcome ${JSON.stringify(diagnostic)}`,
+        }),
+      );
+      const { statuses } = fixture();
+      const report = await runWorkerBenchmark(pin, {
+        runTrial: githubTrials(),
+        statuses,
+      });
+      expect(report).toMatchObject({
+        status,
+        trials: [],
+        dispatches: [{ runId: "73", attempt: 1 }],
+      });
+      if (status === "failed")
+        expect(report.reason).toContain("cleanup confirmed");
+      expect(JSON.stringify(report)).not.toContain("private fixture");
+      expect(statuses.count429).not.toHaveBeenCalled();
+    }
     for (const [args, replacement] of [
       [receipt, ""],
       [["api", attempt], { ...run, run_attempt: 2 }],
@@ -365,6 +409,9 @@ console.log(typeof value==="string" ? value : JSON.stringify(value));
         { total_count: 1, jobs: [{ ...job, labels: ["self-hosted"] }] },
       ],
       [logArgs, `${logs}\n${logs}`],
+      [logArgs, logs.replace('"finishedAt":"2026-01-01T01:00:09.999Z",', "")],
+      [logArgs, logs.replace("01:00:09.999Z", "01:00:08.499Z")],
+      [logArgs, logs.replace("01:00:09.999Z", "01:00:10.000Z")],
       [logArgs, logs.replace('"fixtureCleanup":"confirmed",', "")],
       [
         logArgs,

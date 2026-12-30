@@ -139,10 +139,35 @@ export function fixturePromptEvidence(hosted: HostedEvidence) {
     "passed",
   );
 }
+const rejectionChecks = {
+  "wrong-attempt": {
+    expected: "Hosted release evidence does not match the release identity.",
+    reason: "WRONG_ATTEMPT_REJECTED",
+  },
+  "missing-case": {
+    expected:
+      "Hosted release evidence requires each passing browser case exactly once.",
+    reason: "MISSING_CASE_REJECTED",
+  },
+  "missing-criterion": {
+    expected: "PROMPT_EVIDENCE_INCOMPLETE",
+    reason: "MISSING_CRITERION_REJECTED",
+  },
+} as const;
+
+class EvidenceRejection extends Error {
+  readonly reason;
+  constructor(mode: keyof typeof rejectionChecks) {
+    super("Injected evidence rejected");
+    this.reason = rejectionChecks[mode].reason;
+  }
+}
+
 export function validateRehearsalEvidence(
   files: EvidenceFiles,
   expected: ReleaseExpectation,
   binding: Binding,
+  mode?: z.infer<typeof scenario>,
 ): ReleaseInput {
   const input = validateReleaseEvidence(
     files,
@@ -156,6 +181,43 @@ export function validateRehearsalEvidence(
         hosted.deployment !== binding.target &&
           hosted.deployment !== liveConvexTarget().target,
       );
+  }
+  // Qualify the unmodified evidence first so an existing failure cannot
+  // masquerade as a successful fault injection.
+  if (
+    mode === "wrong-attempt" ||
+    mode === "missing-case" ||
+    mode === "missing-criterion"
+  ) {
+    const invalid = { ...files };
+    const hosted = input.candidate;
+    if (mode === "wrong-attempt")
+      invalid.hosted = { ...hosted, runAttempt: hosted.runAttempt + 1 };
+    else if (mode === "missing-case")
+      invalid.hosted = { ...hosted, cases: hosted.cases.slice(1) };
+    else {
+      const prompt = fixturePromptEvidence(hosted);
+      invalid.prompt = {
+        ...prompt,
+        cases: prompt.cases.map((row) => ({ ...row, criteria: [] })),
+      };
+    }
+    try {
+      validateReleaseEvidence(
+        invalid,
+        expected,
+        binding.target,
+        fixtureGate.verify,
+      );
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message === rejectionChecks[mode].expected
+      )
+        throw new EvidenceRejection(mode);
+      throw error;
+    }
+    throw new RehearsalAssertion("Injected invalid evidence was accepted");
   }
   return input;
 }
@@ -785,20 +847,11 @@ async function main() {
     } else {
       requireMatch(prior);
       const files: EvidenceFiles = { hosted, prompt, prior, transition };
-      if (mode === "wrong-attempt")
-        files.hosted = { ...hosted, runAttempt: runAttempt + 1 };
-      if (mode === "missing-case")
-        files.hosted = { ...hosted, cases: hosted.cases.slice(1) };
-      if (mode === "missing-criterion")
-        files.prompt = {
-          ...prompt,
-          cases: prompt.cases.map((row) => ({ ...row, criteria: [] })),
-        };
       if (mode === "missing-transition") {
         requireMatch(transition);
         files.transition = null;
       }
-      const input = validateRehearsalEvidence(files, expected, binding);
+      const input = validateRehearsalEvidence(files, expected, binding, mode);
       if (mode === "rollback") {
         const pair = prior.previous;
         requireMatch(
@@ -861,7 +914,8 @@ async function main() {
     result.outcome = "passed";
   } catch (error) {
     if (result.cleanup === "confirmed") result.outcome = writerOutcome(error);
-    if (
+    if (error instanceof EvidenceRejection) result.reason = error.reason;
+    else if (
       error instanceof Error &&
       [
         "Release superseded",
