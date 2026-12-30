@@ -15,14 +15,17 @@ npm run acceptance:local
 
 Run `acceptance:local` on Linux or macOS; the disposable backend uses loopback ports. The PR workflow runs it on Ubuntu.
 
-After the first PR run of this workflow completes, record its duration and build a baseline from 25 completed PR runs containing both `web` and `browser-smoke`. Start with recent candidates, then use `gh run view` to confirm each includes both jobs and use the run's `createdAt` and `updatedAt` for event-to-completion duration. Compute nearest-rank p95 as the sorted duration at index `ceil(0.95 × n) - 1` (for 25 runs, index 23). Keep the browser check enabled and investigate browser installation, Convex download, or runner startup if p95 is 120 seconds or more.
+Collect the PR timing baseline with the authenticated, read-only GitHub CLI. The collector uses the first 25 distinct completed `Tests` PR runs in creation order, with run ID breaking ties. It reads attempt 1 for each run and measures from run creation through the later completion of `web` and `browser-smoke`. Both jobs must finish with success or failure and have valid completion times.
 
 ```sh
-gh run list --workflow tests.yml --event pull_request --limit 100
-gh run view <run-id> --json jobs,createdAt,updatedAt
+node scripts/pr-check-timing.mts --repo eranroseman/coach-jack
 ```
 
-The previous 25-run offline baseline was 36 seconds at p50 and 51 seconds at p95. Both reusable checks finished 73 seconds after the first Release push run was created. The PR workflow has no runs yet. [First Release run](https://github.com/eranroseman/coach-jack/actions/runs/52609392202) · [PR timing follow-up](https://github.com/eranroseman/coach-jack/issues/11)
+Record the first qualifying PR run's attempt-specific link, head SHA and elapsed time in [#11](https://github.com/eranroseman/coach-jack/issues/11) when it appears. With zero qualifying runs the baseline is collecting, the reported status is blocked and both `firstRunId` and `p95Ms` are null. Continue collecting until 25 samples are available, then record the JSON report with its run links, p95 and disposition in the same issue.
+
+The nearest-rank p95 is the 24th value in the 25 sorted durations. A p95 below 120 seconds passes. At or above 120 seconds, record the failed timing result and investigate Chromium installation, Convex download or runner startup. Keep the browser check enabled during the investigation.
+
+The previous 25-run offline baseline was 36 seconds at p50 and 51 seconds at p95. Both reusable checks finished 73 seconds after the first Release push run was created. [First Release run](https://github.com/eranroseman/coach-jack/actions/runs/52609392202)
 
 For a local UI and callback routing check, use a fresh checkout and start `npx convex dev` in anonymous local mode. Select the local, account-free option if prompted. Set the local deployment's required `AUTH_GOOGLE_CLIENT_ID` and `AUTH_GOOGLE_CLIENT_SECRET` to fictional placeholders via `npx convex env set` and let the watcher push again. Run `npm run dev` in another terminal and open Vite's URL. The sign-in page should offer **Continue with Google**. A request to the local HTTP Actions URL (typically `http://127.0.0.1:3211`) at `/oauth/google/callback` with no parameters should return the callback error instead of the static page. Placeholders suffice for route checks.
 
