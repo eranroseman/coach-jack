@@ -183,7 +183,7 @@ function fixture(paths = ["app", "prompts/coach-system.md"]) {
 test("recovery requires a verified baseline", async () => {
   const { live, untouched } = fixture();
   live.readPrior.mockResolvedValueOnce(null);
-  await expect(promoteRelease(input, live)).rejects.toThrow(
+  await expect(promoteRelease(input, live, target)).rejects.toThrow(
     "Missing verified baseline",
   );
   untouched();
@@ -194,7 +194,7 @@ test("recovery checks the head again after deployment", async () => {
   live.verifyStatic.mockImplementationOnce(async () => {
     state.active.activationId = "other";
   });
-  await expect(promoteRelease(input, live)).rejects.toThrow(
+  await expect(promoteRelease(input, live, target)).rejects.toThrow(
     "PROMPT_STATE_CHANGED",
   );
   expect(live.operator.stage).not.toHaveBeenCalled();
@@ -210,7 +210,7 @@ test("recovery rejects a changed head after verification", async () => {
     state.active.activationId = "other";
     return checked;
   });
-  await expect(promoteRelease(input, live)).rejects.toThrow();
+  await expect(promoteRelease(input, live, target)).rejects.toThrow();
   expect(live.operator.verifyLive).toHaveBeenCalledWith("activated");
   expect(live.recordVerified).not.toHaveBeenCalled();
 });
@@ -218,7 +218,7 @@ test("recovery rejects a changed head after verification", async () => {
 test("recovery rechecks a published activation with fresh evidence", async () => {
   const { live } = fixture();
   live.operator.verifyLive.mockRejectedValueOnce(new Error("fixture failure"));
-  await expect(promoteRelease(input, live)).rejects.toThrow(
+  await expect(promoteRelease(input, live, target)).rejects.toThrow(
     "PROMPT_LIVE_VERIFICATION_FAILED",
   );
   expect(await live.readPrior()).toEqual(prior);
@@ -228,10 +228,13 @@ test("recovery rechecks a published activation with fresh evidence", async () =>
     candidate: { ...candidate, runAttempt: 3 },
     approval: { ...approval, runAttempt: 3, reviewReference: "gh-run-12-3" },
   };
-  await expect(promoteRelease(rerun, live)).rejects.toThrow("transition");
+  await expect(promoteRelease(rerun, live, target)).rejects.toThrow(
+    "transition",
+  );
   const receipt = await promoteRelease(
     { ...rerun, transition: { ...transition, runAttempt: 3 } },
     live,
+    target,
   );
   expect(live.deployApp).toHaveBeenCalledTimes(1);
   expect(live.operator.publish).toHaveBeenCalledTimes(1);
@@ -261,7 +264,7 @@ test("recovery rechecks a published activation with fresh evidence", async () =>
 test("a superseded queued release writes nothing", async () => {
   const { live, untouched } = fixture();
   live.getMainHead.mockResolvedValue("d".repeat(40));
-  await expect(promoteRelease(input, live)).rejects.toThrow(
+  await expect(promoteRelease(input, live, target)).rejects.toThrow(
     "Release superseded",
   );
   untouched();
@@ -271,7 +274,7 @@ test("a prompt-only release retains the deployed app SHA", async () => {
   expect(classifyRelease([])).toEqual("app");
   expect(classifyRelease(["prompts/coach-system.md", "other"])).toEqual("app");
   expect(
-    await promoteRelease({ ...input, transition: null }, live),
+    await promoteRelease({ ...input, transition: null }, live, target),
   ).toMatchObject({
     testedAppCommit: appCommit,
     deployedAppCommit: old,
@@ -292,6 +295,7 @@ test("app-only release retains actual prior prompt provenance", async () => {
         transition: null,
       },
       live,
+      target,
     ),
   ).toMatchObject({ deployedAppCommit: appCommit, prompt });
 });
@@ -304,24 +308,28 @@ test("mixed release refuses missing compatibility evidence or changed live activ
     { ...transition, runAttempt: 1 },
   ])
     await expect(
-      promoteRelease({ ...input, transition: value }, live),
+      promoteRelease({ ...input, transition: value }, live, target),
     ).rejects.toThrow();
   state.active.activationId = "drift";
-  await expect(promoteRelease(input, live)).rejects.toThrow();
+  await expect(promoteRelease(input, live, target)).rejects.toThrow();
   untouched();
 });
 test("failed postcheck or receipt write preserves the last green and reconciles on retry", async () => {
   const { live } = fixture();
   live.verifyStatic.mockRejectedValueOnce(new Error("static"));
-  await expect(promoteRelease(input, live)).rejects.toThrow("static");
+  await expect(promoteRelease(input, live, target)).rejects.toThrow("static");
   expect(live.recordVerified).not.toHaveBeenCalled();
   live.recordVerified.mockRejectedValueOnce(new Error("lost"));
-  await expect(promoteRelease(input, live)).rejects.toThrow("lost");
+  await expect(promoteRelease(input, live, target)).rejects.toThrow("lost");
   expect(await live.readPrior()).toEqual(prior);
-  const receipt = await promoteRelease(input, live);
-  expect(await promoteRelease(input, live)).toEqual(receipt);
+  const receipt = await promoteRelease(input, live, target);
+  expect(await promoteRelease(input, live, target)).toEqual(receipt);
   expect(
-    await promoteRelease({ ...input, prior: receipt, transition: null }, live),
+    await promoteRelease(
+      { ...input, prior: receipt, transition: null },
+      live,
+      target,
+    ),
   ).toEqual(receipt);
   expect(live.deployApp).toHaveBeenCalledTimes(1);
   expect(live.operator.publish).toHaveBeenCalledTimes(1);
@@ -337,10 +345,11 @@ test("only an attributable activation from this run can resume", async () => {
   for (const reviewReference of ["gh-run-12-1", "gh-run-12-3", "gh-run-1-2"]) {
     const { live, state } = fixture();
     live.recordVerified.mockRejectedValueOnce(new Error("lost"));
-    await expect(promoteRelease(input, live)).rejects.toThrow("lost");
+    await expect(promoteRelease(input, live, target)).rejects.toThrow("lost");
     state.active.reviewReference = reviewReference;
-    if (reviewReference === "gh-run-12-1") await promoteRelease(input, live);
-    else await expect(promoteRelease(input, live)).rejects.toThrow();
+    if (reviewReference === "gh-run-12-1")
+      await promoteRelease(input, live, target);
+    else await expect(promoteRelease(input, live, target)).rejects.toThrow();
     expect(live.deployApp).toHaveBeenCalledTimes(1);
   }
 });
@@ -367,7 +376,7 @@ test("changed baseline, marker, source or configured selection prevent all write
     if (field === "source") state.active.revision.sourceCommit = appCommit;
     if (field === "selection")
       state.selection = { model: "drift", providers: ["azure"] };
-    await expect(promoteRelease(input, live)).rejects.toThrow();
+    await expect(promoteRelease(input, live, target)).rejects.toThrow();
     untouched();
   }
 });
@@ -393,7 +402,7 @@ test.each([
     error.cause = { stderr: privateContent };
     live.operator.stage.mockRejectedValueOnce(error);
 
-    await expect(promoteRelease(input, live)).rejects.toBe(error);
+    await expect(promoteRelease(input, live, target)).rejects.toBe(error);
     expect(live.summarizePromptFailure.mock.calls).toEqual([
       [
         {
@@ -422,7 +431,8 @@ test("a completed migration carries forward without another scan", async () => {
   const baseline = { ...prior, backfill };
   live.readPrior.mockResolvedValue(baseline);
   expect(
-    (await promoteRelease({ ...input, prior: baseline }, live)).backfill,
+    (await promoteRelease({ ...input, prior: baseline }, live, target))
+      .backfill,
   ).toEqual(backfill);
   expect(live.runRequiredBackfill).not.toHaveBeenCalled();
 });
@@ -513,7 +523,7 @@ esac
 test("interrupted backend deployment with old marker blocks every other app and prompt-only SHA", async () => {
   const { live, state } = fixture();
   live.deployApp.mockRejectedValueOnce(new Error("upload interrupted"));
-  await expect(promoteRelease(input, live)).rejects.toThrow(
+  await expect(promoteRelease(input, live, target)).rejects.toThrow(
     "upload interrupted",
   );
   expect(state.appCommit).toBe(old);
@@ -542,6 +552,7 @@ test("interrupted backend deployment with old marker blocks every other app and 
             : null,
         },
         live,
+        target,
       ),
     ).rejects.toThrow("Unresolved");
   }
@@ -552,7 +563,7 @@ test("interrupted backend deployment with old marker blocks every other app and 
   expect(live.recordVerified).not.toHaveBeenCalled();
   live.getMainHead.mockResolvedValue(appCommit);
   live.changedPaths = async () => ["app"];
-  const result = await promoteRelease(input, live);
+  const result = await promoteRelease(input, live, target);
   expect(live.deployApp).toHaveBeenCalledTimes(2);
   expect(result.resolvedAppAttemptId).toBe((await live.readAttempt())?.id);
 });
@@ -565,7 +576,7 @@ test("migration proof survives a failed prompt smoke and a fresh attempt", async
     replay: { pages: 1, eligible: 0, inserted: 0 },
   });
   live.operator.verifyLive.mockRejectedValueOnce(new Error("smoke"));
-  await expect(promoteRelease(input, live)).rejects.toThrow(
+  await expect(promoteRelease(input, live, target)).rejects.toThrow(
     "PROMPT_LIVE_VERIFICATION_FAILED",
   );
   const proof = (await live.readAttempt())?.attempt.backfill;
@@ -580,7 +591,16 @@ test("migration proof survives a failed prompt smoke and a fresh attempt", async
       transition: { ...transition, runAttempt: 3 },
     },
     live,
+    target,
   );
   expect(receipt.backfill).toEqual(proof);
   expect(live.runRequiredBackfill).toHaveBeenCalledTimes(1);
+});
+
+test("the release core refuses a receipt from a different target", async () => {
+  const { live, untouched } = fixture();
+  await expect(
+    promoteRelease(input, live, "fictional-otter-123"),
+  ).rejects.toThrow();
+  untouched();
 });

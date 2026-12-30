@@ -37,7 +37,6 @@ import {
 } from "./verify-prompt-evidence.mts";
 
 const path = "prompts/coach-system.md";
-const { target, siteUrl } = liveConvexTarget();
 type Backfill = NonNullable<VerifiedRelease["backfill"]>;
 type PromptIncident = Pick<
   PromptPromotionError,
@@ -47,7 +46,7 @@ type PromptIncident = Pick<
   | "observedActivationId"
   | "observedRevisionId"
 >;
-type Input = {
+export type ReleaseInput = {
   candidate: HostedEvidence;
   approval: PromptApproval;
   transition: HostedEvidence | null;
@@ -83,10 +82,11 @@ function matches(a: Selection, b: Selection) {
     equal([...a.providers].sort(), [...b.providers].sort())
   );
 }
-function plan(
-  { prior, candidate, approval, transition }: Input,
+export function planRelease(
+  { prior, candidate, approval, transition }: ReleaseInput,
   paths: readonly string[],
-) {
+  target: string,
+): string {
   const { appCommit, runId, runAttempt, fingerprint } = candidate;
   check(
     prior.target === target &&
@@ -123,26 +123,32 @@ function plan(
   return deployed;
 }
 export async function promoteRelease(
-  input: Input,
+  input: ReleaseInput,
   live: ReleaseOperations,
+  target: string,
 ): Promise<VerifiedRelease> {
   const {
     prior,
     approval,
     candidate: { appCommit, runId, runAttempt },
   } = input;
-  const deployedAppCommit = plan(
+  const deployedAppCommit = planRelease(
     input,
     await live.changedPaths(prior.deployedAppCommit, appCommit),
+    target,
   );
   const current = await live.readPrior();
   check(current, "Missing verified baseline");
   const observedCommit = await live.readAppCommit();
-  const before = inspectActivation(await live.operator.status(), {
-    prior: prior.prompt,
-    approval,
-    appIsCurrent: observedCommit === deployedAppCommit,
-  });
+  const before = inspectActivation(
+    await live.operator.status(),
+    {
+      prior: prior.prompt,
+      approval,
+      appIsCurrent: observedCommit === deployedAppCommit,
+    },
+    target,
+  );
   check(
     observedCommit === prior.deployedAppCommit ||
       observedCommit === deployedAppCommit,
@@ -210,6 +216,7 @@ export async function promoteRelease(
   const verified = await promotePrompt(
     { approval, expected: before },
     live.operator,
+    target,
   ).catch((error: unknown) => {
     if (error instanceof PromptPromotionError) {
       live.summarizePromptFailure({
@@ -223,11 +230,15 @@ export async function promoteRelease(
     throw error;
   });
   const finalCommit = await live.readAppCommit();
-  const prompt = inspectActivation(await live.operator.status(), {
-    prior: prior.prompt,
-    approval,
-    appIsCurrent: finalCommit === deployedAppCommit,
-  });
+  const prompt = inspectActivation(
+    await live.operator.status(),
+    {
+      prior: prior.prompt,
+      approval,
+      appIsCurrent: finalCommit === deployedAppCommit,
+    },
+    target,
+  );
   check(
     finalCommit === deployedAppCommit &&
       verified.target === target &&
@@ -280,7 +291,7 @@ function changedPaths(from: string, to: string) {
     .split("\0")
     .filter(Boolean);
 }
-function fingerprint(source: string) {
+export function fingerprint(source: string) {
   return createHash("sha256")
     .update(command("git", ["show", `${source}:${path}`]))
     .digest("hex");
@@ -294,12 +305,47 @@ function operations(
   key: string,
   summary: string,
 ): ReleaseOperations {
-  const api = githubDeploymentApi(repository);
+  const { target, siteUrl } = liveConvexTarget();
   const operator = createLivePromptOperator({
     deployKey: key,
     operatorId: "coach-jack-release",
   });
   const env = { ...baseEnv(), CONVEX_DEPLOY_KEY: key };
+  return releaseOperations(repository, { target, siteUrl }, summary, {
+    operator,
+    async deployApp(sha) {
+      command("npm", ["run", "deploy:live"], {
+        ...env,
+        COACH_JACK_RELEASE_SHA: sha,
+      });
+    },
+    backfill: (args) =>
+      JSON.parse(
+        command(
+          "node_modules/.bin/convex",
+          [
+            "run",
+            "planDeclines:backfill",
+            JSON.stringify(args),
+            "--prod",
+            "--typecheck=disable",
+            "--codegen=disable",
+          ],
+          env,
+        ).toString(),
+      ),
+  });
+}
+
+export function releaseOperations(
+  repository: string,
+  { target, siteUrl }: { target: string; siteUrl: string },
+  summary: string,
+  adapter: Pick<ReleaseOperations, "operator" | "deployApp"> & {
+    backfill: Parameters<typeof runBackfill>[0];
+  },
+): ReleaseOperations {
+  const api = githubDeploymentApi(repository);
   return {
     readPrior: () => readVerifiedRelease(api, target),
     readAttempt: () => readAppAttempt(api, target),
@@ -334,37 +380,86 @@ function operations(
       return changedPaths(from, to);
     },
     readAppCommit: () => readStaticRelease(siteUrl),
-    operator,
-    async deployApp(sha) {
-      command("npm", ["run", "deploy:live"], {
-        ...env,
-        COACH_JACK_RELEASE_SHA: sha,
-      });
-    },
+    operator: adapter.operator,
+    deployApp: adapter.deployApp,
     async runRequiredBackfill() {
-      return runBackfill((args) =>
-        JSON.parse(
-          command(
-            "node_modules/.bin/convex",
-            [
-              "run",
-              "planDeclines:backfill",
-              JSON.stringify(args),
-              "--prod",
-              "--typecheck=disable",
-              "--codegen=disable",
-            ],
-            env,
-          ).toString(),
-        ),
-      );
+      return runBackfill(adapter.backfill);
     },
     verifyStatic: (appCommit) => verifyStaticRelease({ siteUrl, appCommit }),
     recordVerified: (receipt) => recordVerifiedRelease(api, receipt),
   };
 }
 
+export function releaseExpectation(
+  runId: string,
+  runAttempt: number,
+  appCommit: string,
+) {
+  const requiredCases = JSON.parse(
+    command("git", ["show", `${appCommit}:e2e/required-cases.json`]).toString(),
+  );
+  check(
+    Array.isArray(requiredCases) &&
+      requiredCases.every((x) => typeof x === "string" && x.trim()),
+  );
+  return {
+    runId,
+    runAttempt,
+    appCommit,
+    requiredCases,
+    fingerprint: fingerprint(appCommit),
+  };
+}
+
+export type EvidenceFiles = {
+  hosted: unknown;
+  prompt: unknown;
+  prior: unknown;
+  transition: unknown;
+};
+export type ReleaseExpectation = Pick<
+  HostedEvidence,
+  "runId" | "runAttempt" | "appCommit" | "fingerprint"
+> & { requiredCases: readonly string[] };
+
+export function validateReleaseEvidence(
+  files: EvidenceFiles,
+  expected: ReleaseExpectation,
+  target: string,
+  verifyApproval: typeof verifyPromptEvidence,
+): ReleaseInput {
+  const prior = receiptSchema.parse(files.prior);
+  check(prior.target === target);
+  const { appCommit } = expected;
+  const candidate = verifyHostedEvidence(files.hosted, {
+    ...expected,
+    sourceCommit: appCommit,
+  });
+  const approval = verifyApproval(files.prompt, candidate);
+  const transition =
+    files.transition != null
+      ? verifyHostedEvidence(files.transition, {
+          ...expected,
+          sourceCommit: prior.prompt.sourceCommit,
+          fingerprint: prior.prompt.fingerprint,
+        })
+      : null;
+  return { prior, approval, candidate, transition };
+}
+export function needsTransition(
+  prior: VerifiedRelease | null,
+  appCommit: string,
+): boolean {
+  return Boolean(
+    prior &&
+      prior.deployedAppCommit !== appCommit &&
+      classifyRelease(changedPaths(prior.deployedAppCommit, appCommit)) ===
+        "app" &&
+      prior.prompt.fingerprint !== fingerprint(appCommit),
+  );
+}
 async function main() {
+  const { target } = liveConvexTarget();
   const key = process.env.CONVEX_DEPLOY_KEY;
   delete process.env.CONVEX_DEPLOY_KEY;
   const {
@@ -404,13 +499,7 @@ async function main() {
         prior.prompt.fingerprint === fingerprint(prior.prompt.sourceCommit),
       );
     writeFileSync(values.snapshot, JSON.stringify(prior), { flag: "wx" });
-    if (
-      prior &&
-      prior.deployedAppCommit !== appCommit &&
-      classifyRelease(changedPaths(prior.deployedAppCommit, appCommit)) ===
-        "app" &&
-      prior.prompt.fingerprint !== fingerprint(appCommit)
-    ) {
+    if (prior && needsTransition(prior, appCommit)) {
       check(process.env.GITHUB_OUTPUT);
       appendFileSync(
         process.env.GITHUB_OUTPUT,
@@ -419,34 +508,20 @@ async function main() {
     }
     return;
   }
-  const prior = receiptSchema.parse(read(values.prior));
-  check(
-    prior.target === target &&
-      prior.prompt.fingerprint === fingerprint(prior.prompt.sourceCommit),
+  const input = validateReleaseEvidence(
+    {
+      prior: read(values.prior),
+      hosted: read(values.hosted),
+      prompt: read(values.prompt),
+      transition: values.transition ? read(values.transition) : null,
+    },
+    releaseExpectation(runId, runAttempt, appCommit),
+    target,
+    verifyPromptEvidence,
   );
-  const requiredCases = JSON.parse(
-    command("git", ["show", `${appCommit}:e2e/required-cases.json`]).toString(),
-  );
-  check(
-    Array.isArray(requiredCases) &&
-      requiredCases.every((x) => typeof x === "string" && x.trim()),
-  );
-  const expected = { runId, runAttempt, appCommit, requiredCases };
-  const candidate = verifyHostedEvidence(read(values.hosted), {
-    ...expected,
-    sourceCommit: appCommit,
-    fingerprint: fingerprint(appCommit),
-  });
-  const approval = verifyPromptEvidence(read(values.prompt), candidate);
-  const transition = values.transition
-    ? verifyHostedEvidence(read(values.transition), {
-        ...expected,
-        sourceCommit: prior.prompt.sourceCommit,
-        fingerprint: prior.prompt.fingerprint,
-      })
-    : null;
-  const input = { prior, approval, candidate, transition };
-  plan(input, changedPaths(prior.deployedAppCommit, appCommit));
+  const { prior } = input;
+  check(prior.prompt.fingerprint === fingerprint(prior.prompt.sourceCommit));
+  planRelease(input, changedPaths(prior.deployedAppCommit, appCommit), target);
   if (values["verify-only"]) return;
   check(
     process.env.GITHUB_EVENT_NAME === "push" &&
@@ -455,7 +530,7 @@ async function main() {
       process.env.GH_TOKEN &&
       summary,
   );
-  await promoteRelease(input, operations(repository, key, summary));
+  await promoteRelease(input, operations(repository, key, summary), target);
 }
 if (import.meta.main)
   main().catch((error) => {

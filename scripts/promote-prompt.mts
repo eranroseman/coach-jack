@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
   convexCommandEnvironment,
   isScopedDeployKey,
+  isConvexDeploymentName,
   liveConvexTarget,
 } from "./convex-target.mjs";
 import type { ReleasePrompt } from "./release-receipt.mts";
@@ -106,17 +107,41 @@ export class PromptPromotionError extends Error {
 
 const run = promisify(execFile);
 
-export function createLivePromptOperator({
-  deployKey,
-  operatorId,
-  root = fileURLToPath(new URL("../", import.meta.url)),
-}: {
+type OperatorConfig = {
   deployKey: string;
   operatorId: string;
   root?: string;
-}): PromptOperator {
-  const { target } = liveConvexTarget();
-  if (!isScopedDeployKey(deployKey, target))
+};
+export type RollbackRequest = {
+  expect: string;
+  revisionId: string;
+  reuseApproval: string;
+  requestId: string;
+};
+export function createLivePromptOperator(
+  input: OperatorConfig,
+): PromptOperator {
+  return promptOperator({ ...input, target: liveConvexTarget().target }, [
+    "--live",
+  ]);
+}
+export function createTargetPromptOperator(
+  input: OperatorConfig & { target: string },
+) {
+  return promptOperator(input, ["--target", input.target]);
+}
+function promptOperator(
+  {
+    target,
+    deployKey,
+    operatorId,
+    root = fileURLToPath(new URL("../", import.meta.url)),
+  }: OperatorConfig & { target: string },
+  flags: string[],
+): PromptOperator & {
+  rollback(request: RollbackRequest): Promise<ActivePrompt>;
+} {
+  if (!isConvexDeploymentName(target) || !isScopedDeployKey(deployKey, target))
     throw new Error("PROMPT_TARGET_KEY_MISMATCH");
   if (!identifier.safeParse(operatorId).success)
     throw new Error("PROMPT_INVALID_OPERATOR_ID");
@@ -142,7 +167,7 @@ export function createLivePromptOperator({
     try {
       ({ stdout } = await run(
         process.execPath,
-        ["scripts/coach-prompt-operator.mjs", ...args, "--live"],
+        ["scripts/coach-prompt-operator.mjs", ...args, ...flags],
         { cwd: root, env, encoding: "utf8" },
       ));
     } catch (error) {
@@ -194,6 +219,24 @@ export function createLivePromptOperator({
         ],
         publishResult,
       ),
+    rollback: (request) =>
+      command(
+        [
+          "rollback",
+          "--revision",
+          request.revisionId,
+          "--expect",
+          request.expect,
+          "--request-id",
+          request.requestId,
+          "--operator",
+          operatorId,
+          "--reuse-approval",
+          request.reuseApproval,
+          "--confirm-compatible",
+        ],
+        publishResult,
+      ),
     verifyLive: (id) => command(["verify-live", "--expect", id], verifyResult),
   };
 }
@@ -217,9 +260,9 @@ export function inspectActivation(
     approval,
     appIsCurrent,
   }: { prior: ReleasePrompt; approval: PromptApproval; appIsCurrent: boolean },
+  target: string,
 ): ReleasePrompt {
   const { active } = status;
-  const { target } = liveConvexTarget();
   if (
     status.target !== target ||
     !active ||
@@ -269,6 +312,7 @@ export function inspectActivation(
 export async function promotePrompt(
   input: PromptPromotionInput,
   operator: PromptOperator,
+  target: string,
 ): Promise<PromptPromotion> {
   const { approval, expected } = input;
   const previous = {
@@ -276,7 +320,6 @@ export async function promotePrompt(
     previousRevisionId: expected?.revisionId ?? null,
   };
   const { previousActivationId, previousRevisionId } = previous;
-  const { target } = liveConvexTarget();
   const status = await operator.status();
   if (
     status.target !== target ||

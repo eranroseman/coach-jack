@@ -140,24 +140,36 @@ async function prepareHostedDependencies(directory) {
 export async function stagePromptCapture(
   directory,
   fixtures = join(root, "scripts/hosted-acceptance"),
+  capture = true,
 ) {
   const convex = join(directory, "convex");
-  await cp(
-    join(convex, "coachToolEvidence.ts"),
-    join(convex, "pilotToolEvidence.ts"),
-  );
+  if (capture)
+    await cp(
+      join(convex, "coachToolEvidence.ts"),
+      join(convex, "pilotToolEvidence.ts"),
+    );
   for (const [source, target] of [
     ["acceptanceEvidence.ts", "acceptanceEvidence.ts"],
-    ["acceptanceEvidence.test.ts", "acceptanceEvidence.test.ts"],
     ["acceptanceProjection.ts", "acceptanceProjection.ts"],
-    ["acceptanceToolEvidence.ts", "coachToolEvidence.ts"],
+    ...(capture
+      ? [
+          ["acceptanceEvidence.test.ts", "acceptanceEvidence.test.ts"],
+          ["acceptanceToolEvidence.ts", "coachToolEvidence.ts"],
+        ]
+      : []),
     ["acceptanceTables.ts", "coachEvidenceTables.ts"],
   ]) {
     await cp(join(fixtures, "convex", source), join(convex, target));
   }
 }
 
-async function prepare(directory, appCommit, capture, reminders = false) {
+async function prepare(
+  directory,
+  appCommit,
+  capture,
+  reminders = false,
+  cleanup = false,
+) {
   const entries = [
     "convex",
     "web",
@@ -199,6 +211,7 @@ async function prepare(directory, appCommit, capture, reminders = false) {
     join(appCommit ? directory : root, "scripts/hosted-acceptance"),
     capture,
     reminders,
+    cleanup,
   );
 }
 
@@ -207,6 +220,7 @@ export async function stageAcceptance(
   fixtures,
   capture,
   reminders = false,
+  cleanup = false,
 ) {
   await cp(fixtures, directory, {
     recursive: true,
@@ -216,7 +230,8 @@ export async function stageAcceptance(
         path,
       ),
   });
-  if (capture) await stagePromptCapture(directory, fixtures);
+  if (capture || cleanup)
+    await stagePromptCapture(directory, fixtures, Boolean(capture));
 }
 
 async function verifyStaged(directory) {
@@ -1330,6 +1345,7 @@ async function main() {
       "comparison-evidence-file": { type: "string" },
       "build-only": { type: "boolean" },
       "verify-staged": { type: "boolean" },
+      "verify-fixture-cleanup": { type: "boolean" },
       "prompt-evals": { type: "boolean" },
       "smoke-local": { type: "boolean" },
       "candidate-branch": { type: "string" },
@@ -1377,6 +1393,9 @@ async function runHosted(values, comparison) {
     throw new Error("Supply --browser-workers 1 or 2.");
   const workers = Number(browserWorkers);
   const evidenceFile = values["evidence-file"];
+  const cleanup = values["verify-fixture-cleanup"];
+  if (cleanup && !evidenceFile)
+    throw new Error("Rehearsal cleanup requires hosted evidence.");
   const collectBrowserEvidence = evidenceFile || comparison;
   const { GITHUB_ACTIONS, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
   const runAttempt = Number(GITHUB_RUN_ATTEMPT);
@@ -1436,7 +1455,7 @@ async function runHosted(values, comparison) {
   let fixtureProvisionMs = null;
   let browserMs = null;
   let inviteCleanupMs = 0;
-  const verifyFixtureCleanup = Boolean(comparison || promptFile);
+  const verifyFixtureCleanup = Boolean(comparison || promptFile || cleanup);
   let cleanupInvoke;
   let fixtureCleanup;
   let scenarioCleanupConfirmed = true;
@@ -1462,6 +1481,8 @@ async function runHosted(values, comparison) {
       directory,
       revision?.appCommit,
       values["prompt-evals"] || values["verify-staged"],
+      false,
+      cleanup,
     );
     if (values["smoke-local"]) {
       const { runLocalAcceptance } = await import("./local-acceptance.mts");
@@ -1638,11 +1659,15 @@ async function runHosted(values, comparison) {
           ]);
         try {
           for (const email of addresses) setInvite(email, true);
-          if (capture) {
+          if (capture || cleanup) {
             for (const accountId of fixtures.values())
               invoke("acceptanceEvidence:register", { accountId });
           }
-          await checkVisibility(cloudUrl, accounts.alice, capture).catch(() => {
+          await checkVisibility(
+            cloudUrl,
+            accounts.alice,
+            capture || cleanup,
+          ).catch(() => {
             throw new Error(
               "Admitted session internal function visibility check failed.",
             );
@@ -1899,6 +1924,8 @@ async function runHosted(values, comparison) {
     }
   }
   if (evidenceFile) {
+    if (cleanup && fixtureCleanup !== "confirmed")
+      throw new Error("Rehearsal fixture purge unconfirmed.");
     const promptEvidence = diagnostic?.project(
       { ...evidence, revisionId, closing, cleanup: fixtureCleanup },
       promptOutcomes,

@@ -8,6 +8,7 @@ import { expect, test, vi } from "vitest";
 import { liveConvexTarget } from "./convex-target.mjs";
 import {
   createLivePromptOperator,
+  createTargetPromptOperator,
   inspectActivation,
   promotePrompt,
   type PromptOperator,
@@ -63,7 +64,7 @@ test("only a successor of the verified revision on this app and run can resume",
   };
   const current = { ...active, reviewReference: "gh-run-123-1" };
   const status = { target, selection, active: current };
-  expect(inspectActivation(status, context)).toMatchObject({
+  expect(inspectActivation(status, context, target)).toMatchObject({
     activationId: "activation-b",
     revisionId: "revision-b",
     sourceCommit: approval.sourceCommit,
@@ -79,14 +80,15 @@ test("only a successor of the verified revision on this app and run can resume",
       inspectActivation(
         { ...status, active: { ...current, ...change } },
         context,
+        target,
       ),
     ).toThrow();
   }
   expect(() =>
-    inspectActivation(status, { ...context, appIsCurrent: false }),
+    inspectActivation(status, { ...context, appIsCurrent: false }, target),
   ).toThrow();
   expect(() =>
-    inspectActivation({ ...status, active: null }, context),
+    inspectActivation({ ...status, active: null }, context, target),
   ).toThrow();
 });
 
@@ -137,7 +139,7 @@ test.each([
   if (drift === "active providers")
     status.active.selection = { ...selection, providers: ["azure", "azure"] };
   operator.status.mockResolvedValue(status);
-  await expect(promotePrompt(input, operator)).rejects.toThrow(
+  await expect(promotePrompt(input, operator, target)).rejects.toThrow(
     "PROMPT_STATE_CHANGED",
   );
   expect(operator.stage).not.toHaveBeenCalled();
@@ -158,7 +160,7 @@ test("matching bytes and exact provider sets only run verification", async () =>
     ...currentRevision,
     activationId: "activation-a",
   });
-  await expect(promotePrompt(input, operator)).resolves.toMatchObject({
+  await expect(promotePrompt(input, operator, target)).resolves.toMatchObject({
     previousActivationId: "activation-a",
     previousRevisionId: "revision-a",
     activationId: "activation-a",
@@ -174,8 +176,8 @@ test("matching bytes and exact provider sets only run verification", async () =>
 test("passes the exact approval and derives a stable request ID", async () => {
   const first = fixtureOperator();
   const second = fixtureOperator();
-  await promotePrompt(input, first);
-  await promotePrompt(input, second);
+  await promotePrompt(input, first, target);
+  await promotePrompt(input, second, target);
   expect(first.stage).toHaveBeenCalledWith(approval.sourceCommit);
   expect(first.publish.mock.calls[0][0]).toEqual(
     second.publish.mock.calls[0][0],
@@ -193,7 +195,7 @@ test("passes the exact approval and derives a stable request ID", async () => {
 test("failed synthetic smoke returns the prior and observed activation metadata", async () => {
   const operator = fixtureOperator();
   operator.verifyLive.mockRejectedValue(new Error("private-sentinel"));
-  await expect(promotePrompt(input, operator)).rejects.toMatchObject({
+  await expect(promotePrompt(input, operator, target)).rejects.toMatchObject({
     message: "PROMPT_LIVE_VERIFICATION_FAILED",
     previousActivationId: "activation-a",
     previousRevisionId: "revision-a",
@@ -209,67 +211,71 @@ test.each(["target", "activationId", "revisionId", "fingerprint"] as const)(
     const operator = fixtureOperator();
     const response = await operator.verifyLive(active.activationId);
     operator.verifyLive.mockResolvedValue({ ...response, [field]: "other" });
-    await expect(promotePrompt(input, operator)).rejects.toThrow(
+    await expect(promotePrompt(input, operator, target)).rejects.toThrow(
       "PROMPT_LIVE_VERIFICATION_FAILED",
     );
   },
 );
 
-test("runs the existing CLI with the scoped key and redacts its subprocess environment", async () => {
-  const root = await mkdtemp(join(tmpdir(), "prompt-promotion-"));
-  const deployKey = `prod:${target}|fictional-key`;
-  vi.stubEnv("GH_TOKEN", "fictional-unrelated-key");
-  try {
-    await Promise.all(
-      ["scripts", "convex/domain", "node_modules/.bin", "prompts"].map((path) =>
-        mkdir(join(root, path), { recursive: true }),
-      ),
-    );
-    const bytes = "Fictional {{localDate}} {{isoWeek}}";
-    await Promise.all([
-      ...[
-        "scripts/coach-prompt-operator.mjs",
-        "scripts/convex-target.mjs",
-        "convex/domain/coachPrompt.ts",
-      ].map((path) => cp(path, join(root, path))),
-      writeFile(join(root, "package.json"), '{"type":"module"}'),
-      writeFile(join(root, "prompts/coach-system.md"), bytes),
-    ]);
-    const git = (...args: string[]) =>
-      execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
-    git("init", "-q");
-    git("add", ".");
-    git(
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.invalid",
-      "commit",
-      "-qm",
-      "Fixture prompt",
-    );
-    const sourceCommit = git("rev-parse", "HEAD");
-    const fingerprint = createHash("sha256").update(bytes).digest("hex");
-    const fixtureRevision = {
-      ...revision,
-      sourceCommit,
-      fingerprint,
-      byteLength: Buffer.byteLength(bytes),
-    };
-    const fixtureActive = {
-      ...active,
-      revision: fixtureRevision,
-      previousRevisionId: null,
-      sequence: 1,
-      activatedAt: 1,
-      operatorId: "fixture-operator",
-    };
-    await writeFile(
-      join(root, "node_modules/.bin/convex"),
-      `#!/usr/bin/env node
+test.each(["prod", "dev"])(
+  "runs the CLI with the scoped %s key and redacts its subprocess environment",
+  async (kind) => {
+    const target =
+      kind === "prod" ? liveConvexTarget().target : "fictional-otter-123";
+    const root = await mkdtemp(join(tmpdir(), "prompt-promotion-"));
+    const deployKey = `${kind}:${target}|fictional-key`;
+    vi.stubEnv("GH_TOKEN", "fictional-unrelated-key");
+    try {
+      await Promise.all(
+        ["scripts", "convex/domain", "node_modules/.bin", "prompts"].map(
+          (path) => mkdir(join(root, path), { recursive: true }),
+        ),
+      );
+      const bytes = "Fictional {{localDate}} {{isoWeek}}";
+      await Promise.all([
+        ...[
+          "scripts/coach-prompt-operator.mjs",
+          "scripts/convex-target.mjs",
+          "convex/domain/coachPrompt.ts",
+        ].map((path) => cp(path, join(root, path))),
+        writeFile(join(root, "package.json"), '{"type":"module"}'),
+        writeFile(join(root, "prompts/coach-system.md"), bytes),
+      ]);
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-q");
+      git("add", ".");
+      git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-qm",
+        "Fixture prompt",
+      );
+      const sourceCommit = git("rev-parse", "HEAD");
+      const fingerprint = createHash("sha256").update(bytes).digest("hex");
+      const fixtureRevision = {
+        ...revision,
+        sourceCommit,
+        fingerprint,
+        byteLength: Buffer.byteLength(bytes),
+      };
+      const fixtureActive = {
+        ...active,
+        revision: fixtureRevision,
+        previousRevisionId: null,
+        sequence: 1,
+        activatedAt: 1,
+        operatorId: "fixture-operator",
+      };
+      await writeFile(
+        join(root, "node_modules/.bin/convex"),
+        `#!/usr/bin/env node
 const [, , command, fn, json, ...flags] = process.argv;
 const args = JSON.parse(json);
-if (command !== "run" || flags.length || args.targetUrl !== ${JSON.stringify(liveConvexTarget().cloudUrl)} ||
+if (command !== "run" || flags.length || args.targetUrl !== ${JSON.stringify(`https://${target}.convex.cloud`)} ||
     process.env.CONVEX_DEPLOY_KEY !== ${JSON.stringify(deployKey)} || "GH_TOKEN" in process.env ||
     process.env.CONVEX_DEPLOYMENT !== "") process.exit(1);
 const active = ${JSON.stringify(fixtureActive)};
@@ -296,39 +302,49 @@ switch (fn) {
   default:
     process.exit(1);
 }`,
-      { mode: 0o755 },
-    );
-    expect(() =>
-      createLivePromptOperator({
-        deployKey: "dev:fictional-otter-123|fixture",
-        operatorId: "fixture-operator",
-        root,
-      }),
-    ).toThrow("PROMPT_TARGET_KEY_MISMATCH");
-    const operator = createLivePromptOperator({
-      deployKey,
-      operatorId: "fixture-operator",
-      root,
-    });
-    await expect(
-      promotePrompt(
-        {
-          approval: { ...approval, sourceCommit, fingerprint },
-          expected: null,
-        },
-        operator,
-      ),
-    ).resolves.toEqual({
-      target,
-      activationId: active.activationId,
-      revisionId: revision.revisionId,
-      fingerprint,
-      selection,
-      previousActivationId: null,
-      previousRevisionId: null,
-    });
-  } finally {
-    vi.unstubAllEnvs();
-    await rm(root, { recursive: true, force: true });
-  }
+        { mode: 0o755 },
+      );
+      expect(() =>
+        createLivePromptOperator({
+          deployKey: "dev:fictional-otter-123|fixture",
+          operatorId: "fixture-operator",
+          root,
+        }),
+      ).toThrow("PROMPT_TARGET_KEY_MISMATCH");
+      const options = { deployKey, operatorId: "fixture-operator", root };
+      const operator =
+        kind === "prod"
+          ? createLivePromptOperator(options)
+          : createTargetPromptOperator({ ...options, target });
+      await expect(
+        promotePrompt(
+          {
+            approval: { ...approval, sourceCommit, fingerprint },
+            expected: null,
+          },
+          operator,
+          target,
+        ),
+      ).resolves.toEqual({
+        target,
+        activationId: active.activationId,
+        revisionId: revision.revisionId,
+        fingerprint,
+        selection,
+        previousActivationId: null,
+        previousRevisionId: null,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test("an explicit target must match the observed prompt deployment", async () => {
+  const operator = fixtureOperator();
+  await expect(
+    promotePrompt(input, operator, "fictional-otter-123"),
+  ).rejects.toThrow("PROMPT_STATE_CHANGED");
+  expect(operator.stage).not.toHaveBeenCalled();
 });

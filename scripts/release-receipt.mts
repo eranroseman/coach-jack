@@ -168,6 +168,15 @@ function successStatus(value: unknown) {
   return statusSchema.safeParse(value).data;
 }
 
+// Read-only reconciliation after an uncertain acknowledgement.
+export async function confirmVerifiedRelease(
+  api: DeploymentApi,
+  receipt: VerifiedRelease,
+): Promise<boolean> {
+  const entry = await matchingDeployment(api, receipt);
+  return Boolean(entry && successStatus(await api.latestStatus(entry.id)));
+}
+
 // Production callers serialize writes and own recovery after an unresolved write.
 export async function recordVerifiedRelease(
   api: DeploymentApi,
