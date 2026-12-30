@@ -14,7 +14,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { isDeepStrictEqual, parseArgs, parseEnv } from "node:util";
+import {
+  isDeepStrictEqual,
+  parseArgs,
+  parseEnv,
+  stripVTControlCharacters,
+} from "node:util";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
@@ -32,7 +37,15 @@ const deploymentEnv = Object.fromEntries(
   ].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])),
 );
 
-function run(cwd, command, args, env = deploymentEnv, quiet = false, timeout) {
+function run(
+  cwd,
+  command,
+  args,
+  env = deploymentEnv,
+  quiet = false,
+  timeout,
+  classifyFailure,
+) {
   const output = quiet ? "pipe" : "inherit";
   const result = spawnSync(command, args, {
     cwd,
@@ -42,7 +55,10 @@ function run(cwd, command, args, env = deploymentEnv, quiet = false, timeout) {
   });
   if (result.error) throw result.error;
   if (result.status !== 0) {
-    throw new Error(`Hosted acceptance step failed (${command} ${args[0]}).`);
+    throw (
+      classifyFailure?.(result) ??
+      new Error(`Hosted acceptance step failed (${command} ${args[0]}).`)
+    );
   }
   return result.stdout;
 }
@@ -327,13 +343,34 @@ function scope() {
   return project;
 }
 
-async function provision(directory, project, runId) {
+class ReminderProvisionScopeError extends Error {}
+
+function runReminderProvisionCommand(cwd, command, args, env) {
+  return run(cwd, command, args, env, true, 60_000, ({ status, stderr }) => {
+    if (status !== 1) return;
+    const diagnostic = stripVTControlCharacters(stderr.toString());
+    // The pinned CLI prints the HTTP status, or forwards the backend's explicit
+    // permission diagnostic when it simplifies a 403 response.
+    if (
+      /^(?:✖ )?Error fetching +(?:GET|POST) +https:\/\/\S+ +(401 Unauthorized|403 Forbidden)(?::|$)/m.test(
+        diagnostic,
+      ) ||
+      /^(?:✖ )?You do not have permission to perform this operation(?: \([\w:-]+\))?\.$/m.test(
+        diagnostic,
+      )
+    ) {
+      return new ReminderProvisionScopeError();
+    }
+  });
+}
+
+async function provision(directory, project, runId, runCommand = run) {
   const convex = join(root, "node_modules/.bin/convex");
   const provisionEnv = {
     ...deploymentEnv,
     CONVEX_OVERRIDE_ACCESS_TOKEN: PILOT_CONVEX_ACCESS_TOKEN,
   };
-  run(
+  runCommand(
     directory,
     convex,
     [
@@ -361,7 +398,7 @@ async function provision(directory, project, runId) {
 
   const keyPath = join(directory, ".acceptance-deploy-key");
   await writeFile(keyPath, "", { mode: 0o600 });
-  run(
+  runCommand(
     directory,
     convex,
     [
@@ -741,6 +778,7 @@ async function hostedReminder(values) {
       directory,
       scope(),
       randomUUID(),
+      runReminderProvisionCommand,
     );
     target = deployment;
     const scopedEnv = { ...deploymentEnv, CONVEX_DEPLOY_KEY: key };
@@ -825,12 +863,21 @@ async function hostedReminder(values) {
       },
     });
     result = { ...observed, finishedAt: evaluated.finishedAt };
-  } catch {
-    result = {
-      ...observed,
-      status: "failed",
-      reason: observed ? "REMINDER_CANDIDATE_CHANGED" : "REMINDER_SETUP_FAILED",
-    };
+  } catch (error) {
+    result =
+      error instanceof ReminderProvisionScopeError
+        ? {
+            status: "blocked",
+            reason: "CONVEX_PROVISIONING_SCOPE_UNAVAILABLE",
+            settings: ["PILOT_CONVEX_PROJECT", "PILOT_CONVEX_ACCESS_TOKEN"],
+          }
+        : {
+            ...observed,
+            status: "failed",
+            reason: observed
+              ? "REMINDER_CANDIDATE_CHANGED"
+              : "REMINDER_SETUP_FAILED",
+          };
   } finally {
     if (invoke && !observed) {
       for (const { accountId, username } of originalProfilesPending) {

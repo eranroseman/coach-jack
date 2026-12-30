@@ -196,11 +196,13 @@ export type ReminderDeliveryResult = CaseResult & {
 class ReminderCheckError extends Error {
   readonly reason: string;
   readonly status: "failed" | "blocked";
+  readonly role?: Role;
 
-  constructor(reason: string, status: "failed" | "blocked") {
+  constructor(reason: string, status: "failed" | "blocked", role?: Role) {
     super(reason);
     this.reason = reason;
     this.status = status;
+    this.role = role;
   }
 }
 
@@ -222,11 +224,14 @@ async function openReminderBrowser(
       "TMPDIR",
     ].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])),
   );
-  const browser = await chromium.launch({ env });
+  const timeout = 15_000;
+  const browser = await chromium.launch({ env, timeout });
   try {
     const origin = new URL(baseUrl);
     const startRecord = async (role: Role) => {
       const context = await browser.newContext({ timezoneId: "UTC" });
+      context.setDefaultTimeout(timeout);
+      context.setDefaultNavigationTimeout(timeout);
       const page = await signIn(context, origin, accounts[role]);
       await page.getByLabel("Confirm your time zone").fill("UTC");
       await page
@@ -346,9 +351,14 @@ async function inspectCase(
       current,
       observedAt: options.now(),
     })),
-    options.readInbox(addressOf(options.fixtures[role]), since),
+    options
+      .readInbox(addressOf(options.fixtures[role]), since)
+      .then((messages) => ({
+        messages,
+        observedAt: options.now(),
+      })),
   ]);
-  const mail = inbox.status === "fulfilled" ? inbox.value : null;
+  const mail = inbox.status === "fulfilled" ? inbox.value.messages : null;
   const current = state.status === "fulfilled" ? state.value.current : null;
   const received = mail?.length ?? null;
   const revoked = role === "revoked";
@@ -360,6 +370,16 @@ async function inspectCase(
     processedAt <= state.value.observedAt
       ? processedAt
       : null;
+  const isReminder = ({ subject, text }: Mail) =>
+    subject === "A reminder from Coach Jack" &&
+    text === `Open Coach Jack when you're ready: ${options.baseUrl}`;
+  const premature =
+    (state.status === "fulfilled" &&
+      state.value.observedAt < dueAt &&
+      state.value.current.acceptedRows > 0) ||
+    (inbox.status === "fulfilled" &&
+      inbox.value.observedAt < dueAt &&
+      inbox.value.messages.some(isReminder));
   let failure: CaseResult | undefined;
   if (current && (!current.active || current.admitted === revoked)) {
     failure = fail(
@@ -370,19 +390,14 @@ async function inspectCase(
     ((received ?? 0) > 0 || (current?.deliveryRows ?? 0) > 0)
   ) {
     failure = fail("REVOKED_DELIVERY");
+  } else if (!revoked && premature) {
+    failure = fail("PREMATURE_DELIVERY");
   } else if (
     !revoked &&
     ((received ?? 0) > 1 || (current?.deliveryRows ?? 0) > 1)
   ) {
     failure = fail("DUPLICATE_DELIVERY");
-  } else if (
-    !revoked &&
-    mail?.some(
-      ({ subject, text }) =>
-        subject !== "A reminder from Coach Jack" ||
-        text !== `Open Coach Jack when you're ready: ${options.baseUrl}`,
-    )
-  ) {
+  } else if (!revoked && mail?.some((message) => !isReminder(message))) {
     failure = fail("MESSAGE_MISMATCH");
   } else if (!mail || !current) {
     failure = fail(
@@ -426,16 +441,30 @@ export async function runReminderDeliveryCheck(
       await browser.schedule(role, schedule[role]);
       const state = await observe(options, role);
       if (
+        role === "delivery" &&
+        state.acceptedRows > 0 &&
+        now() < schedule.delivery.dueAt
+      )
+        throw new ReminderCheckError("PREMATURE_DELIVERY", "failed", role);
+      if (
         !state.active ||
         !state.admitted ||
         state.nextDue !== schedule[role].dueAt
       )
-        throw new ReminderCheckError("REMINDER_SCHEDULE_MISMATCH", "failed");
+        throw new ReminderCheckError(
+          "REMINDER_SCHEDULE_MISMATCH",
+          "failed",
+          role,
+        );
     }
     await browser.close();
     browserClosed = true;
     if (now() >= schedule.delivery.dueAt)
-      throw new ReminderCheckError("REVOCATION_CUTOFF_MISSED", "blocked");
+      throw new ReminderCheckError(
+        "REVOCATION_CUTOFF_MISSED",
+        "blocked",
+        "revoked",
+      );
 
     restore = fixtures.revoked;
     await invoke("pilot:setInvite", {
@@ -444,13 +473,21 @@ export async function runReminderDeliveryCheck(
     });
     const revoked = await observe(options, "revoked");
     if (now() >= schedule.revoked.dueAt)
-      throw new ReminderCheckError("REVOCATION_CUTOFF_MISSED", "blocked");
+      throw new ReminderCheckError(
+        "REVOCATION_CUTOFF_MISSED",
+        "blocked",
+        "revoked",
+      );
     if (
       !revoked.active ||
       revoked.admitted ||
       revoked.nextDue !== schedule.revoked.dueAt
     )
-      throw new ReminderCheckError("REVOCATION_NOT_CONFIRMED", "failed");
+      throw new ReminderCheckError(
+        "REVOCATION_NOT_CONFIRMED",
+        "failed",
+        "revoked",
+      );
 
     const deadline = schedule.revoked.dueAt + 7 * minute;
     const failure: Partial<Record<Role, CaseResult>> = {};
@@ -493,6 +530,8 @@ export async function runReminderDeliveryCheck(
       error instanceof ReminderCheckError
         ? { status: error.status, reason: error.reason }
         : fail("REMINDER_EXECUTION_FAILED");
+    if (error instanceof ReminderCheckError && error.role)
+      cases[error.role] = outcome;
     if (
       error instanceof ReminderCheckError &&
       error.reason === "BROWSER_CLOSE_UNCONFIRMED"

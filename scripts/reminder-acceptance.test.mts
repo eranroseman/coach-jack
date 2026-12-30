@@ -1,15 +1,21 @@
 // @vitest-environment node
 import { spawnSync } from "node:child_process";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import {
   checkReminderConfig,
   chooseReminderSchedule,
   createReminderInbox,
   runReminderDeliveryCheck,
 } from "./reminder-acceptance.mts";
+
+const launch = vi.hoisted(() => vi.fn());
+vi.mock("@playwright/test", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@playwright/test")>()),
+  chromium: { launch },
+}));
 
 const sha = "a".repeat(40);
 const readyEnv = {
@@ -99,6 +105,94 @@ test("blocks before provisioning when the protected inbox credential is missing"
   }
 });
 
+test("blocks on Convex scope denial and keeps other provisioning faults failed", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "coach-reminder-scope-test-"));
+  try {
+    const appCommit = spawnSync("git", ["rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).stdout.trim();
+    const preload = join(directory, "provision.mjs");
+    await writeFile(
+      preload,
+      `
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const original = childProcess.spawnSync;
+childProcess.spawnSync = (command, args, ...rest) =>
+  command.endsWith("node_modules/.bin/convex") && args[0] === "deployment"
+    ? { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from(process.env.FICTIONAL_DIAGNOSTIC) }
+    : original(command, args, ...rest);
+syncBuiltinESMExports();
+globalThis.fetch = async (input) => {
+  const target = new URL(input);
+  if (target.origin !== "https://api.resend.com" || target.pathname !== "/emails/receiving")
+    throw new Error("Unexpected test network request.");
+  return Response.json({ data: [], has_more: false });
+};
+`,
+    );
+    const settings = ["PILOT_CONVEX_PROJECT", "PILOT_CONVEX_ACCESS_TOKEN"];
+    const checks = [
+      {
+        diagnostic:
+          "✖ Error fetching GET https://api.convex.dev/v1/teams/fictional/projects/acceptance 401 Unauthorized: fictional-diagnostic",
+        expected: {
+          status: "blocked",
+          reason: "CONVEX_PROVISIONING_SCOPE_UNAVAILABLE",
+          settings,
+        },
+      },
+      {
+        diagnostic:
+          "✖ You do not have permission to perform this operation (project:deployment:create).",
+        expected: {
+          status: "blocked",
+          reason: "CONVEX_PROVISIONING_SCOPE_UNAVAILABLE",
+          settings,
+        },
+      },
+      {
+        diagnostic:
+          "✖ Error fetching POST https://api.convex.dev/v1/projects/1/create_deployment 500 Internal Server Error: fictional-diagnostic",
+        expected: { status: "failed", reason: "REMINDER_SETUP_FAILED" },
+      },
+    ];
+    for (const [index, { diagnostic, expected }] of checks.entries()) {
+      const file = join(directory, `evidence-${index}.json`);
+      const result = spawnSync(
+        process.execPath,
+        [
+          "--import",
+          preload,
+          "scripts/run-hosted-acceptance.mjs",
+          "--reminder-evidence-file",
+          file,
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            ...readyEnv,
+            GITHUB_SHA: appCommit,
+            FICTIONAL_DIAGNOSTIC: diagnostic,
+          },
+        },
+      );
+      expect(result.status).toBe(1);
+      const artifact = await readFile(file, "utf8");
+      expect(JSON.parse(artifact)).toMatchObject({ appCommit, ...expected });
+      for (const output of [result.stdout, result.stderr, artifact]) {
+        expect(output).not.toContain(diagnostic);
+        expect(output).not.toContain("fictional-diagnostic");
+        expect(output).not.toContain(readyEnv.PILOT_CONVEX_ACCESS_TOKEN);
+      }
+      expect(result.stdout).not.toContain("Hosted candidate");
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 15_000);
+
 const start = Date.parse("2026-12-18T14:00:01Z");
 const minute = 60_000;
 const deliveryDue = Date.parse("2026-12-18T14:04:00Z");
@@ -140,6 +234,8 @@ function setup({
   initialTime = start,
   closeAt = null as number | null,
   revokeAt = null as number | null,
+  keepInvite = false,
+  deliverAt = deliveryDue,
 } = {}) {
   let clock = initialTime;
   let admitted = true;
@@ -152,7 +248,7 @@ function setup({
       clock = Math.max(clock, closeAt ?? clock);
     },
   });
-  const run = () =>
+  const run = (defaultBrowser = false) =>
     runReminderDeliveryCheck(
       {
         baseUrl,
@@ -171,7 +267,7 @@ function setup({
             ? clock >= revokedDue
               ? suppressed
               : []
-            : clock >= deliveryDue
+            : clock >= deliverAt
               ? mail
               : [];
         },
@@ -189,12 +285,12 @@ function setup({
                   : clock >= revokedDue + 2 * minute
                     ? nextDue
                     : revokedDue,
-                deliveryRows: isDelivery && clock >= deliveryDue ? 1 : 0,
-                acceptedRows: isDelivery && clock >= deliveryDue ? 1 : 0,
+                deliveryRows: isDelivery && clock >= deliverAt ? 1 : 0,
+                acceptedRows: isDelivery && clock >= deliverAt ? 1 : 0,
               };
             }
             case "pilot:setInvite":
-              admitted = fixture.enabled === true;
+              admitted = fixture.enabled === true || keepInvite;
               if (admitted) cleanupCalls.push("restoreInvite");
               else clock = Math.max(clock, revokeAt ?? clock);
               return null;
@@ -213,7 +309,7 @@ function setup({
           }
         },
       },
-      open,
+      defaultBrowser ? undefined : open,
     );
   return { run, cleanupCalls, pollTimes, invokes };
 }
@@ -269,6 +365,62 @@ test("rejects a wrong message, a duplicate, or an unconfirmed purge", async () =
   await expect(
     setup({ suppressed: [expectedMail] }).run(),
   ).resolves.toMatchObject({ status: "failed", reason: "REVOKED_DELIVERY" });
+});
+
+test("retains a failed revocation assertion when purge cannot be confirmed", async () => {
+  await expect(
+    setup({ keepInvite: true, cleanup: false }).run(),
+  ).resolves.toMatchObject({
+    status: "blocked",
+    reason: "CLEANUP_UNCONFIRMED",
+    cases: {
+      revoked: { status: "failed", reason: "REVOCATION_NOT_CONFIRMED" },
+    },
+  });
+});
+
+test("rejects a matching mail and sent row seen before the due time", async () => {
+  const early = setup({ deliverAt: deliveryDue - minute });
+  await expect(early.run()).resolves.toMatchObject({
+    status: "failed",
+    reason: "PREMATURE_DELIVERY",
+    received: 1,
+    cases: { delivery: { status: "failed" }, revoked: { status: "passed" } },
+  });
+  expect(early.pollTimes.at(-1)).toBeGreaterThanOrEqual(
+    revokedDue + 7 * minute,
+  );
+});
+
+test("sets action and navigation bounds before signing in and cleans up on browser failure", async () => {
+  const calls: [string, number?][] = [];
+  launch.mockResolvedValueOnce({
+    newContext: async () => ({
+      setDefaultTimeout: (ms: number) => calls.push(["action", ms]),
+      setDefaultNavigationTimeout: (ms: number) =>
+        calls.push(["navigation", ms]),
+      newPage: async () => {
+        calls.push(["signIn"]);
+        throw new Error("Synthetic page open failure.");
+      },
+    }),
+    close: async () => {
+      calls.push(["close"]);
+    },
+  });
+  const run = setup();
+  await expect(run.run(true)).resolves.toMatchObject({
+    status: "failed",
+    reason: "REMINDER_EXECUTION_FAILED",
+    cleanup: "confirmed",
+  });
+  expect(calls).toEqual([
+    ["action", 15_000],
+    ["navigation", 15_000],
+    ["signIn"],
+    ["close"],
+  ]);
+  expect(run.cleanupCalls).toEqual(["disableTransport", "purgeFixtures"]);
 });
 
 test("restores the revoked fixture after transport is disabled and before purge", async () => {
