@@ -10,6 +10,39 @@ import {
   type BenchmarkPin,
 } from "./run-worker-benchmark.mts";
 
+test("verified cleanup timing includes invite revocation, a pending purge retry and evidence purge", async () => {
+  const runner = "./run-hosted-acceptance.mjs";
+  const { purgeHostedFixtures } = await import(runner);
+  vi.useFakeTimers();
+  try {
+    vi.advanceTimersByTime(10000); // Setup and browser work precede cleanup.
+    let attempts = 0;
+    const invoke = (name: string) => {
+      if (name === "pilot:setInvite") {
+        vi.advanceTimersByTime(20);
+        return null;
+      }
+      if (name === "acceptanceEvidence:purgeConsentFixture") {
+        vi.advanceTimersByTime(30);
+        return ++attempts === 2;
+      }
+      expect(name).toBe("acceptanceEvidence:purge");
+      vi.advanceTimersByTime(10);
+      return true;
+    };
+    const result = purgeHostedFixtures(
+      invoke,
+      new Map([["fixture", "fictional"]]),
+    );
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await result).toEqual({ clean: true, elapsedMs: 590 });
+    expect(attempts).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 const pin: BenchmarkPin = {
   repository: "fixture/project",
   branch: "candidate",

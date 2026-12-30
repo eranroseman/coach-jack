@@ -1014,6 +1014,30 @@ async function purgeHostedFixture(invoke, fixture) {
   return false;
 }
 
+export async function purgeHostedFixtures(invoke, registered) {
+  const start = performance.now();
+  let clean = true;
+  for (const [accountId, username] of registered) {
+    try {
+      if (
+        !(await purgeHostedFixture(invoke, {
+          accountId,
+          username,
+        }))
+      )
+        clean = false;
+    } catch {
+      clean = false;
+    }
+  }
+  try {
+    purgePromptEvidence(invoke);
+  } catch {
+    clean = false;
+  }
+  return { clean, elapsedMs: performance.now() - start };
+}
+
 async function hostedConsent(values) {
   const { runHostedConsent, exerciseHostedConsent, distinctConsentModel } =
     await import("./hosted-consent.mts");
@@ -1458,7 +1482,7 @@ async function runHosted(values, comparison) {
   let deployMs = null;
   let fixtureProvisionMs = null;
   let browserMs = null;
-  let inviteCleanupMs = 0;
+  let remoteCleanupMs = 0;
   const verifyFixtureCleanup = Boolean(comparison || promptFile || cleanup);
   const rehearsal = cleanup
     ? {
@@ -1830,7 +1854,7 @@ async function runHosted(values, comparison) {
               cleanupError = error;
             }
           }
-          inviteCleanupMs = performance.now() - inviteCleanupStart;
+          remoteCleanupMs = performance.now() - inviteCleanupStart;
           // biome-ignore lint/correctness/noUnsafeFinally: Failed invite cleanup must fail the run even when the browser check also failed.
           if (cleanupError) throw cleanupError;
         }
@@ -1892,25 +1916,11 @@ async function runHosted(values, comparison) {
     };
   } finally {
     if (cleanupInvoke) {
-      let clean = true;
-      for (const [accountId, username] of registered) {
-        try {
-          if (
-            !(await purgeHostedFixture(cleanupInvoke, {
-              accountId,
-              username,
-            }))
-          )
-            clean = false;
-        } catch {
-          clean = false;
-        }
-      }
-      try {
-        purgePromptEvidence(cleanupInvoke);
-      } catch {
-        clean = false;
-      }
+      const { clean, elapsedMs } = await purgeHostedFixtures(
+        cleanupInvoke,
+        registered,
+      );
+      remoteCleanupMs += elapsedMs;
       fixtureCleanup =
         clean && scenarioCleanupConfirmed ? "confirmed" : "unconfirmed";
       if (comparison) comparison.result.cleanup = fixtureCleanup;
@@ -1942,7 +1952,7 @@ async function runHosted(values, comparison) {
       }
       if (project) {
         const cleanupMs = Math.round(
-          inviteCleanupMs + (performance.now() - directoryCleanupStart),
+          remoteCleanupMs + (performance.now() - directoryCleanupStart),
         );
         if (diagnostic && process.env.GITHUB_STEP_SUMMARY) {
           const { calibrationMs, promptCasesMs, providerLookupMs, reviewerMs } =
