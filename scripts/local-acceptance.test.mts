@@ -4,6 +4,7 @@ import {
   cp,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   symlink,
@@ -12,7 +13,7 @@ import {
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { promisify } from "node:util";
+import { parseEnv, promisify } from "node:util";
 import { expect, test } from "vitest";
 import {
   localConvexTarget,
@@ -43,15 +44,21 @@ test("only the local smoke copy uses the scripted gateway and consent fixture", 
   }
 });
 
-test("selects an anonymous loopback Convex deployment", () => {
-  expect(
-    localConvexTarget(
-      "CONVEX_DEPLOYMENT=anonymous:anonymous-agent\nVITE_CONVEX_URL=http://127.0.0.1:3210",
-    ),
-  ).toEqual({
-    deployment: "anonymous:anonymous-agent",
-    cloudUrl: "http://127.0.0.1:3210",
-  });
+const project = { directory: "/tmp/agent", cloudPort: 3210, sitePort: 3211 };
+
+test("selects only this project's anonymous loopback Convex deployment", () => {
+  const env =
+    "CONVEX_DEPLOYMENT=anonymous:anonymous-agent\nVITE_CONVEX_URL=http://127.0.0.1:3210\nVITE_CONVEX_SITE_URL=http://127.0.0.1:3211";
+  expect(localConvexTarget(env, project).cloudUrl).toBe(
+    "http://127.0.0.1:3210",
+  );
+  for (const other of [
+    { ...project, directory: "/tmp/other" },
+    { ...project, cloudPort: 3220 },
+    { ...project, sitePort: 3221 },
+  ]) {
+    expect(() => localConvexTarget(env, other)).toThrow();
+  }
 });
 
 test.each([
@@ -68,7 +75,8 @@ test.each([
   (deployment, url) => {
     expect(() =>
       localConvexTarget(
-        `CONVEX_DEPLOYMENT=${deployment}\nVITE_CONVEX_URL=${url}`,
+        `CONVEX_DEPLOYMENT=${deployment}\nVITE_CONVEX_URL=${url}\nVITE_CONVEX_SITE_URL=http://127.0.0.1:3211`,
+        project,
       ),
     ).toThrow("Local acceptance requires an anonymous loopback deployment.");
   },
@@ -91,7 +99,7 @@ test("cleans up started services in reverse order after startup fails", async ()
   expect(stopped).toEqual(["vite", "convex"]);
 });
 
-test("validates browser reports and tears down when provisioning is interrupted", async () => {
+test("isolates concurrent acceptance runs, checks reports and cleans up on interruption", async () => {
   const fictionalPassword = "fictional-password-never-log";
   const cloudSentinel = "https://sentinel.convex.cloud";
   let childEnv: NodeJS.ProcessEnv | undefined;
@@ -100,17 +108,17 @@ test("validates browser reports and tears down when provisioning is interrupted"
   let stalledResponseReleased = false;
   let cancelHarness: (() => boolean) | undefined;
   let cancelledAtStall = false;
+  let releaseFirstProject: (() => void) | undefined;
   const recorder = createServer(async (request, response) => {
-    if (request.url === "/api/query") {
-      // The recorder starts before the child. A real backend cannot answer
-      // the viewer query until it is listening on its own port.
-      if (backendPort === undefined) {
-        response.writeHead(503).end();
+    // Force both projects to finish initialization while neither backend
+    // is listening, the gap where Convex used to reuse the same ports.
+    if (request.url === "/initialized") {
+      if (!releaseFirstProject) {
+        releaseFirstProject = () => response.end();
         return;
       }
-      response.end(
-        JSON.stringify({ status: "success", value: { status: "signedOut" } }),
-      );
+      releaseFirstProject();
+      response.end();
       return;
     }
     let body = "";
@@ -142,6 +150,7 @@ test("validates browser reports and tears down when provisioning is interrupted"
     const origin = `http://127.0.0.1:${address.port}`;
 
     await mkdir(join(fixture, "incomplete"));
+    await mkdir(join(fixture, "staged"));
     await mkdir(join(fixture, "failed"));
     await mkdir(join(fixture, "complete"));
     await mkdir(join(fixture, "cancelled"));
@@ -149,6 +158,7 @@ test("validates browser reports and tears down when provisioning is interrupted"
     await mkdir(join(fixture, "node_modules/.bin"));
     for (const path of [
       "scripts/local-acceptance.mts",
+      "scripts/run-hosted-acceptance.mjs",
       "scripts/hosted-acceptance-report.mts",
       "e2e/fixtures/hostedDiagnostics.ts",
       "e2e/fixtures/hostedTiming.ts",
@@ -179,12 +189,17 @@ test("validates browser reports and tears down when provisioning is interrupted"
       "convex-local-backend",
       `
       const { createServer } = require("node:http");
-      const server = createServer((_, response) => response.end("fixture ready"));
-      server.listen(0, "127.0.0.1", () => {
-        fetch("${origin}/backend", {
+      let ready = false;
+      const server = createServer((request, response) => {
+        if (!ready || request.url !== "/api/query") return response.writeHead(503).end();
+        response.end(JSON.stringify({ status: "success", value: { status: "signedOut" } }));
+      });
+      server.listen(Number(process.env.CLOUD_PORT), "127.0.0.1", async () => {
+        await fetch("${origin}/backend", {
           method: "POST",
           body: JSON.stringify({ args: process.argv.slice(2), port: server.address().port }),
         });
+        ready = true;
       });
     `,
     );
@@ -193,12 +208,27 @@ test("validates browser reports and tears down when provisioning is interrupted"
       `
       import { spawn } from "node:child_process";
       import { writeFileSync } from "node:fs";
+      import { basename } from "node:path";
       const subcommand = process.argv[2];
-      if (subcommand === "init") {
-        writeFileSync(".env.local", "CONVEX_DEPLOYMENT=anonymous:anonymous-agent\\nVITE_CONVEX_URL=${origin}");
-      }
-      if (subcommand === "dev") {
-        spawn(${JSON.stringify(join(bin, "convex-local-backend"))}, ["fixture"], { stdio: "ignore" });
+      const port = (flag, fallback) => process.argv.includes(flag)
+        ? process.argv[process.argv.indexOf(flag) + 1] : fallback;
+      const cloud = port("--local-cloud-port", 3210);
+      const site = port("--local-site-port", 3211);
+      if (subcommand === "init" || process.argv.includes("--skip-push")) {
+        const name = process.env.CONVEX_AGENT_MODE === "anonymous" ? "agent" : basename(process.cwd());
+        writeFileSync(".env.local", [
+          "CONVEX_DEPLOYMENT=anonymous:anonymous-" + name,
+          "VITE_CONVEX_URL=http://127.0.0.1:" + cloud,
+          "VITE_CONVEX_SITE_URL=http://127.0.0.1:" + site,
+        ].join("\\n"));
+        if (["incomplete", "staged"].includes(basename(process.cwd()))) {
+          await fetch("${origin}/initialized");
+        }
+      } else if (subcommand === "dev") {
+        spawn(${JSON.stringify(join(bin, "convex-local-backend"))}, ["fixture"], {
+          stdio: "ignore",
+          env: { ...process.env, CLOUD_PORT: cloud },
+        });
         setInterval(() => {}, 1000);
       }
     `,
@@ -216,6 +246,7 @@ test("validates browser reports and tears down when provisioning is interrupted"
         body: JSON.stringify({
           CONVEX_DEPLOY_KEY: process.env.CONVEX_DEPLOY_KEY,
           VITE_CONVEX_URL: process.env.VITE_CONVEX_URL,
+          LOCAL_ACCEPTANCE_CLOUD_URL: process.env.LOCAL_ACCEPTANCE_CLOUD_URL,
         }),
       }).then(() => {
         const failed = process.env.PLAYWRIGHT_JSON_OUTPUT_FILE.endsWith("/failed/report.json");
@@ -242,11 +273,14 @@ test("validates browser reports and tears down when provisioning is interrupted"
       harness,
       `
       import { runLocalAcceptance } from "./scripts/local-acceptance.mts";
-      await runLocalAcceptance({
+      if (process.argv[2].endsWith("/staged")) {
+        const { verifyStaged } = await import("./scripts/run-hosted-acceptance.mjs");
+        await verifyStaged(process.argv[2]);
+      } else await runLocalAcceptance({
         directory: process.argv[2],
         provisionAccounts: async (cloudUrl, bindProfile, personas, request = fetch) => {
           if (process.argv[2].endsWith("/cancelled")) {
-            await request(new URL("/stall", cloudUrl));
+            await request("${origin}/stall");
             throw new Error("Cancellation fixture unexpectedly completed the request.");
           }
           return Object.fromEntries(
@@ -268,6 +302,7 @@ test("validates browser reports and tears down when provisioning is interrupted"
         {
           env: {
             HOME: process.env.HOME,
+            TMPDIR: fixture,
             PATH: `${bin}:${process.env.PATH}`,
             CONVEX_DEPLOY_KEY: "fictional-cloud-key",
             VITE_CONVEX_URL: cloudSentinel,
@@ -275,7 +310,8 @@ test("validates browser reports and tears down when provisioning is interrupted"
           timeout: 10_000,
         },
       );
-      cancelHarness = () => running.child.kill("SIGTERM");
+      if (stage === "cancelled")
+        cancelHarness = () => running.child.kill("SIGTERM");
       return running.then(
         ({ stdout, stderr }) => ({ exitCode: 0, log: stdout + stderr }),
         ({ code, stdout, stderr }) => ({
@@ -284,7 +320,10 @@ test("validates browser reports and tears down when provisioning is interrupted"
         }),
       );
     };
-    const result = await runHarness("incomplete", "one case", "missing case");
+    const [result, staged] = await Promise.all([
+      runHarness("incomplete", "one case", "missing case"),
+      runHarness("staged"),
+    ]);
     expect(result.exitCode).toBe(1);
     expect(result.log).toContain("Local acceptance did not pass.");
     expect(result.log).not.toContain(fictionalPassword);
@@ -292,6 +331,24 @@ test("validates browser reports and tears down when provisioning is interrupted"
     expect(childEnv?.CONVEX_DEPLOY_KEY).toBeUndefined();
     expect(childEnv?.VITE_CONVEX_URL).not.toBe(cloudSentinel);
     expect(backendArgs).toEqual(["--interface", "127.0.0.1", "fixture"]);
+    expect(staged.exitCode).toBe(0);
+    const targets = await Promise.all(
+      ["incomplete", "staged"].map(async (stage) =>
+        parseEnv(await readFile(join(fixture, stage, ".env.local"), "utf8")),
+      ),
+    );
+    expect(targets[0].CONVEX_DEPLOYMENT).not.toBe(targets[1].CONVEX_DEPLOYMENT);
+    expect(
+      new Set(
+        targets.flatMap((target) => [
+          target.VITE_CONVEX_URL,
+          target.VITE_CONVEX_SITE_URL,
+        ]),
+      ).size,
+    ).toBe(4);
+    expect(childEnv?.LOCAL_ACCEPTANCE_CLOUD_URL).toBe(
+      `http://127.0.0.1:${backendPort}`,
+    );
     const complete = await runHarness("complete", "one case");
     expect(complete.exitCode).toBe(0);
     expect(complete.log).toContain("passed one case");
@@ -309,6 +366,11 @@ test("validates browser reports and tears down when provisioning is interrupted"
     expect(backendPort).toBeDefined();
     await expect(fetch(`http://127.0.0.1:${backendPort}`)).rejects.toThrow();
     expect(stalledResponseReleased).toBe(false);
+    expect(
+      (await readdir(fixture)).filter((name) =>
+        name.startsWith("coach-jack-convex-"),
+      ),
+    ).toEqual([]);
   } finally {
     recorder.closeAllConnections();
     recorder.close();

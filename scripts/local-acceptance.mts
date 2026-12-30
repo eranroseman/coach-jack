@@ -1,14 +1,17 @@
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import {
   copyFile,
   mkdir,
   readFile,
+  rmdir,
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { createServer } from "node:net";
+import { homedir, tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
@@ -49,24 +52,27 @@ export async function stageLocalCoach(directory: string) {
   );
 }
 
-export function localConvexTarget(envFile: string): {
-  deployment: string;
-  cloudUrl: string;
-} {
-  const invalid = "Local acceptance requires an anonymous loopback deployment.";
-  const { CONVEX_DEPLOYMENT: deployment, VITE_CONVEX_URL: cloudUrl } =
-    parseEnv(envFile);
-  const portText = /^http:\/\/127\.0\.0\.1:(\d+)\/?$/.exec(cloudUrl ?? "")?.[1];
-  const port = Number(portText);
+export function localConvexTarget(
+  envFile: string,
+  {
+    directory,
+    cloudPort,
+    sitePort,
+  }: { directory: string; cloudPort: number; sitePort: number },
+) {
+  const env = parseEnv(envFile);
+  const deployment = `anonymous:anonymous-${basename(directory)}`;
+  const cloudUrl = `http://127.0.0.1:${cloudPort}`;
   if (
-    !deployment ||
-    !/^anonymous:anonymous-[a-z0-9-]+$/.test(deployment) ||
-    !cloudUrl ||
-    !(port > 0 && port <= 65535)
+    env.CONVEX_DEPLOYMENT !== deployment ||
+    env.VITE_CONVEX_URL !== cloudUrl ||
+    env.VITE_CONVEX_SITE_URL !== `http://127.0.0.1:${sitePort}`
   ) {
-    throw new Error(invalid);
+    throw new Error(
+      "Local acceptance requires an anonymous loopback deployment.",
+    );
   }
-  return { deployment, cloudUrl: cloudUrl.replace(/\/$/, "") };
+  return { deployment, cloudUrl };
 }
 
 export async function withLocalServices<T>(
@@ -110,6 +116,83 @@ const loopbackPreload = `
   };
   syncBuiltinESMExports();
 `;
+
+// Convex releases both sockets between initialization, env set and dev/codegen.
+// Keep an exclusive claim across those gaps, including in other runner processes.
+async function reservePort(register: RegisterStop) {
+  for (;;) {
+    await using probe = createServer((socket) => socket.destroy());
+    probe.listen(0, "127.0.0.1");
+    await once(probe, "listening");
+    const address = probe.address();
+    if (!address || typeof address === "string") throw new Error(failure);
+    const claim = join(tmpdir(), `coach-jack-convex-${address.port}`);
+    try {
+      await mkdir(claim, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+      throw error;
+    }
+    register(() => rmdir(claim));
+    return address.port;
+  }
+}
+
+export async function prepareLocalConvex(
+  directory: string,
+  register: RegisterStop,
+  invoke: (args: string[], env: NodeJS.ProcessEnv) => Promise<void> | void,
+) {
+  const cliHome = join(directory, "cli-home");
+  const cache = join(cliHome, ".cache", "convex");
+  await mkdir(cache, { recursive: true });
+  const binaryCache = join(homedir(), ".cache", "convex", "binaries");
+  if (existsSync(binaryCache)) {
+    await symlink(binaryCache, join(cache, "binaries"), "dir");
+  }
+  const toolEnv = {
+    PATH: process.env.PATH,
+    HOME: cliHome,
+    TMPDIR: process.env.TMPDIR,
+    CI: process.env.CI,
+  };
+  // A fresh CLI home and closed stdin select anonymous development. Setting
+  // CONVEX_AGENT_MODE would give every project the same "anonymous-agent" name.
+  const convexEnv = { ...toolEnv, DISABLE_BEACON: "1" };
+  const cli = [
+    "--import",
+    `data:text/javascript,${encodeURIComponent(loopbackPreload)}`,
+    join(root, "node_modules/convex/bin/main.js"),
+  ];
+  const runConvex = (...args: string[]) => invoke([...cli, ...args], convexEnv);
+  const cloudPort = await reservePort(register);
+  const sitePort = await reservePort(register);
+  const dev = [
+    "dev",
+    "--local-cloud-port",
+    String(cloudPort),
+    "--local-site-port",
+    String(sitePort),
+  ];
+  // The CLI's init command is dev --once --skip-push without port options.
+  await runConvex(...dev, "--once", "--skip-push");
+  const { cloudUrl } = localConvexTarget(
+    await readFile(join(directory, ".env.local"), "utf8"),
+    { directory, cloudPort, sitePort },
+  );
+  return {
+    cloudUrl,
+    runConvex,
+    toolEnv,
+    startBackend: () =>
+      startChild(
+        process.execPath,
+        [...cli, ...dev, "--typecheck", "enable", "--tail-logs", "disable"],
+        directory,
+        convexEnv,
+      ),
+  };
+}
 
 function startChild(
   command: string,
@@ -235,43 +318,10 @@ export async function runLocalAcceptance({
   process.once("SIGTERM", interrupt);
   try {
     const retries = await withLocalServices(async (register) => {
-      const cliHome = join(directory, "cli-home");
-      const cache = join(cliHome, ".cache", "convex");
-      await mkdir(cache, { recursive: true });
-      const binaryCache = join(homedir(), ".cache", "convex", "binaries");
-      if (existsSync(binaryCache)) {
-        await symlink(binaryCache, join(cache, "binaries"), "dir");
-      }
-      const toolEnv = {
-        PATH: process.env.PATH,
-        HOME: cliHome,
-        TMPDIR: process.env.TMPDIR,
-        CI: process.env.CI,
-      };
-      const convexEnv = {
-        ...toolEnv,
-        CONVEX_AGENT_MODE: "anonymous",
-        DISABLE_BEACON: "1",
-      };
-      const convex = join(root, "node_modules/convex/bin/main.js");
-      const convexArgs = [
-        "--import",
-        `data:text/javascript,${encodeURIComponent(loopbackPreload)}`,
-        convex,
-      ];
-      const runConvex = (...args: string[]) =>
-        runChild(
-          process.execPath,
-          [...convexArgs, ...args],
-          directory,
-          convexEnv,
-          signal,
+      const { cloudUrl, runConvex, startBackend, toolEnv } =
+        await prepareLocalConvex(directory, register, (args, env) =>
+          runChild(process.execPath, args, directory, env, signal),
         );
-
-      await runConvex("init");
-      const { cloudUrl } = localConvexTarget(
-        await readFile(join(directory, ".env.local"), "utf8"),
-      );
       const settings = join(directory, "convex.env");
       await writeFile(
         settings,
@@ -284,19 +334,7 @@ export async function runLocalAcceptance({
       );
       await runConvex("env", "set", "--from-file", settings);
       signal.throwIfAborted();
-      const backend = startChild(
-        process.execPath,
-        [
-          ...convexArgs,
-          "dev",
-          "--typecheck",
-          "enable",
-          "--tail-logs",
-          "disable",
-        ],
-        directory,
-        convexEnv,
-      );
+      const backend = startBackend();
       register(backend.stop);
       await waitForViewer(cloudUrl, backend.running, signal);
       const profiles: { userId: string; username: string }[] = [];

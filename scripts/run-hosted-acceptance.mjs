@@ -234,29 +234,19 @@ export async function stageAcceptance(
     await stagePromptCapture(directory, fixtures, Boolean(capture));
 }
 
-async function verifyStaged(directory) {
-  const localEnv = { PATH: process.env.PATH, CONVEX_AGENT_MODE: "anonymous" };
-  const convex = join(root, "node_modules/convex/bin/main.js");
-  run(directory, process.execPath, [convex, "init"], localEnv);
-  const selected = parseEnv(
-    await readFile(join(directory, ".env.local"), "utf8"),
+export async function verifyStaged(directory) {
+  const { prepareLocalConvex, withLocalServices } = await import(
+    "./local-acceptance.mts"
   );
-  if (
-    !/^anonymous:anonymous-[a-z0-9-]+$/.test(
-      selected.CONVEX_DEPLOYMENT ?? "",
-    ) ||
-    !/^http:\/\/127\.0\.0\.1:\d+$/.test(selected.VITE_CONVEX_URL ?? "")
-  ) {
-    throw new Error(
-      "Staged verification requires an anonymous local Convex deployment.",
+  const localEnv = await withLocalServices(async (register) => {
+    const { runConvex, toolEnv } = await prepareLocalConvex(
+      directory,
+      register,
+      (args, env) => run(directory, process.execPath, args, env),
     );
-  }
-  run(
-    directory,
-    process.execPath,
-    [convex, "codegen", "--typecheck", "enable"],
-    localEnv,
-  );
+    await runConvex("codegen", "--typecheck", "enable");
+    return toolEnv;
+  });
   run(
     directory,
     "npm",

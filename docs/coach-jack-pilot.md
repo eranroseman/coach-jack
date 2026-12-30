@@ -15,7 +15,7 @@ npm run acceptance:local
 
 The disposable copy uses a scripted gateway and a fixture prompt. The SDK, browser, database operations, draft review and continuation use the application code. To reproduce a consent mismatch, the local fixture changes one account’s agreement to reference an earlier fictional model. The second tab renews it through the normal UI. The separate hosted consent check actually switches models. Hosted qualification still needs all browser cases, coaching cases, cleanup and provider evidence.
 
-For a faster check of model and tool interactions alone, run `npm test -- scripts/scripted-coach.test.mts`. To check hosted instrumentation on a local Convex backend, run `npm run verify:acceptance`. Run the two backend commands one at a time because they can select the same loopback port.
+For a faster check of model and tool interactions alone, run `npm test -- scripts/scripted-coach.test.mts`. To check hosted instrumentation on a local Convex backend, run `npm run verify:acceptance`. You can run it alongside `npm run acceptance:local`. Each command uses its own anonymous deployment and loopback ports.
 
 Run `acceptance:local` on Linux or macOS; the disposable backend uses loopback ports. The PR workflow runs it on Ubuntu.
 
