@@ -1391,13 +1391,11 @@ test("a due weekly check-in stays out of quick log and barrier turns and moves o
     const eligibleToolResult = JSON.parse(
       JSON.parse(String(fetch.mock.calls[1][1].body)).messages.at(-1).content,
     );
-    expect(eligibleToolResult).toContainEqual(
-      expect.objectContaining({
-        occurrenceId,
-        localTime: "2026-12-19T08:00",
-        timeZone,
-      }),
-    );
+    expect(eligibleToolResult).toContainEqual({
+      occurrenceId,
+      localTime: "2026-12-19T08:00",
+      timeZone,
+    });
     const { nextDue } = (await t.run(({ db }) => db.get("records", recordId)))!;
     expect(nextDue).toBe(Date.parse("2026-12-19T16:00:00Z"));
     const afterPlanRows = await planRows();
