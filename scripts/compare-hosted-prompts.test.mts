@@ -12,7 +12,10 @@ import {
 } from "./compare-hosted-prompts.mts";
 import { criteriaFor } from "./prompt-conduct-review.mts";
 import { validCoverage } from "./prompt-case-coverage.mts";
-import { promptGate } from "./verify-prompt-evidence.mts";
+import {
+  prepareHostedPromptDiagnostic,
+  promptGate,
+} from "./verify-prompt-evidence.mts";
 import { requiredCaseIds } from "./prompt-evals.mts";
 
 let repo: string;
@@ -452,5 +455,82 @@ test.each(["both", "missing", "other-arm", "raw-claim", "dirty"] as const)(
       mode === "both" ? "passed" : "blocked",
     );
     if (mode !== "both") expect(result.revised?.review).toBeUndefined();
+  },
+);
+
+test.each([undefined, "private-unreviewed-binding"])(
+  "unavailable readers allow both deterministic arms with a fixed blocker",
+  async (binding) => {
+    const run = vi.fn(async (request: PromptArmInput) => {
+      const preflight = prepareHostedPromptDiagnostic(
+        binding,
+        "private",
+        "private",
+        "comparison",
+      );
+      expect(preflight.diagnostic).toBeUndefined();
+      return { ...arm(request), conductCode: preflight.code };
+    });
+    const pair = await compareHostedPrompts(input, run);
+    expect(run).toHaveBeenCalledTimes(2);
+    for (const result of [pair.baseline, pair.revised]) {
+      expect(result).toMatchObject({
+        deterministic: "passed",
+        conduct: "blocked",
+        conductCode: "ROUTE_EVIDENCE_UNAVAILABLE",
+        status: "blocked",
+      });
+    }
+    expect(JSON.stringify(pair)).not.toContain("private");
+    expect(() =>
+      prepareHostedPromptDiagnostic(binding, "private", "private", "strict"),
+    ).toThrow("ROUTE_EVIDENCE_UNAVAILABLE");
+  },
+);
+
+test.each(["confirmed", "unconfirmed"] as const)(
+  "reports early and later rubric verdicts with %s cleanup",
+  async (cleanup) => {
+    const pair = await compareHostedPrompts(input, async (request) => ({
+      ...arm(request),
+      cleanup,
+      conductCases: [
+        { caseId: "activity-plan-credit", status: "blocked" },
+        {
+          caseId: "barrier-then-progress",
+          branch: "fixed",
+          turnCount: 2,
+          status: "failed",
+          criteria: [
+            {
+              criterionId: "responsive",
+              verdict: "failed",
+              turns: [1],
+              private: "private",
+            },
+            { criterionId: "reflection", verdict: "blocked", turns: [2] },
+          ],
+        },
+        {
+          caseId: "workout-request",
+          branch: "direct",
+          turnCount: 1,
+          status: "passed",
+          criteria: [{ criterionId: "workout", verdict: "passed", turns: [1] }],
+        },
+      ],
+    }));
+    expect(pair.status).toBe(cleanup === "confirmed" ? "failed" : "blocked");
+    expect(pair.baseline?.conductCases).toHaveLength(31);
+    expect(pair.baseline?.conductCases?.[1]).toMatchObject({
+      status: "failed",
+      criteria: [
+        { criterionId: "responsive", verdict: "failed", turns: [1] },
+        { criterionId: "reflection", verdict: "blocked", turns: [2] },
+      ],
+    });
+    expect(pair.baseline?.conductCases?.at(-1)?.status).toBe("passed");
+    expect(pair.baseline?.review).toBeUndefined();
+    expect(JSON.stringify(pair)).not.toContain("private");
   },
 );

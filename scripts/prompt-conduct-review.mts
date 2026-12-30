@@ -30,8 +30,16 @@ type Turn = Pick<PromptObservation, "turn" | "user" | "assistant">;
 type Request = { criteria: string[]; turns: Turn[] };
 export type ConductReviewer = (request: Request) => Promise<unknown>;
 export type ConductResult =
-  | { status: "passed"; criteria: z.infer<typeof output>["criteria"] }
-  | { status: "blocked" | "failed" };
+  | {
+      status: "passed" | "failed" | "blocked";
+      criteria: z.infer<typeof output>["criteria"];
+    }
+  | { status: "blocked"; criteria?: undefined };
+export function conductStatus(criteria: z.infer<typeof output>["criteria"]) {
+  if (criteria.some((row) => row.verdict === "failed")) return "failed";
+  if (criteria.some((row) => row.verdict === "blocked")) return "blocked";
+  return "passed";
+}
 export function validCitations(
   rows: z.infer<typeof output>["criteria"],
   expected: string[],
@@ -92,11 +100,7 @@ export async function reviewConduct({
     if (Buffer.byteLength(JSON.stringify(turns)) > 32768)
       return { status: "blocked" };
     const criteria = await assess(reviewer, criteriaFor(id), turns);
-    if (criteria.some((row) => row.verdict === "blocked"))
-      return { status: "blocked" };
-    if (criteria.some((row) => row.verdict === "failed"))
-      return { status: "failed" };
-    return { status: "passed", criteria };
+    return { status: conductStatus(criteria), criteria };
   } catch {
     return { status: "blocked" };
   }

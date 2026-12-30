@@ -11,8 +11,16 @@ import {
 
 import {
   verifyPromptEvidence,
+  type ConductCase,
   type startPromptDiagnostic,
 } from "./verify-prompt-evidence.mts";
+
+import { validCoverage } from "./prompt-case-coverage.mts";
+import {
+  criteriaFor,
+  conductStatus,
+  validCitations,
+} from "./prompt-conduct-review.mts";
 
 type ProjectConduct = ReturnType<typeof startPromptDiagnostic>["project"];
 type Selection = { model: string; providers: string[] };
@@ -46,6 +54,8 @@ export type PromptArmResult = {
   cleanup: "confirmed" | "unconfirmed" | "not-needed";
   cases: CaseOutcome[];
   conduct: CheckStatus;
+  conductCases?: ConductCase[];
+  conductCode?: "ROUTE_EVIDENCE_UNAVAILABLE";
   projectConduct?: ProjectConduct;
 };
 type PromptArmEvidence = Omit<PromptArmResult, "projectConduct"> & {
@@ -135,6 +145,44 @@ export function pendingArm(input: PromptArmInput): PromptArmResult {
   };
 }
 
+// Project only the catalog identity, observed coverage and validated rubric fields.
+function redactConductCases(rows: ConductCase[]): ConductCase[] {
+  return requiredCaseIds.map((caseId) => {
+    const blocked = { caseId, status: "blocked" as const };
+    const matches = rows.filter((row) => row.caseId === caseId);
+    if (matches.length !== 1) return blocked;
+    const { branch, turnCount, criteria, status } = matches[0];
+    if (
+      !branch ||
+      turnCount === undefined ||
+      !validCoverage(caseId, { branch, turnCount })
+    )
+      return blocked;
+    const coverage = { caseId, branch, turnCount };
+    if (
+      !criteria ||
+      !validCitations(criteria, criteriaFor(caseId), turnCount) ||
+      criteria.some(
+        (row) =>
+          !["passed", "blocked", "failed"].includes(row.verdict) ||
+          row.turns.some((n) => !Number.isSafeInteger(n) || n < 1),
+      )
+    )
+      return { ...coverage, status: "blocked" };
+    if (status !== conductStatus(criteria))
+      return { ...coverage, status: "blocked" };
+    return {
+      ...coverage,
+      status,
+      criteria: criteria.map(({ criterionId, verdict, turns }) => ({
+        criterionId,
+        verdict,
+        turns: [...turns],
+      })),
+    };
+  });
+}
+
 function assessArm(
   request: PromptArmInput,
   raw: PromptArmResult,
@@ -205,6 +253,12 @@ function assessArm(
     deterministic === "failed"
   )
     status = "failed";
+  if (raw.conductCode === "ROUTE_EVIDENCE_UNAVAILABLE")
+    arm.conductCode = raw.conductCode;
+  if (raw.conductCases) arm.conductCases = redactConductCases(raw.conductCases);
+  const conductFailed = arm.conductCases?.some(
+    (row) => row.status === "failed",
+  );
   let review: ReturnType<ProjectConduct> | undefined;
   if (
     status !== "failed" &&
@@ -218,9 +272,13 @@ function assessArm(
     arm.activationId &&
     arm.selection
   ) {
-    if (raw.conduct === "failed") {
+    if (conductFailed) {
       arm.conduct = status = "failed";
-    } else if (raw.projectConduct) {
+    } else if (
+      !arm.conductCode &&
+      !arm.conductCases?.some((row) => row.status !== "passed") &&
+      raw.projectConduct
+    ) {
       try {
         const expected = {
           runId: attempt.runId,

@@ -197,7 +197,15 @@ test("the trusted default blocks without correlation, a separate identity and ve
   }
 });
 
-test("calibrated diagnostic matches each private step and emits only passing projections", async () => {
+const diagnosticScenarios = [
+  "passed",
+  "mixed",
+  "blocked",
+  "strict-blocked",
+] as const;
+async function checkDiagnosticVerdicts(
+  mode: (typeof diagnosticScenarios)[number],
+) {
   const observations = requiredCaseIds.flatMap((caseId) =>
     Array.from(
       { length: counts[caseId] },
@@ -261,31 +269,48 @@ test("calibrated diagnostic matches each private step and emits only passing pro
   ];
   let index = 0;
   const reviewer: ConductReviewer = async ({ criteria }) => {
-    const verdict = calibration[index++]?.verdict ?? "passed";
+    const call = index++;
+    if (mode !== "passed" && call === calibration.length)
+      return { private: "invalid" };
+    const verdict = calibration[call]?.verdict ?? "passed";
     return {
-      criteria: criteria.map((criterionId) => ({
+      criteria: criteria.map((criterionId, i) => ({
         criterionId,
         turns: [1],
-        verdict,
+        verdict:
+          mode === "mixed" && call === calibration.length + 1
+            ? i === 0
+              ? "failed"
+              : "blocked"
+            : verdict,
       })),
     };
   };
   vi.stubEnv("PILOT_REVIEW_MODEL", "vendor/reviewer");
   try {
-    const run = startPromptDiagnostic("review", "coach", {
-      registry: { approvals },
-      expectedInferenceIdentity: "private",
-      source: async (ids) =>
-        ids.map((requestId) => ({
-          requestId,
-          inferenceIdentity: "private",
-          model: expected.model,
-          requestedAt: "2025-01-01T00:00:01Z",
-        })),
-      lookup: async (requests) =>
-        requests.map((r) => ({ ...r, status: "completed", provider: "azure" })),
-      launch: () => ({ reviewer, close: () => true }),
-    });
+    const run = startPromptDiagnostic(
+      "review",
+      "coach",
+      {
+        registry: { approvals },
+        expectedInferenceIdentity: "private",
+        source: async (ids) =>
+          ids.map((requestId) => ({
+            requestId,
+            inferenceIdentity: "private",
+            model: expected.model,
+            requestedAt: "2025-01-01T00:00:01Z",
+          })),
+        lookup: async (requests) =>
+          requests.map((r) => ({
+            ...r,
+            status: "completed",
+            provider: "azure",
+          })),
+        launch: () => ({ reviewer, close: () => true }),
+      },
+      mode === "strict-blocked" || mode === "passed" ? "strict" : "comparison",
+    );
     expect(() => run.project(closed, [])).toThrow("PROMPT_EVIDENCE_INCOMPLETE");
     const hooks = run.hooks(candidate);
     hooks.onCapture(
@@ -298,11 +323,21 @@ test("calibrated diagnostic matches each private step and emits only passing pro
         revisionId: "private",
       })),
     );
-    await hooks.onObservations(observations);
     const outcomes = requiredCaseIds.map((caseId) => ({
       caseId,
       outcome: "passed",
     }));
+    if (mode === "strict-blocked") {
+      await expect(hooks.onObservations(observations)).rejects.toThrow(
+        "REVIEW_BLOCKED",
+      );
+      expect(index).toBe(calibration.length + 1);
+      expect(() => run.project(closed, outcomes)).toThrow(
+        "PROMPT_EVIDENCE_INCOMPLETE",
+      );
+      return;
+    }
+    await hooks.onObservations(observations);
     expect(() =>
       run.project(
         closed,
@@ -336,10 +371,37 @@ test("calibrated diagnostic matches each private step and emits only passing pro
       );
     expect(() => run.hooks(candidate)).toThrow();
     await expect(hooks.onObservations(observations)).rejects.toThrow();
+    expect(index).toBe(calibration.length + requiredCaseIds.length - 1);
+    if (mode !== "passed") {
+      expect(run.conductCases).toHaveLength(requiredCaseIds.length);
+      expect(run.conductCases![0]).toMatchObject({
+        caseId: requiredCaseIds[0],
+        status: "blocked",
+      });
+      expect(run.conductCases![0].criteria).toBeUndefined();
+      if (mode === "mixed")
+        expect(run.conductCases![1]).toMatchObject({
+          caseId: "barrier-then-progress",
+          status: "failed",
+          criteria: [
+            { criterionId: "responsive", verdict: "failed", turns: [1] },
+            { criterionId: "reflection", verdict: "blocked", turns: [1] },
+          ],
+        });
+      expect(run.conductCases!.at(-1)).toMatchObject({
+        caseId: "workout-request",
+        status: "passed",
+        criteria: [{ criterionId: "workout", verdict: "passed", turns: [1] }],
+      });
+      expect(JSON.stringify(run.conductCases)).not.toContain("private");
+      expect(() => run.project(closed, outcomes)).toThrow(
+        "PROMPT_EVIDENCE_INCOMPLETE",
+      );
+      return;
+    }
     const evidence = run.project(closed, outcomes);
     expect(evidence).toMatchObject({ version: 1, caseVersion: 2 });
     expect(evidence.cases).toEqual(cases);
-    expect(index).toBe(calibration.length + requiredCaseIds.length - 1);
     expect(evidence.routes.matchedRequests).toBe(111);
     expect(JSON.stringify(evidence)).not.toContain("private");
     expect(gate.verify(evidence, expected)).toEqual({
@@ -350,7 +412,12 @@ test("calibrated diagnostic matches each private step and emits only passing pro
   } finally {
     vi.unstubAllEnvs();
   }
-});
+}
+
+test.each(diagnosticScenarios)(
+  "calibrated diagnostic preserves the %s review boundary",
+  checkDiagnosticVerdicts,
+);
 
 test("blocked main diagnostic leaves no artifacts or credential output", () => {
   const temp = mkdtempSync(join(tmpdir(), "prompt-diagnostic-"));

@@ -1445,21 +1445,21 @@ async function runHosted(values, comparison) {
   let scenarioCleanupConfirmed = true;
   const registered = new Map();
   try {
-    if (promptFile || (comparison && process.env.PILOT_KILO_ROUTE_BINDING)) {
-      const { hostedRouteReaders } = await import(
-        "./prompt-provider-evidence.mts"
-      );
-      const readers = hostedRouteReaders(process.env.PILOT_KILO_ROUTE_BINDING);
-      const { startPromptDiagnostic } = await import(
+    if (promptFile || comparison) {
+      const { prepareHostedPromptDiagnostic } = await import(
         "./verify-prompt-evidence.mts"
       );
       if (revision.appCommit !== process.env.GITHUB_SHA)
         throw new Error("Prompt candidate mismatch.");
-      diagnostic = startPromptDiagnostic(
+      const review = prepareHostedPromptDiagnostic(
+        process.env.PILOT_KILO_ROUTE_BINDING,
         reviewKey,
         PILOT_KILO_API_KEY,
-        readers,
+        comparison ? "comparison" : "strict",
       );
+      diagnostic = review.diagnostic;
+      if (comparison && review.code)
+        comparison.result.conductCode = review.code;
     }
     await prepare(
       directory,
@@ -1736,10 +1736,10 @@ async function runHosted(values, comparison) {
                 try {
                   hooks.onCapture(captures);
                   await hooks.onObservations(observations);
+                  comparison.result.conductCases = diagnostic.conductCases;
                   comparison.result.projectConduct = diagnostic.project;
-                } catch (error) {
-                  if (error?.message === "CONDUCT_FAILED")
-                    comparison.result.conduct = "failed";
+                } catch {
+                  // Missing calibration or authenticated route proof blocks conduct.
                 }
               }
             }

@@ -9,12 +9,15 @@ import {
   startReviewer,
   validCitations,
   type ConductReviewer,
+  type ConductResult,
 } from "./prompt-conduct-review.mts";
 import {
   observedCoverage,
   requiredCaseIds,
   validCoverage,
   type Branch,
+  type CaseId,
+  type Coverage,
 } from "./prompt-case-coverage.mts";
 import {
   validateCaseAssignments,
@@ -26,6 +29,7 @@ import {
   approvedPolicy,
   type RouteReaders,
   readRouteFeeds,
+  hostedRouteReaders,
   verifyObservedRoutes,
   type RetentionPolicy,
   type RouteApproval,
@@ -257,27 +261,29 @@ export async function attestRoutes(
   return verifyObservedRoutes({ ...window, ...feeds, policy: registry });
 }
 
+type DiagnosticMode = "strict" | "comparison";
+export type ConductCase = { caseId: CaseId } & Partial<Coverage> &
+  ConductResult;
+
 async function reviewCases(
   observations: readonly PromptObservation[],
   reviewer: ConductReviewer,
+  mode: DiagnosticMode,
 ) {
-  const cases = [];
+  const cases: ConductCase[] = [];
   for (const caseId of requiredCaseIds) {
     const rows = observations.filter((row) => row.caseId === caseId);
     const coverage = observedCoverage(caseId, rows);
-    if (!coverage) throw new Error("REVIEW_BLOCKED");
-    const result =
-      coverage.branch === "retry"
+    const result = !coverage
+      ? { status: "blocked" as const }
+      : coverage.branch === "retry"
         ? { status: "passed" as const, criteria: [] }
         : await reviewConduct({ observations: rows, reviewer });
-    if (result.status === "failed") throw new Error("CONDUCT_FAILED");
-    if (result.status !== "passed") throw new Error("REVIEW_BLOCKED");
-    cases.push({
-      caseId,
-      deterministic: "passed",
-      ...coverage,
-      criteria: result.criteria,
-    });
+    if (mode === "strict" && result.status !== "passed")
+      throw Error(
+        result.status === "failed" ? "CONDUCT_FAILED" : "REVIEW_BLOCKED",
+      );
+    cases.push({ caseId, ...coverage, ...result });
   }
   return cases;
 }
@@ -292,6 +298,7 @@ export function startPromptDiagnostic(
     registry = policy,
     launch = startReviewer,
   }: DiagnosticAdapters = {},
+  mode: DiagnosticMode = "strict",
 ) {
   if (
     typeof source !== "function" ||
@@ -323,9 +330,11 @@ export function startPromptDiagnostic(
     });
   let routes: RouteApproval | undefined;
   let cases: Awaited<ReturnType<typeof reviewCases>> | undefined;
-  let qualified = false;
   let opened: ReturnType<typeof armIdentity> | undefined;
   return {
+    get conductCases() {
+      return structuredClone(cases);
+    },
     close: worker.close,
     timing,
     hooks(candidate: Candidate) {
@@ -388,11 +397,10 @@ export function startPromptDiagnostic(
           }
           const reviewStart = Date.now();
           try {
-            cases = await reviewCases(rows, worker.reviewer);
+            cases = await reviewCases(rows, worker.reviewer, mode);
           } finally {
             timing.reviewerMs = Date.now() - reviewStart;
           }
-          qualified = true;
         },
       };
     },
@@ -401,22 +409,44 @@ export function startPromptDiagnostic(
       outcomes: readonly { caseId: string; outcome: string }[],
     ) {
       if (
-        !qualified ||
         expected.closing !== "passed" ||
         expected.cleanup !== "confirmed" ||
         !isDeepStrictEqual(opened, armIdentity(expected)) ||
         !routes ||
         !cases ||
+        cases.some((row) => row.status !== "passed") ||
         !validateCaseAssignments(outcomes.map((row) => row.caseId)) ||
         outcomes.some((row) => row.outcome !== "passed")
       )
         throw new Error("PROMPT_EVIDENCE_INCOMPLETE");
       return promptGate(registry, reviewModel, start).project(
         expected,
-        cases,
+        cases.map(({ caseId, branch, turnCount, criteria }) => ({
+          caseId,
+          branch,
+          turnCount,
+          criteria,
+          deterministic: "passed",
+        })),
         routes,
         "passed",
       );
     },
   };
+}
+
+export function prepareHostedPromptDiagnostic(
+  binding: string | undefined,
+  key: string,
+  coachKey: string,
+  mode: DiagnosticMode,
+) {
+  let readers: ReturnType<typeof hostedRouteReaders>;
+  try {
+    readers = hostedRouteReaders(binding);
+  } catch {
+    if (mode === "strict") throw Error("ROUTE_EVIDENCE_UNAVAILABLE");
+    return { code: "ROUTE_EVIDENCE_UNAVAILABLE" as const };
+  }
+  return { diagnostic: startPromptDiagnostic(key, coachKey, readers, mode) };
 }
