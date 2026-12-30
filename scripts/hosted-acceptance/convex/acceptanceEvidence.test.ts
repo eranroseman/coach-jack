@@ -183,6 +183,31 @@ test("real SDK preserves replies and privately projects registered progress read
   expect(await t.query(evidence.read, { accountId: aliceId })).toEqual([]);
 });
 
+test("staged gateway timing includes each SDK step and the failed request", async () => {
+  const { alice, aliceRecord, args } = await fixture(true);
+  const upstream = fetch;
+  let now = 200;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  vi.stubGlobal("fetch", async (...args: Parameters<typeof fetch>) => {
+    now += 37;
+    return upstream(...args);
+  });
+  try {
+    await alice.action(api.coach.sendTurn, { ...args, recordId: aliceRecord });
+    const timings = log.mock.calls.filter(([line]) =>
+      String(line).startsWith("COACH_ACCEPTANCE_GATEWAY_TIMING "),
+    );
+    const expected = [
+      'COACH_ACCEPTANCE_GATEWAY_TIMING {"sequence":1,"phase":"initial","durationMs":37}',
+    ];
+    expect(timings).toEqual([expected, expected]);
+  } finally {
+    clock.mockRestore();
+    log.mockRestore();
+  }
+});
+
 test("an interrupted coaching turn keeps one partial capture until purge", async () => {
   const { t, alice, aliceId, aliceRecord, args, evidence, initialRevision } =
     await fixture(true);
@@ -253,7 +278,12 @@ test("a malformed draft call is visible after correction and writes no activity"
       `COACH_ACCEPTANCE_TOOLS ${JSON.stringify({
         sequence: 1,
         calls: [
-          { stepIndex: 0, name: "draftActivities", status: "invalid_call" },
+          {
+            stepIndex: 0,
+            name: "draftActivities",
+            status: "invalid_call",
+            draftIssue: { field: "minutes", kind: "string" },
+          },
           { stepIndex: 1, name: "draftActivities", status: "ok" },
         ],
       })}`,

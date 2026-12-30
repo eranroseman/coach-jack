@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { CoachEvidence } from "./coachEvidenceTypes";
 
 type Status =
@@ -21,7 +22,59 @@ function resultStatus(output: unknown): Status {
   }
 }
 
+// Only the first validation failure's known field and JSON type may leave
+// the staged deployment. The SDK error contains the entire tool input.
+const activityField = z.enum([
+  "type",
+  "date",
+  "minutes",
+  "plannedId",
+  "start",
+  "intensity",
+  "notes",
+]);
+function draftIssue(error: unknown, input: unknown) {
+  const cause = error instanceof Error ? error.cause : undefined;
+  const failure = cause instanceof Error ? cause.cause : undefined;
+  const [root, index, key] =
+    failure instanceof z.ZodError ? (failure.issues[0]?.path ?? []) : [];
+  let field = "input";
+  let value = input;
+  if (typeof input === "object" && input !== null) {
+    if (root === "reads") {
+      field = "reads";
+      value = "reads" in input ? input.reads : undefined;
+    } else if (root === "activities") {
+      field = "activities";
+      value = "activities" in input ? input.activities : undefined;
+      const known = activityField.safeParse(key).data;
+      if (known && Array.isArray(value) && typeof index === "number") {
+        field = known;
+        value = value[index]?.[known];
+      }
+    }
+  }
+  const kind =
+    value === undefined
+      ? "missing"
+      : value === null
+        ? "null"
+        : Array.isArray(value)
+          ? "array"
+          : typeof value;
+  return { field, kind };
+}
+
 export const coachToolEvidence: CoachEvidence = {
+  onGatewayStart(sequence, phase) {
+    const start = performance.now();
+    return () => {
+      const durationMs = Math.round(performance.now() - start);
+      console.log(
+        `COACH_ACCEPTANCE_GATEWAY_TIMING ${JSON.stringify({ sequence, phase, durationMs })}`,
+      );
+    };
+  },
   onGatewayFailure(sequence, phase, status) {
     if (!Number.isInteger(status) || status < 400 || status > 599) return;
     console.log(
@@ -37,12 +90,15 @@ export const coachToolEvidence: CoachEvidence = {
     }
 
     const calls = steps.flatMap((step, stepIndex) =>
-      step.toolCalls.map(({ toolCallId, toolName, invalid }) => ({
+      step.toolCalls.map(({ toolCallId, toolName, invalid, error, input }) => ({
         stepIndex,
         name: toolNames.includes(toolName) ? toolName : "unknown",
         status: invalid
           ? "invalid_call"
           : (resultStatuses.get(toolCallId) ?? "no_result"),
+        ...(invalid && toolName === "draftActivities"
+          ? { draftIssue: draftIssue(error, input) }
+          : {}),
       })),
     );
     console.log(

@@ -5,6 +5,7 @@ import type { Turn } from "./turnAccess";
 
 export type EvidencePhase = "initial" | "continuation";
 export type CoachEvidence = {
+  onGatewayStart?(sequence: number, phase: EvidencePhase): () => void;
   onGatewayFailure?(
     sequence: number,
     phase: EvidencePhase,

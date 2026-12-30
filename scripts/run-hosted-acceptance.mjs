@@ -1521,13 +1521,20 @@ async function runHosted(values, comparison) {
       cleanup,
     );
     if (values["smoke-local"]) {
-      const { runLocalAcceptance } = await import("./local-acceptance.mts");
+      const { runLocalAcceptance, stageLocalCoach } = await import(
+        "./local-acceptance.mts"
+      );
+      await stageLocalCoach(directory);
       await runLocalAcceptance({
         directory,
         provisionAccounts,
         requiredCases: [
+          "plan entries exclude the separate status list",
           "an invited account shares a saved activity across sessions and keeps it private",
           "a signed-in uninvited account cannot start a record",
+          "a reviewed draft saves only edited activities once",
+          "a consent change pauses coaching until renewal in another session",
+          "progress reflects saved minutes across weeks and an empty week",
         ],
       });
       return;

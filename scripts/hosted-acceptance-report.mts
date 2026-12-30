@@ -1,4 +1,5 @@
 import { coachDiagnosticSchema } from "../e2e/fixtures/hostedDiagnostics.ts";
+import { hostedTimingSchema } from "../e2e/fixtures/hostedTiming.ts";
 
 export const hostedCaseStatuses = [
   "passed",
@@ -131,6 +132,23 @@ function appendCaseLines(
     typeof result?.duration === "number" ? ` ${result.duration}ms` : "";
   lines.push(`${status ?? "missing"} ${spec.title}${failure}${timing}`);
   for (const { type, description } of result?.annotations ?? []) {
+    if (
+      type === "coach-timing" &&
+      spec.file === "pilot.spec.ts" &&
+      description
+    ) {
+      const { data } = hostedTimingSchema.safeParse(
+        parseAnnotation(description),
+      );
+      if (data) {
+        const gateway = data.gatewayCalls
+          ? `${data.gatewayFetchMs}ms calls=${data.gatewayCalls}`
+          : "unknown calls=unknown";
+        lines.push(
+          `  Case timing setup=${data.setupMs}ms ui_other=${data.uiMs}ms reply_wait=${data.replyWaitMs}ms observed_gateway_fetch_sum=${gateway} replies_with_timing=${data.repliesTimed}/${data.replies}`,
+        );
+      }
+    }
     if (type === "cleanup") {
       lines.push("  Disposable browser record or context cleanup failed.");
     }
@@ -155,20 +173,31 @@ function appendCaseLines(
   }
 }
 
-function coachDiagnosticLine(description: string): string | undefined {
-  let value: unknown;
+function parseAnnotation(description: string): unknown {
   try {
-    value = JSON.parse(description);
+    return JSON.parse(description);
   } catch {
     return;
   }
-  const { data } = coachDiagnosticSchema.safeParse(value);
+}
+
+function coachDiagnosticLine(description: string): string | undefined {
+  const { data } = coachDiagnosticSchema.safeParse(
+    parseAnnotation(description),
+  );
   if (!data) return;
   const label = `  Coach diagnostic ${data.stage}`;
   if ("proposal" in data) return `${label} proposal=${data.proposal}`;
   const calls = Array.isArray(data.calls)
     ? data.calls
-        .map(({ name, status, stepIndex }) => `${name}:${status}@${stepIndex}`)
+        .map(({ name, status, stepIndex, draftIssue }) => {
+          const call = `${name}:${status}@${stepIndex}`;
+          return name === "draftActivities" &&
+            status === "invalid_call" &&
+            draftIssue
+            ? `${call} ${draftIssue.field}=${draftIssue.kind}`
+            : call;
+        })
         .join(",") || "none"
     : data.calls;
   const gateway = data.gatewayStatus

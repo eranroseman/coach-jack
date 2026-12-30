@@ -11,7 +11,11 @@ npx playwright install --with-deps chromium
 npm run acceptance:local
 ```
 
-`acceptance:local` starts a fresh loopback-only Convex backend, stages the app, and runs both Chromium smoke paths without hosted settings. Its first run may download the local Convex backend. To troubleshoot only staging, run `npm run verify:acceptance`.
+`acceptance:local` starts a fresh loopback-only Convex backend. Its first run may download the local Convex binary. Chromium checks account isolation, invitations, draft editing and confirmation, consent across two sessions, and a twelve-week comparison before and after saving. Each coaching case has its own fictional account.
+
+The disposable copy uses a scripted gateway and a fixture prompt. The SDK, browser, database operations, draft review and continuation use the application code. To reproduce a consent mismatch, the local fixture changes one account’s agreement to reference an earlier fictional model. The second tab renews it through the normal UI. The separate hosted consent check actually switches models. Hosted qualification still needs all browser cases, coaching cases, cleanup and provider evidence.
+
+For a faster check of model and tool interactions alone, run `npm test -- scripts/scripted-coach.test.mts`. To check hosted instrumentation on a local Convex backend, run `npm run verify:acceptance`. Run the two backend commands one at a time because they can select the same loopback port.
 
 Run `acceptance:local` on Linux or macOS; the disposable backend uses loopback ports. The PR workflow runs it on Ubuntu.
 
@@ -25,7 +29,7 @@ Record the first qualifying PR run's attempt-specific link, head SHA and elapsed
 
 The nearest-rank p95 is the 24th value in the 25 sorted durations. A p95 below 120 seconds passes. At or above 120 seconds, record the failed timing result and investigate Chromium installation, Convex download or runner startup. Keep the browser check enabled during the investigation.
 
-The previous 25-run offline baseline was 36 seconds at p50 and 51 seconds at p95. Both reusable checks finished 73 seconds after the first Release push run was created. [First Release run](https://github.com/eranroseman/coach-jack/actions/runs/52609392202)
+The PR smoke job installs only the Chromium headless shell. Reusable release checks keep their regular Chromium installation. The previous 25-run offline baseline was 36 seconds at p50 and 51 seconds at p95. Both reusable checks finished 73 seconds after the first Release push run was created. [First Release run](https://github.com/eranroseman/coach-jack/actions/runs/52609392202)
 
 For a local UI and callback routing check, use a fresh checkout and start `npx convex dev` in anonymous local mode. Select the local, account-free option if prompted. Set the local deployment's required `AUTH_GOOGLE_CLIENT_ID` and `AUTH_GOOGLE_CLIENT_SECRET` to fictional placeholders via `npx convex env set` and let the watcher push again. Run `npm run dev` in another terminal and open Vite's URL. The sign-in page should offer **Continue with Google**. A request to the local HTTP Actions URL (typically `http://127.0.0.1:3211`) at `/oauth/google/callback` with no parameters should return the callback error instead of the static page. Placeholders suffice for route checks.
 
@@ -55,6 +59,12 @@ npm run acceptance:hosted
 ```
 
 ### Automatic main shadow run
+
+Four long scenarios report per-case timings in the hosted job log. These cover the 45-minute week, plan decisions across sessions, matching an existing attempt and twelve-week progress. Read each `Case timing` line alongside the preceding case title.
+
+- `setup` covers opening the sessions and preparing initial data. `reply_wait` covers waiting for Coach after sending or confirming. Concurrent waits are counted once. `ui_other` covers the rest of the timed browser work. These three intervals exclude teardown.
+- `observed_gateway_fetch_sum` adds the time until each staged gateway fetch returns or fails. Concurrent calls can overlap. This figure falls within reply handling and must be kept separate from the three wall times. Check `replies_with_timing` before interpreting it. Missing observations are unknown.
+- The timers emit counts and durations only. They do not change the one-worker default, case verdicts or accepted release evidence.
 
 Each push to `main` starts **Release**. Its `checks` job calls **Tests** for the exact pushed SHA and runs both offline verification and the secret-free Chromium smoke check. After the checks pass, `hosted` uses the `hosted-acceptance` environment to test the app and prompt from that SHA. Automatic runs that reach hosted acceptance after a newer push fail before provisioning. The **Release** workflow also accepts a manual dispatch from `main` for diagnostics. With automatic production disabled and the manual `prompt_evidence` input left off, both triggers run disposable acceptance and skip the `evidence` and `production` jobs. The hosted jobs share the gateway queue with the reviewed-branch workflow.
 

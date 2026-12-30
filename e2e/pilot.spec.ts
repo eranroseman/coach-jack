@@ -17,6 +17,7 @@ import {
   type CoachDiagnostic,
   type DiagnosticStage,
 } from "./fixtures/hostedDiagnostics";
+import { HostedTiming } from "./fixtures/hostedTiming";
 import { reportedNumber, weekMatches, periodTotal } from "./progressReply";
 import {
   discardRecord,
@@ -56,6 +57,7 @@ type AdmittedPersona = Exclude<keyof PilotAccounts, "uninvited">;
 const disposableRecords = new Map<AdmittedPersona, BrowserContext>();
 let pilotUrl: URL;
 let accounts: PilotAccounts;
+let caseTiming: HostedTiming | undefined;
 
 // Playwright also takes an accessibility snapshot on failure independently of tracing.
 process.env.PLAYWRIGHT_NO_COPY_PROMPT = "1";
@@ -94,6 +96,13 @@ test.beforeAll(() => {
 
 // biome-ignore lint/correctness/noEmptyPattern: Playwright requires a destructured fixture parameter.
 test.afterEach(async ({}, testInfo) => {
+  if (caseTiming) {
+    testInfo.annotations.push({
+      type: "coach-timing",
+      description: JSON.stringify(caseTiming.snapshot()),
+    });
+    caseTiming = undefined;
+  }
   // Locator errors can include the page's text. Retain the source location only.
   for (const error of testInfo.errors) {
     const frame = error.stack
@@ -191,6 +200,10 @@ async function send(
       });
   const markers: unknown[] = [];
   const continued: unknown[] = [];
+  const timing = caseTiming;
+  const waits: Partial<
+    Record<"initial" | "continuation", ReturnType<HostedTiming["waitForReply"]>>
+  > = {};
   const gatewayStatuses: Partial<Record<"initial" | "continuation", number>> =
     {};
   function collect(event: ConsoleMessage) {
@@ -202,7 +215,9 @@ async function send(
         : null;
     if (!phase) return;
     const payload =
-      /COACH_ACCEPTANCE_(TOOLS|GATEWAY_FAILURE) (\{.*\})'?$/u.exec(line);
+      /COACH_ACCEPTANCE_(TOOLS|GATEWAY_FAILURE|GATEWAY_TIMING) (\{.*\})'?$/u.exec(
+        line,
+      );
     if (!payload) return;
     let value: unknown;
     try {
@@ -212,6 +227,8 @@ async function send(
     }
     if (payload[1] === "TOOLS") {
       (phase === "initial" ? markers : continued).push(value);
+    } else if (payload[1] === "GATEWAY_TIMING") {
+      waits[phase]?.observe(value);
     } else {
       const gateway = gatewayFailureMarkerSchema.safeParse(value).data;
       if (gateway?.phase === phase && gateway.sequence === previous + 1)
@@ -220,8 +237,10 @@ async function send(
   }
   page.on("console", collect);
   try {
+    waits.initial = timing?.waitForReply(previous + 1, "initial");
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await expect.poll(() => replies.count()).toBe(previous + 1);
+    waits.initial?.finish();
     let reply = await replies.last().innerText();
     expect(reply.includes("I couldn’t finish this reply.")).toBe(false);
     async function trace(events: unknown[]) {
@@ -241,12 +260,15 @@ async function send(
           { name: "draftActivities", status: "ok", stepIndex: 0 },
         ]);
       expect(claimsCompletedSave(reply)).toBe(false);
+      if (review.resume)
+        waits.continuation = timing?.waitForReply(previous + 1, "continuation");
       await saveReviewedActivities(page, review.count);
       if (review.resume) {
         await expect(replies.last()).toHaveAttribute(
           "data-continuation",
           "complete",
         );
+        waits.continuation?.finish();
         const follow = await trace(continued);
         expect(follow).toEqual([
           { name: "readProgress", status: "ok", stepIndex: 0 },
@@ -439,6 +461,7 @@ test.describe("Shared week", () => {
     browser,
   }) => {
     test.setTimeout(480_000);
+    caseTiming = new HostedTiming();
     const page = await openPilot(browser, "shared", true);
     const today = Temporal.Now.plainDateISO(timeZone);
     const monday = today.subtract({ days: today.dayOfWeek - 1 });
@@ -446,6 +469,7 @@ test.describe("Shared week", () => {
     await logFromForm(page, "Walk", "20", start.toString());
     await logFromForm(page, "Dance", "45", start.add({ weeks: 1 }).toString());
     await logFromForm(page, "Stretch", "", today.toString());
+    caseTiming.ready();
     const request = `Compare my twelve weeks from ${start} through today, ${today}. Use one Markdown table with columns Dates, Known minutes, Status. Give one row per week, including empty weeks, with dates as YYYY-MM-DD to YYYY-MM-DD. Use a number in every Known minutes cell, including 0 for empty weeks, and write no activity logged in the Status cell for empty weeks. End this week's range at today and mark its Status as so far. After the table, put these two totals on their own lines using exactly these labels: Known minutes: <number> and Missing durations: <number>.`;
     async function check(reply: string, minutes: number) {
       const comparison = page
@@ -533,12 +557,14 @@ test.describe("Plan decisions", () => {
     browser,
   }) => {
     test.setTimeout(600_000);
+    caseTiming = new HostedTiming();
     const first = await openPilot(browser, "decisions");
     const second = await openPilot(browser, "decisions");
     const date = await logFromForm(first, "Dance", "25");
     const entry = await savedEntry(
       completedRow(await openWeek(first), date, "Dance", 25),
     );
+    caseTiming.ready();
     const today = Temporal.PlainDate.from(date);
     const monday = today.subtract({ days: today.dayOfWeek - 1 });
     const sunday = monday.add({ days: 6 });
@@ -656,7 +682,9 @@ test.describe("Plan decisions", () => {
     browser,
   }) => {
     test.setTimeout(480_000);
+    caseTiming = new HostedTiming();
     const page = await openPilot(browser, "decisions", true);
+    caseTiming.ready();
     const day = Temporal.Now.plainDateISO(timeZone);
     const plan = await proposal(
       page,
@@ -1034,7 +1062,9 @@ test.describe("Activity durations", () => {
     browser,
   }) => {
     test.setTimeout(600_000);
+    caseTiming = new HostedTiming();
     let page = await openPilot(browser, "duration");
+    caseTiming.ready();
     const today = Temporal.Now.plainDateISO(timeZone);
     const monday = today.subtract({ days: today.dayOfWeek + 6 });
     const wednesday = monday.add({ days: 2 });

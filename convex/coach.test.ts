@@ -1036,6 +1036,61 @@ test.each([
   ).rejects.toThrow("TURN_CLOSED");
 });
 
+test("null optional activity details are absent from the draft and confirmed entry", async () => {
+  const { send, turn, alice, t } = await setup();
+  const activity = { ...walk, minutes: 20 };
+  script(
+    {
+      name: log.name,
+      args: {
+        activities: [
+          { ...activity, start: null, intensity: null, notes: null },
+        ],
+      },
+    },
+    "Review.",
+  );
+  const { draft, receipts } = await send();
+  expect(draft?.activities).toStrictEqual([activity]);
+  expect(receipts).toEqual([]);
+  const saved = () => t.run(({ db }) => db.query("activities").unique());
+  expect(await saved()).toBeNull();
+  await alice.mutation(api.coachTurns.confirmActivities, {
+    ...turn,
+    activities: draft!.activities,
+  });
+  const entry = await saved();
+  expect(entry).toMatchObject(activity);
+  for (const field of ["start", "intensity", "notes"])
+    expect(entry).not.toHaveProperty(field);
+});
+
+test.each([
+  ["start", 12],
+  ["intensity", false],
+  ["notes", "  "],
+  ["plannedId", null],
+  ["minutes", "20"],
+] as const)(
+  "a malformed %s cannot authorize an activity save",
+  async (field, value) => {
+    const { send, turn, alice } = await setup();
+    script(
+      { name: log.name, args: { activities: [{ ...walk, [field]: value }] } },
+      "Review.",
+    );
+    const reply = await send();
+    expect(reply.failed).toBe(true);
+    expect(reply.draft).toBeUndefined();
+    await expect(
+      alice.mutation(api.coachTurns.confirmActivities, {
+        ...turn,
+        ...log.args,
+      }),
+    ).rejects.toThrow("TURN_CLOSED");
+  },
+);
+
 test("a malformed batch saves nothing and an interrupted generation discards the draft", async () => {
   const { send, turn, t, alice } = await setup();
   script(

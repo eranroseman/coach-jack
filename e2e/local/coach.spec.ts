@@ -1,0 +1,159 @@
+import { Temporal } from "@js-temporal/polyfill";
+import { expect, type Locator, type Page } from "@playwright/test";
+import { expireLocalConsent } from "../../scripts/local-consent.mts";
+import {
+  activityReceipts,
+  completedRow,
+  logFromForm,
+  openWeek,
+  saveReviewedActivities,
+} from "../fixtures/record";
+import { reportedNumber } from "../progressReply";
+import { local, startRecord, timeZone } from "./app";
+
+const composer = (page: Page) => page.getByRole("textbox", { name: "Message" });
+const draft = (page: Page) =>
+  page.getByRole("region", { name: "Activity log draft" });
+const coach = (page: Page) =>
+  page.getByRole("link", { name: "Coach", exact: true }).click();
+
+async function send(page: Page, message: string) {
+  const replies = page.getByRole("log").locator('[data-author="assistant"]');
+  const count = await replies.count();
+  await composer(page).fill(message);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(replies).toHaveCount(count + 1);
+  return replies.nth(count);
+}
+
+local(
+  "a reviewed draft saves only edited activities once",
+  async ({ signInAs }) => {
+    const page = await signInAs("draft");
+    await startRecord(page);
+    const today = Temporal.Now.plainDateISO(timeZone).toString();
+    await send(page, `Draft activities for ${today}`);
+    const editor = draft(page);
+    await expect(editor.getByLabel("Activity type")).toHaveValue("Walk");
+    await expect(editor.getByLabel("Date")).toHaveValue(today);
+    const minutes = editor.getByLabel("Minutes (optional)");
+    await expect(minutes).toHaveValue("20");
+    await minutes.fill("25");
+    await expect(activityReceipts(page)).toHaveCount(0);
+    const completed = (await openWeek(page)).getByRole("region", {
+      name: "Completed activities",
+    });
+    await expect(completed.getByText("No activity logged")).toBeVisible();
+    await coach(page);
+    await expect(minutes).toHaveValue("25");
+    await saveReviewedActivities(page, 1);
+    await expect(editor).toHaveCount(0);
+    const week = await openWeek(page);
+    await expect(completed.getByRole("listitem")).toHaveCount(1);
+    await expect(completedRow(week, today, "Walk", 25)).toHaveCount(1);
+  },
+);
+
+local(
+  "a consent change pauses coaching until renewal in another session",
+  async ({ signInAs }) => {
+    const first = await signInAs("consent");
+    await startRecord(first);
+    const second = await signInAs("consent");
+    await expect(composer(second)).toBeEditable();
+    const actions: string[] = [];
+    for (const page of [first, second]) {
+      page.on("console", (event) => {
+        const marker =
+          /\[CONVEX A\(coach:(sendTurn|continueAfterSave)\)\] \[LOG\].*COACH_ACCEPTANCE_TOOLS/.exec(
+            event.text(),
+          );
+        if (marker) actions.push(marker[1]);
+      });
+    }
+    const today = Temporal.Now.plainDateISO(timeZone).toString();
+    const reply = await send(
+      first,
+      `Draft activities for ${today} and show progress ${today} through ${today}`,
+    );
+    await expect(draft(first)).toBeVisible();
+    await expireLocalConsent();
+    for (const page of [first, second]) {
+      await expect(
+        page.getByRole("heading", { name: "Review your chat settings" }),
+      ).toBeVisible();
+      await expect(composer(page)).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Send" })).toHaveCount(0);
+    }
+    await saveReviewedActivities(first, 1);
+    await expect(
+      completedRow(await openWeek(second), today, "Walk", 20),
+    ).toHaveCount(1);
+    await coach(second);
+    await expect.poll(() => actions).toEqual(["sendTurn"]);
+    await second
+      .getByRole("button", { name: "Agree and continue chatting" })
+      .click();
+    for (const page of [first, second])
+      await expect(composer(page)).toBeEditable();
+    await expect(await send(first, "Check consent")).toContainText(
+      "Consent check complete.",
+    );
+    await expect(reply).toBeVisible();
+    await expect(reply).not.toHaveAttribute("data-continuation", "complete");
+    await expect.poll(() => actions).toEqual(["sendTurn", "sendTurn"]);
+  },
+);
+
+local(
+  "progress reflects saved minutes across weeks and an empty week",
+  async ({ signInAs }) => {
+    const page = await signInAs("progress");
+    await startRecord(page);
+    const today = Temporal.Now.plainDateISO(timeZone);
+    const start = today.subtract({ days: today.dayOfWeek - 1, weeks: 11 });
+    await logFromForm(page, "Walk", "20", start.toString());
+    await logFromForm(page, "Dance", "45", start.add({ weeks: 1 }).toString());
+    await logFromForm(page, "Stretch", "", today.toString());
+    await coach(page);
+
+    async function checkProgress(reply: Locator, added: number) {
+      const table = reply.getByRole("table");
+      await expect(table.getByRole("columnheader")).toHaveText([
+        "Dates",
+        "Known minutes",
+        "Status",
+      ]);
+      const labels: string[] = [];
+      const cells: string[] = [];
+      for (let week = 0; week < 12; week++) {
+        const first = start.add({ weeks: week });
+        const last = week === 11 ? today : first.add({ days: 6 });
+        labels.push(`${first} to ${last}`);
+        if (week < 2) cells.push(week === 0 ? "20" : "45", "activity logged");
+        else if (week === 11) cells.push(String(added), "so far");
+        else cells.push("0", "no activity logged");
+      }
+      await expect(table.getByRole("rowheader")).toHaveText(labels);
+      await expect(table.getByRole("cell")).toHaveText(cells);
+      const answer = await reply.innerText();
+      expect(reportedNumber(answer, "Known minutes", 65 + added)).toBe(true);
+      expect(reportedNumber(answer, "Missing durations", 1)).toBe(true);
+    }
+
+    const range = `${start} through ${today}`;
+    await checkProgress(await send(page, `Show progress ${range}`), 0);
+    const reviewed = await send(
+      page,
+      `Draft activities for ${today} and show progress ${range}`,
+    );
+    await expect(reviewed.getByRole("table")).toHaveCount(0);
+    await draft(page).getByLabel("Minutes (optional)").fill("10");
+    await saveReviewedActivities(page, 1);
+    await expect(reviewed).toHaveAttribute("data-continuation", "complete");
+    await checkProgress(reviewed, 10);
+    await expect(
+      completedRow(await openWeek(page), today.toString(), "Walk", 10),
+    ).toHaveCount(1);
+  },
+);

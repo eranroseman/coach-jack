@@ -41,6 +41,9 @@ import type { Turn } from "./turnAccess";
 import type { readCoachWeek } from "./weekly";
 
 const text = z.string().trim().min(1);
+const optionalDraftText = text
+  .nullish()
+  .transform((value) => value ?? undefined);
 const minutes = z.number().int().positive();
 const planned = z.object({
   type: text,
@@ -243,9 +246,9 @@ function coachTools(
               type: text,
               date: text,
               minutes: minutes.nullable(),
-              start: text.optional(),
-              intensity: text.optional(),
-              notes: text.optional(),
+              start: optionalDraftText,
+              intensity: optionalDraftText,
+              notes: optionalDraftText,
             }),
           )
           .min(1),
@@ -384,10 +387,19 @@ function gatewayOptions(
       data_collection: "deny",
       allow_fallbacks: false,
     };
-    const response = await fetch(input, {
+    const options = {
       ...init,
       body: JSON.stringify({ ...request, provider }),
-    });
+    };
+    const finish =
+      evidence &&
+      coachToolEvidence.onGatewayStart?.(evidence.sequence, evidence.phase);
+    let response: Response;
+    try {
+      response = await fetch(input, options);
+    } finally {
+      finish?.();
+    }
     if (!response.ok && evidence)
       coachToolEvidence.onGatewayFailure?.(
         evidence.sequence,

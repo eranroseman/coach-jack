@@ -1,0 +1,158 @@
+import { z } from "zod";
+
+// Only the disposable local copy of coach.ts imports this transport. The SDK
+// still executes the real tools, including reads after a reviewed save.
+const request = z.object({
+  model: z.literal("fictional/local"),
+  messages: z.array(
+    z.object({
+      role: z.string(),
+      content: z.string().nullish(),
+      tool_call_id: z.string().optional(),
+    }),
+  ),
+  tools: z
+    .array(z.object({ function: z.object({ name: z.string() }) }))
+    .default([]),
+});
+const progress = z.object({
+  knownMinutes: z.number(),
+  missingDurations: z.number(),
+  weeks: z
+    .array(
+      z.object({
+        start: z.iso.date(),
+        end: z.iso.date(),
+        totalActivities: z.number(),
+        knownMinutes: z.number(),
+        open: z.boolean(),
+      }),
+    )
+    .min(1),
+});
+
+function table(result: z.infer<typeof progress>) {
+  return [
+    "| Dates | Known minutes | Status |",
+    "| --- | --- | --- |",
+    ...result.weeks.map((row) => {
+      const status = row.totalActivities
+        ? row.open
+          ? "so far"
+          : "activity logged"
+        : row.open
+          ? "no activity logged so far"
+          : "no activity logged";
+      return `| ${row.start} to ${row.end} | ${row.knownMinutes} | ${status} |`;
+    }),
+    "",
+    `Known minutes: ${result.knownMinutes}  `,
+    `Missing durations: ${result.missingDurations}`,
+  ].join("\n");
+}
+
+const date = String.raw`(\d{4}-\d\d-\d\d)`;
+const dates = `${date} through ${date}`;
+const draftRequest = new RegExp(
+  `^Draft activities for ${date}(?: and show progress ${dates})?$`,
+);
+const progressRequest = new RegExp(`^Show progress ${dates}$`);
+
+function step({ messages, tools }: z.infer<typeof request>) {
+  const last = messages.at(-1);
+  if (!last?.content) return;
+  // Each supported turn has at most one tool call, followed by its result.
+  const user = last.role === "tool" ? messages.at(-3) : last;
+  if (user?.role !== "user" || !user.content) return;
+  if (
+    user.content === "Check consent" &&
+    messages.length === 2 &&
+    messages[0].role === "system"
+  )
+    return "Consent check complete.";
+
+  const draft = draftRequest.exec(user.content);
+  const range = draft?.[2]
+    ? draft.slice(2)
+    : progressRequest.exec(user.content)?.slice(1);
+  const read = range && {
+    name: "readProgress",
+    args: { start: range[0], end: range[1] },
+  };
+  const names = tools.map((tool) => tool.function.name);
+  if (last.role === "tool") {
+    const result = JSON.parse(last.content);
+    if (
+      draft &&
+      last.tool_call_id === "draftActivities" &&
+      result.reviewPending === true
+    )
+      return "Review the activity.";
+    if (read && last.tool_call_id === "readProgress")
+      return table(progress.parse(result));
+    return;
+  }
+  if (draft && names.includes("draftActivities")) {
+    return {
+      name: "draftActivities",
+      args: {
+        // The hosted gateway returned null for an unspecified intensity.
+        activities: [
+          { date: draft[1], type: "Walk", minutes: 20, intensity: null },
+        ],
+        reads: read ? [read] : [],
+      },
+    };
+  }
+  if (read && names.includes("readProgress")) return read;
+}
+
+function completion(body: z.infer<typeof request>) {
+  const reply = step(body);
+  if (!reply) return;
+  const message =
+    typeof reply === "string"
+      ? { content: reply }
+      : {
+          content: null,
+          tool_calls: [
+            {
+              id: reply.name,
+              type: "function",
+              function: {
+                name: reply.name,
+                arguments: JSON.stringify(reply.args),
+              },
+            },
+          ],
+        };
+  return Response.json({
+    id: "local",
+    model: body.model,
+    created: 0,
+    object: "chat.completion",
+    choices: [
+      {
+        index: 0,
+        message: { role: "assistant", ...message },
+        finish_reason: typeof reply === "string" ? "stop" : "tool_calls",
+      },
+    ],
+  });
+}
+
+export const scriptedFetch: typeof fetch = async (input, init) => {
+  try {
+    if (
+      String(input) === "https://ai-gateway.kilo.ai/api/v1/chat/completions" &&
+      init?.method === "POST" &&
+      typeof init.body === "string"
+    ) {
+      const response = completion(request.parse(JSON.parse(init.body)));
+      if (response) return response;
+    }
+  } catch {
+    // Never surface request or tool result contents.
+  }
+  throw new Error("Unsupported local Coach request");
+};

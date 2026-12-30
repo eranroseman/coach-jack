@@ -5,6 +5,7 @@ import type { CoachEvidence } from "./coachEvidenceTypes";
 import { coachToolEvidence as pilotToolEvidence } from "./pilotToolEvidence";
 
 export const coachToolEvidence: CoachEvidence = {
+  onGatewayStart: pilotToolEvidence.onGatewayStart,
   onGatewayFailure: pilotToolEvidence.onGatewayFailure,
   onTurn: pilotToolEvidence.onTurn,
   onReserve: expectTurn,

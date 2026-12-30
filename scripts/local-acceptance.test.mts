@@ -1,12 +1,47 @@
 // @vitest-environment node
 import { execFile } from "node:child_process";
-import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { expect, test } from "vitest";
-import { localConvexTarget, withLocalServices } from "./local-acceptance.mts";
+import {
+  localConvexTarget,
+  withLocalServices,
+  stageLocalCoach,
+} from "./local-acceptance.mts";
+
+test("only the local smoke copy uses the scripted gateway and consent fixture", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "coach-local-staging-"));
+  try {
+    const source = await readFile("convex/coach.ts", "utf8");
+    expect(source).not.toContain("scriptedCoach");
+    await mkdir(join(directory, "convex"));
+    const staged = join(directory, "convex/coach.ts");
+    await writeFile(staged, source);
+    await stageLocalCoach(directory);
+    expect(await readFile(staged, "utf8")).toContain("scriptedFetch as fetch");
+    for (const file of ["scriptedCoach.ts", "localFixtures.ts"]) {
+      expect(await readFile(join(directory, "convex", file), "utf8")).toBe(
+        await readFile(join("scripts/local-acceptance", file), "utf8"),
+      );
+      await expect(
+        readFile(join("scripts/hosted-acceptance/convex", file)),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test("selects an anonymous loopback Convex deployment", () => {
   expect(
@@ -63,10 +98,16 @@ test("validates browser reports and tears down when provisioning is interrupted"
   let backendArgs: string[] | undefined;
   let backendPort: number | undefined;
   let stalledResponseReleased = false;
-  let cancelHarness: (() => void) | undefined;
-  let cancelWhenReady = false;
+  let cancelHarness: (() => boolean) | undefined;
+  let cancelledAtStall = false;
   const recorder = createServer(async (request, response) => {
     if (request.url === "/api/query") {
+      // The recorder starts before the child. A real backend cannot answer
+      // the viewer query until it is listening on its own port.
+      if (backendPort === undefined) {
+        response.writeHead(503).end();
+        return;
+      }
       response.end(
         JSON.stringify({ status: "success", value: { status: "signedOut" } }),
       );
@@ -77,11 +118,9 @@ test("validates browser reports and tears down when provisioning is interrupted"
     if (request.url === "/browser") childEnv = JSON.parse(body);
     if (request.url === "/backend") {
       ({ args: backendArgs, port: backendPort } = JSON.parse(body));
-      if (cancelWhenReady) cancelHarness?.();
     }
     if (request.url === "/stall") {
-      cancelWhenReady = true;
-      if (backendPort !== undefined) cancelHarness?.();
+      cancelledAtStall = cancelHarness?.() ?? false;
       const fallback = setTimeout(() => {
         stalledResponseReleased = true;
         response.end("fixture fallback");
@@ -111,6 +150,7 @@ test("validates browser reports and tears down when provisioning is interrupted"
       "scripts/local-acceptance.mts",
       "scripts/hosted-acceptance-report.mts",
       "e2e/fixtures/hostedDiagnostics.ts",
+      "e2e/fixtures/hostedTiming.ts",
     ]) {
       await cp(path, join(fixture, path));
     }
@@ -214,6 +254,7 @@ test("validates browser reports and tears down when provisioning is interrupted"
     `,
     );
     const runHarness = (stage: string, ...cases: string[]) => {
+      backendPort = undefined;
       const running = promisify(execFile)(
         process.execPath,
         [harness, join(fixture, stage), ...cases],
@@ -249,9 +290,9 @@ test("validates browser reports and tears down when provisioning is interrupted"
     expect(complete.log).toContain("passed one case");
     expect(complete.log).not.toContain(fictionalPassword);
 
-    backendPort = undefined;
     const cancelled = await runHarness("cancelled", "one case");
     expect(cancelled.exitCode).toBe(1);
+    expect(cancelledAtStall).toBe(true);
     expect(backendPort).toBeDefined();
     await expect(fetch(`http://127.0.0.1:${backendPort}`)).rejects.toThrow();
     expect(stalledResponseReleased).toBe(false);

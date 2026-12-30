@@ -1,6 +1,12 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  readFile,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,10 +19,35 @@ import { assessBrowserCases } from "./hosted-acceptance-report.mts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const failure = "Local acceptance did not pass.";
-const personas = { alice: "alice", bob: "bob", uninvited: "uninvited" };
+const personas = {
+  alice: "alice",
+  bob: "bob",
+  uninvited: "uninvited",
+  draft: "alice",
+  consent: "alice",
+  progress: "alice",
+};
 type Account = { username: string; password: string };
 type Stop = () => Promise<void>;
 type RegisterStop = (stop: Stop) => void;
+
+// Shadow fetch only inside the temporary Coach module. No build flag or
+// deployment setting can enable the scripted transport on the real app.
+export async function stageLocalCoach(directory: string) {
+  const convex = join(directory, "convex");
+  const coach = join(convex, "coach.ts");
+  const source = await readFile(coach, "utf8");
+  for (const file of ["scriptedCoach.ts", "localFixtures.ts"]) {
+    await copyFile(
+      join(root, "scripts/local-acceptance", file),
+      join(convex, file),
+    );
+  }
+  await writeFile(
+    coach,
+    `import { scriptedFetch as fetch } from "./scriptedCoach";\n${source}`,
+  );
+}
 
 export function localConvexTarget(envFile: string): {
   deployment: string;
@@ -247,6 +278,8 @@ export async function runLocalAcceptance({
         [
           "AUTH_GOOGLE_CLIENT_ID=000000000000-acceptance.apps.googleusercontent.com",
           "AUTH_GOOGLE_CLIENT_SECRET=fictional-acceptance-client",
+          "COACH_MODEL=fictional/local",
+          "KILO_API_KEY=fictional-local",
         ].join("\n"),
       );
       await runConvex("env", "set", "--from-file", settings);
@@ -266,14 +299,12 @@ export async function runLocalAcceptance({
       );
       register(backend.stop);
       await waitForViewer(cloudUrl, backend.running, signal);
+      const profiles: { userId: string; username: string }[] = [];
       const accounts = await provisionAccounts(
         cloudUrl,
-        (userId, username) =>
-          runConvex(
-            "run",
-            "acceptanceAuth:setFixtureEmail",
-            JSON.stringify({ userId, username }),
-          ),
+        async (userId, username) => {
+          profiles.push({ userId, username });
+        },
         personas,
         (input, options) =>
           fetch(input, {
@@ -282,13 +313,11 @@ export async function runLocalAcceptance({
             signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
           }),
       );
-      for (const { username } of [accounts.alice, accounts.bob]) {
-        await runConvex(
-          "run",
-          "pilot:setInvite",
-          JSON.stringify({ email: `${username}@example.test`, enabled: true }),
-        );
-      }
+      await runConvex(
+        "run",
+        "localFixtures:initialize",
+        JSON.stringify({ profiles }),
+      );
 
       await runChild(
         "npm",
@@ -329,6 +358,7 @@ export async function runLocalAcceptance({
           PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
           PLAYWRIGHT_JSON_OUTPUT_FILE: report,
           LOCAL_ACCEPTANCE_BASE_URL: `http://127.0.0.1:${address.port}`,
+          LOCAL_ACCEPTANCE_CLOUD_URL: cloudUrl,
           LOCAL_ACCEPTANCE_ACCOUNTS: JSON.stringify(accounts),
         },
         signal,

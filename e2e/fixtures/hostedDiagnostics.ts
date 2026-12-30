@@ -26,6 +26,31 @@ const callSchema = z.object({
     "error",
     "no_result",
   ]),
+  draftIssue: z
+    .object({
+      field: z.enum([
+        "activities",
+        "type",
+        "date",
+        "minutes",
+        "plannedId",
+        "start",
+        "intensity",
+        "notes",
+        "reads",
+        "input",
+      ]),
+      kind: z.enum([
+        "missing",
+        "null",
+        "string",
+        "number",
+        "boolean",
+        "array",
+        "object",
+      ]),
+    })
+    .optional(),
 });
 
 const markerFields = { sequence: z.number().int() };

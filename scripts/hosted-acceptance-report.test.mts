@@ -1,5 +1,107 @@
 import { expect, test } from "vitest";
+import { HostedTiming } from "../e2e/fixtures/hostedTiming.ts";
 import { assessBrowserCases } from "./hosted-acceptance-report.mjs";
+
+test("overlapping reply waits count once, while observed model fetch times add up", () => {
+  let now = 100;
+  const timing = new HostedTiming(() => now);
+  now += 10;
+  timing.ready();
+  now += 4;
+  const first = timing.waitForReply(1, "initial");
+  now += 5;
+  const second = timing.waitForReply(2, "initial");
+  now += 15;
+  first.observe({ sequence: 1, phase: "initial", durationMs: 12 });
+  first.observe({ sequence: 1, phase: "initial", durationMs: 5 });
+  first.finish();
+  now += 10;
+  second.observe({ sequence: 2, phase: "initial", durationMs: 20 });
+  second.finish();
+  now += 11;
+  const continuation = timing.waitForReply(2, "continuation");
+  continuation.observe({ sequence: 2, phase: "initial", durationMs: 99 });
+  continuation.observe({ sequence: 1, phase: "continuation", durationMs: 99 });
+  continuation.observe({ sequence: 2, phase: "continuation", durationMs: -1 });
+  now += 7;
+  expect(timing.snapshot()).toEqual({
+    setupMs: 10,
+    uiMs: 15,
+    replyWaitMs: 37,
+    gatewayFetchMs: 37,
+    gatewayCalls: 3,
+    repliesTimed: 2,
+    replies: 3,
+  });
+  continuation.observe({ sequence: 2, phase: "continuation", durationMs: 6 });
+  continuation.finish();
+  expect(timing.snapshot()).toMatchObject({
+    gatewayFetchMs: 43,
+    gatewayCalls: 4,
+    repliesTimed: 3,
+  });
+});
+
+test.each(["passed", "timedOut"])(
+  "only numeric case timings are displayed on a %s pilot run, outside the evidence",
+  (status) => {
+    const timing = {
+      setupMs: 10,
+      uiMs: 15,
+      replyWaitMs: 30,
+      gatewayFetchMs: 45,
+      gatewayCalls: 3,
+      repliesTimed: 2,
+      replies: 2,
+    };
+    const report = (metrics: object) =>
+      assessBrowserCases(
+        [
+          {
+            specs: [
+              {
+                title: "week",
+                file: "pilot.spec.ts",
+                tests: [
+                  {
+                    results: [
+                      {
+                        status,
+                        duration: 60,
+                        annotations: [
+                          metrics,
+                          { ...metrics, uiMs: "fixture-private" },
+                          { ...metrics, gatewayFetchMs: -1 },
+                          { ...metrics, reply: "fixture-private" },
+                        ].map((value) => ({
+                          type: "coach-timing",
+                          description: JSON.stringify(value),
+                        })),
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        ["week"],
+      );
+    const result = report(timing);
+    expect(result.cases).toEqual([{ id: "week", status, durationMs: 60 }]);
+    expect(result.passed).toBe(status === "passed");
+    expect(result.lines).toEqual([
+      `${status} week 60ms`,
+      "  Case timing setup=10ms ui_other=15ms reply_wait=30ms observed_gateway_fetch_sum=45ms calls=3 replies_with_timing=2/2",
+    ]);
+    expect(
+      report({ ...timing, gatewayFetchMs: 0, gatewayCalls: 0, repliesTimed: 0 })
+        .lines[1],
+    ).toContain(
+      "observed_gateway_fetch_sum=unknown calls=unknown replies_with_timing=0/2",
+    );
+  },
+);
 
 test("the hosted report preserves only the redacted save evidence from a failed case", () => {
   const evidence = "reply=complete receipts=0 rows=1/unknown";
@@ -108,12 +210,32 @@ test("a failed pilot case reports ordered tool statuses and proposal state witho
                             name: "draftActivities",
                             status: "invalid_call",
                             stepIndex: 0,
+                            draftIssue: {
+                              field: "minutes",
+                              kind: "string",
+                              value: "fixture-private minutes",
+                            },
                             error: "fixture-private SDK error",
                           },
                           {
                             name: "draftActivities",
                             status: "ok",
                             stepIndex: 1,
+                          },
+                        ],
+                      }),
+                      observation({
+                        stage: "shared-week-review",
+                        phase: "initial",
+                        calls: [
+                          {
+                            name: "draftActivities",
+                            status: "invalid_call",
+                            stepIndex: 0,
+                            draftIssue: {
+                              field: "fixture-private",
+                              kind: "string",
+                            },
                           },
                         ],
                       }),
@@ -166,7 +288,7 @@ test("a failed pilot case reports ordered tool statuses and proposal state witho
     "failed 45-minute week 42ms",
     `  Coach diagnostic ${stage} initial calls=readWeek:ok@0,offer:unavailable@1`,
     "  Coach diagnostic twelve-week-review continuation calls=readProgress:invalid_continuation@0",
-    "  Coach diagnostic shared-week-review initial calls=draftActivities:invalid_call@0,draftActivities:ok@1",
+    "  Coach diagnostic shared-week-review initial calls=draftActivities:invalid_call@0 minutes=string,draftActivities:ok@1",
     "  Coach diagnostic twelve-week-partial initial calls=missing gateway_http=429",
     `  Coach diagnostic ${stage} proposal=substitution`,
   ]);
