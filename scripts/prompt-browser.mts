@@ -159,7 +159,7 @@ export class Scenario {
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await expect(replies).toHaveCount(count + 1, { timeout: 120000 });
     const answer = async () =>
-      (await replies.last().textContent())?.replace(/^Coach Jack/, "").trim();
+      (await replies.last().innerText()).replace(/^Coach Jack/, "").trim();
     let assistant = await answer();
     const user = (
       await log.locator('[data-author="user"]').last().textContent()

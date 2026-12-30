@@ -10,6 +10,7 @@ import {
 import type { RecordId } from "../convex/records";
 import { useConversation } from "./useConversation";
 import { ActivityLogDraft } from "./ActivityLogDraft";
+import { CoachReply } from "./CoachReply";
 import "./Coach.css";
 
 const ProposalCard = lazy(() =>
@@ -292,14 +293,7 @@ function Conversation({
                 }
               >
                 {entry.reply !== undefined && (
-                  <p
-                    className="message"
-                    data-author="assistant"
-                    data-continuation={entry.continued ? "complete" : undefined}
-                  >
-                    <strong>Coach Jack</strong>
-                    {entry.reply}
-                  </p>
+                  <CoachReply reply={entry.reply} continued={entry.continued} />
                 )}
                 {receiptsByTurn
                   .get(entry.id)

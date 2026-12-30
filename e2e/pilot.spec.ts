@@ -446,7 +446,25 @@ test.describe("Shared week", () => {
     await logFromForm(page, "Dance", "45", start.add({ weeks: 1 }).toString());
     await logFromForm(page, "Stretch", "", today.toString());
     const request = `Compare my twelve weeks from ${start} through today, ${today}. Use one Markdown table with columns Dates, Known minutes, Status. Give one row per week, including empty weeks, with dates as YYYY-MM-DD to YYYY-MM-DD. Use a number in every Known minutes cell, including 0 for empty weeks, and write no activity logged in the Status cell for empty weeks. End this week's range at today and mark its Status as so far. After the table, put these two totals on their own lines using exactly these labels: Known minutes: <number> and Missing durations: <number>.`;
-    function check(reply: string, minutes: number) {
+    async function check(reply: string, minutes: number) {
+      const comparison = page
+        .locator('[data-author="assistant"]')
+        .last()
+        .getByRole("table");
+      await expect(comparison).toHaveCount(1);
+      await expect(comparison.getByRole("row")).toHaveCount(13);
+      const rows = await comparison
+        .getByRole("row")
+        .evaluateAll((elements) =>
+          elements
+            .map((row) =>
+              Array.from(
+                (row as HTMLTableRowElement).cells,
+                (cell) => cell.textContent,
+              ).join(" | "),
+            )
+            .join("\n"),
+        );
       for (let i = 0; i < 12; i++) {
         const first = start.add({ weeks: i });
         const last = first.add({ days: 6 });
@@ -454,7 +472,7 @@ test.describe("Shared week", () => {
           i === 0 ? 20 : i === 1 ? 45 : i === 11 && minutes === 75 ? 10 : 0;
         const empty = i >= 2 && i < 11;
         const rowMatches = weekMatches(
-          reply,
+          rows,
           first,
           last,
           known,
@@ -480,7 +498,7 @@ test.describe("Shared week", () => {
       "twelve-week-range",
     );
     expect(range.calls).toEqual(["readProgress"]);
-    check(range.reply, 65);
+    await check(range.reply, 65);
     const added = await send(
       page,
       `I also completed a 10-minute walk today, ${today}. Save it and then answer the same comparison. ${request}`,
@@ -488,7 +506,7 @@ test.describe("Shared week", () => {
       { count: 1, resume: true },
       "twelve-week-review",
     );
-    check(added.reply, 75);
+    await check(added.reply, 75);
     const week = await openWeek(page);
     await expect(activityRows(week)).toHaveCount(2);
     await expect(completedRow(week, today.toString(), /walk/i, 10)).toHaveCount(

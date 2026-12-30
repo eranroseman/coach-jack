@@ -1,34 +1,45 @@
 // @vitest-environment happy-dom
+import type { UsePaginatedQueryResult } from "convex/react";
 import { act } from "react";
 import { getFunctionName } from "convex/server";
 import { ConvexError } from "convex/values";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, test, vi } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { api } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
-import type { WeekSummary } from "../convex/weekly";
+import type { CompletedActivity, WeekOverview } from "../convex/weekly";
 import { ThisWeek, WeekDetails } from "./ThisWeek";
 
 const { useQuery, useMutation, usePaginatedQuery } = vi.hoisted(() => ({
   useQuery: vi.fn(),
   useMutation: vi.fn(),
-  usePaginatedQuery: vi.fn<
-    () => { results: unknown[]; status: string; loadMore: () => void }
-  >(() => ({
-    results: [],
-    status: "Exhausted",
-    loadMore: vi.fn(),
-  })),
+  usePaginatedQuery:
+    vi.fn<
+      (
+        operation: Parameters<typeof getFunctionName>[0],
+        args: "skip" | { week: string },
+      ) => { results: unknown[]; status: string; loadMore: (n: number) => void }
+    >(),
 }));
 vi.mock("convex/react", () => ({ useQuery, useMutation, usePaginatedQuery }));
 
-const empty: WeekSummary = {
+const emptyPage: UsePaginatedQueryResult<never> = {
+  results: [],
+  status: "Exhausted",
+  isLoading: false,
+  loadMore: vi.fn(),
+};
+
+beforeEach(() => {
+  usePaginatedQuery.mockReset().mockReturnValue(emptyPage);
+});
+
+const empty: WeekOverview = {
   week: "2026-W51",
   start: "2026-12-14",
   end: "2026-12-20",
   open: true,
-  activities: [],
   planned: [],
   rescheduled: [],
   counts: { fulfilled: 0, partial: 0, skipped: 0, unknown: 0 },
@@ -48,8 +59,88 @@ function deferred() {
 }
 
 test("an empty week shows its empty state", () => {
-  const html = renderToStaticMarkup(<WeekDetails summary={empty} />);
+  const html = renderToStaticMarkup(
+    <WeekDetails summary={empty} activityPage={emptyPage} />,
+  );
   expect(html).toContain("No activity logged");
+});
+
+test("activity pages preserve the complete totals and the final page retains keyboard position", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const loadMore = vi.fn();
+  const summary = {
+    ...empty,
+    totalActivities: 2,
+    activeDays: 1,
+    knownMinutes: 40,
+  };
+  const activities: CompletedActivity[] = ["Walk", "Dance"].map((type) => ({
+    id: type as Id<"activities">,
+    entryLabel: type,
+    type,
+    date: empty.start,
+    minutes: 20,
+    version: 1,
+  }));
+  const render = (activityPage: UsePaginatedQueryResult<CompletedActivity>) =>
+    act(async () =>
+      root.render(
+        <WeekDetails summary={summary} activityPage={activityPage} />,
+      ),
+    );
+  const section = () =>
+    container.querySelector('section[aria-labelledby="week-completed"]')!;
+
+  expect(
+    renderToStaticMarkup(
+      <WeekDetails
+        summary={empty}
+        activityPage={{ ...emptyPage, results: activities.slice(0, 1) }}
+      />,
+    ),
+  ).not.toContain("No activity logged");
+
+  try {
+    await render({
+      results: activities.slice(0, 1),
+      status: "CanLoadMore",
+      isLoading: false,
+      loadMore,
+    });
+    expect(section().textContent).toContain("40 minutes logged");
+    expect(section().textContent).toContain("2 activities across 1 day");
+    expect(section().querySelectorAll("li")).toHaveLength(1);
+    const button = section().querySelector("button")!;
+    button.focus();
+    await act(async () => button.click());
+    expect(loadMore).toHaveBeenCalledOnce();
+    expect(loadMore).toHaveBeenCalledWith(20);
+    await render({
+      results: activities.slice(0, 1),
+      status: "LoadingMore",
+      isLoading: true,
+      loadMore,
+    });
+    expect(document.activeElement).toBe(button);
+    await render({
+      results: activities,
+      status: "Exhausted",
+      isLoading: false,
+      loadMore,
+    });
+    const rows = section().querySelectorAll("li");
+    expect(rows).toHaveLength(2);
+    expect(document.activeElement).toBe(rows[1]);
+    expect(section().textContent).toContain("40 minutes logged");
+    expect(section().textContent).toContain("2 activities across 1 day");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
 });
 
 test("the Coach planning action follows the selected week's plan", async () => {
@@ -129,13 +220,15 @@ test("the admitted view refreshes at local midnight and after returning to the t
     await act(async () =>
       root.render(<ThisWeek recordId={recordId} timeZone="America/Chicago" />),
     );
-    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.get, {
+    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
+      recordId,
       week: "2026-W51",
       asOf: "2026-12-20",
     });
 
     await act(async () => vi.advanceTimersByTime(1000));
-    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.get, {
+    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
+      recordId,
       week: "2026-W52",
       asOf: "2026-12-21",
     });
@@ -144,7 +237,8 @@ test("the admitted view refreshes at local midnight and after returning to the t
     await act(async () =>
       document.dispatchEvent(new Event("visibilitychange")),
     );
-    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.get, {
+    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
+      recordId,
       week: "2026-W52",
       asOf: "2026-12-22",
     });
@@ -262,7 +356,8 @@ test("a direct log keeps its shown date and retry through the start of a new wee
     expect(date.value).toBe("2026-12-20");
     await act(async () => vi.advanceTimersByTime(1000));
     expect(date.value).toBe("2026-12-20");
-    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.get, {
+    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
+      recordId,
       week: "2026-W51",
       asOf: "2026-12-21",
     });
@@ -305,12 +400,17 @@ test("a completed activity opens prefilled editing and can be removed only after
   const remove = vi.fn().mockResolvedValue({ activityId, status: "removed" });
   const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
   vi.stubGlobal("confirm", confirm);
-  useQuery.mockReturnValue({
-    ...empty,
-    activities: [
-      { id: activityId, entryLabel: "Entry #1", version: 3, ...activity },
-    ],
-  });
+  useQuery.mockReturnValue({ ...empty, totalActivities: 1 });
+  usePaginatedQuery.mockImplementation((operation) =>
+    getFunctionName(operation) === "weekly:listActivities"
+      ? {
+          ...emptyPage,
+          results: [
+            { id: activityId, entryLabel: "Entry #1", version: 3, ...activity },
+          ],
+        }
+      : emptyPage,
+  );
   useMutation.mockImplementation((operation) =>
     getFunctionName(operation) === "activities:correct" ? correct : remove,
   );
@@ -399,7 +499,12 @@ test("a pending edit or removal protects the open activity draft", async () => {
     .mockResolvedValue(undefined);
   const remove = vi.fn().mockReturnValue(removal.promise);
   vi.stubGlobal("confirm", () => true);
-  useQuery.mockReturnValue({ ...empty, activities: [walk, dance] });
+  useQuery.mockReturnValue({ ...empty, totalActivities: 2 });
+  usePaginatedQuery.mockImplementation((operation) =>
+    getFunctionName(operation) === "weekly:listActivities"
+      ? { ...emptyPage, results: [walk, dance] }
+      : emptyPage,
+  );
   useMutation.mockImplementation((operation) =>
     getFunctionName(operation) === "activities:correct" ? correct : remove,
   );
@@ -494,7 +599,13 @@ test("a stale draft keeps its version until the person reopens the latest entry"
   const render = (activity: typeof original, active = true) =>
     act(async () => {
       useQuery.mockReturnValue(
-        active ? { ...empty, activities: [activity] } : undefined,
+        active ? { ...empty, totalActivities: 1 } : undefined,
+      );
+      usePaginatedQuery.mockImplementation((operation, args) =>
+        getFunctionName(operation) === "weekly:listActivities" &&
+        args !== "skip"
+          ? { ...emptyPage, results: [activity] }
+          : emptyPage,
       );
       root.render(
         <ThisWeek
@@ -519,7 +630,7 @@ test("a stale draft keeps its version until the person reopens the latest entry"
     await click("Edit");
     input("minutes").value = "12";
     await render(latest, false);
-    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.get, "skip");
+    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, "skip");
     expect(input("minutes").value).toBe("12");
     await render(latest);
     expect(input("minutes").value).toBe("12");
@@ -561,7 +672,14 @@ test("Monday lets the person edit and remove Sunday's entry and return to this w
     minutes: 10,
   };
   useQuery.mockImplementation((_, { week }) =>
-    week === empty.week ? { ...empty, activities: [entry] } : empty,
+    week === empty.week ? { ...empty, totalActivities: 1 } : empty,
+  );
+  usePaginatedQuery.mockImplementation((operation, args) =>
+    getFunctionName(operation) === "weekly:listActivities" &&
+    args !== "skip" &&
+    args.week === empty.week
+      ? { ...emptyPage, results: [entry] }
+      : emptyPage,
   );
   const correct = vi.fn();
   const remove = vi.fn();
@@ -587,7 +705,8 @@ test("Monday lets the person edit and remove Sunday's entry and return to this w
       root.render(<ThisWeek recordId={recordId} timeZone="America/Chicago" />),
     );
     await click("Previous week");
-    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.get, {
+    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
+      recordId,
       week: empty.week,
       asOf: "2026-12-21",
     });
@@ -598,7 +717,8 @@ test("Monday lets the person edit and remove Sunday's entry and return to this w
     )!;
     minutes.value = "12";
     await click("Current week");
-    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.get, {
+    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
+      recordId,
       week: empty.week,
       asOf: "2026-12-21",
     });
@@ -615,7 +735,8 @@ test("Monday lets the person edit and remove Sunday's entry and return to this w
       expectedVersion: 1,
     });
     await click("Current week");
-    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.get, {
+    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
+      recordId,
       week: "2026-W52",
       asOf: "2026-12-21",
     });
@@ -651,7 +772,8 @@ test.each([
       )!;
       expect(button.disabled).toBe(false);
       await act(async () => button.click());
-      expect(useQuery).toHaveBeenLastCalledWith(api.weekly.get, {
+      expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
+        recordId,
         week,
         asOf: today,
       });
@@ -675,19 +797,23 @@ test("a reflection edit survives browsing to another week and back", async () =>
   const save = deferred();
   useMutation.mockReturnValue(() => save.promise);
   useQuery.mockReturnValue(empty);
-  usePaginatedQuery.mockReturnValue({
-    results: [
-      {
-        id: "test-reflection" as Id<"reflections">,
-        date: "2026-12-22",
-        text: "Enjoyed the walk.",
-        version: 1,
-        editable: true,
-      },
-    ],
-    status: "CanLoadMore",
-    loadMore,
-  });
+  usePaginatedQuery.mockImplementation((operation) =>
+    getFunctionName(operation) === "reflections:listWeek"
+      ? {
+          results: [
+            {
+              id: "test-reflection" as Id<"reflections">,
+              date: "2026-12-22",
+              text: "Enjoyed the walk.",
+              version: 1,
+              editable: true,
+            },
+          ],
+          status: "CanLoadMore",
+          loadMore,
+        }
+      : emptyPage,
+  );
   const button = (name: string) =>
     [...container.querySelectorAll("button")].find(
       (button) =>

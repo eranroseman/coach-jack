@@ -14,6 +14,67 @@ import { readFollowUps } from "./weekly";
 const asOf = "2026-12-20";
 const week = "2026-W51";
 
+test("Week totals cover every activity while editable details are paginated", async () => {
+  const { t, alice, bob } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  const otherRecord = await startFixtureRecord(bob);
+  await t.run(async (ctx) => {
+    for (let index = 0; index < 23; index++) {
+      await ctx.db.insert("activities", {
+        recordId,
+        type: `Fictional walk ${index + 1}`,
+        date: index < 21 ? "2026-12-14" : "2026-12-18",
+        minutes: index % 5 === 0 ? null : 15,
+        version: 1,
+        notes: "Fictional activity note",
+      });
+    }
+    for (const entry of [
+      { recordId, date: "2026-12-13" },
+      { recordId, date: "2026-12-21" },
+      { recordId: otherRecord, date: "2026-12-14" },
+    ]) {
+      await ctx.db.insert("activities", {
+        ...entry,
+        type: "Dance",
+        minutes: 30,
+        version: 1,
+      });
+    }
+  });
+
+  const args = { recordId, week };
+  const readPage = (cursor: string | null) =>
+    alice.query(api.weekly.listActivities, {
+      ...args,
+      paginationOpts: { cursor, numItems: 100 },
+    });
+  const [overview, oldWeek, first] = await Promise.all([
+    alice.query(api.weekly.overview, { ...args, asOf }),
+    alice.query(api.weekly.get, { week, asOf }),
+    readPage(null),
+  ]);
+  const { activities: oldDetails, ...oldOverview } = oldWeek;
+  expect(overview).toEqual(oldOverview);
+  expect(overview).toMatchObject({
+    totalActivities: 23,
+    knownMinutes: 270,
+    activeDays: 2,
+    missingDurations: 5,
+  });
+  expect(first.page).toHaveLength(20);
+  expect(first.isDone).toBe(false);
+  const second = await readPage(first.continueCursor);
+  expect(second.isDone).toBe(true);
+  expect([...first.page, ...second.page]).toEqual(oldDetails);
+  await expect(
+    bob.query(api.weekly.listActivities, {
+      ...args,
+      paginationOpts: { cursor: null, numItems: 20 },
+    }),
+  ).rejects.toThrow("ACTIVE_RECORD_REQUIRED");
+});
+
 test("a fallback linked under an old condition needs follow-up", () => {
   const id = "activity" as import("./activities").ActivityId;
   const planned = {

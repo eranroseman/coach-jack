@@ -1,3 +1,7 @@
+import {
+  paginationOptsValidator,
+  paginationResultValidator,
+} from "convex/server";
 import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { query, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -82,7 +86,7 @@ const editableActivity = v.object({
   ...activityFields,
   version: v.number(),
 });
-const thisWeekValidator = v.object({
+const weekOverviewValidator = v.object({
   ...totalFields,
   planned: planValidator,
   rescheduled: v.array(v.id("plannedActivities")),
@@ -96,9 +100,13 @@ const thisWeekValidator = v.object({
       }),
     ),
   ),
+});
+const thisWeekValidator = v.object({
+  ...weekOverviewValidator.fields,
   activities: v.array(editableActivity),
 });
 export type CompletedActivity = Infer<typeof editableActivity>;
+export type WeekOverview = Infer<typeof weekOverviewValidator>;
 export type WeekSummary = Infer<typeof thisWeekValidator>;
 
 export const coachWeekValidator = v.object({
@@ -205,6 +213,15 @@ function coachActivity(row: Doc<"activities">) {
   };
 }
 
+function activityDetail(row: Doc<"activities">): CompletedActivity {
+  return {
+    ...coachActivity(row),
+    version: row.version,
+    start: row.start,
+    notes: row.notes,
+  };
+}
+
 async function plannedOutcomes(
   ctx: QueryCtx,
   recordId: RecordId,
@@ -257,28 +274,43 @@ export async function readFollowUps(
   }));
 }
 
-async function completedWeek(
+function completedBetween(
   ctx: QueryCtx,
   recordId: RecordId,
   start: LocalDate,
   end: LocalDate,
 ) {
-  const completed = ctx.db
+  return ctx.db
     .query("activities")
     .withIndex("by_record_date", (q) =>
       q.eq("recordId", recordId).gte("date", start).lte("date", end),
     );
-  const activities = [];
+}
+
+async function completedWeek(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  start: LocalDate,
+  end: LocalDate,
+  activities?: Doc<"activities">[],
+) {
   const days = new Set<string>();
+  let totalActivities = 0;
   let knownMinutes = 0;
   let missingDurations = 0;
-  for await (const activity of completed) {
-    activities.push(activity);
+  for await (const activity of completedBetween(ctx, recordId, start, end)) {
+    activities?.push(activity);
+    totalActivities++;
     days.add(activity.date);
     if (activity.minutes === null) missingDurations++;
     else knownMinutes += activity.minutes;
   }
-  return { activities, activeDays: days.size, knownMinutes, missingDurations };
+  return {
+    totalActivities,
+    activeDays: days.size,
+    knownMinutes,
+    missingDurations,
+  };
 }
 
 function outcomeCounts(planned: Awaited<ReturnType<typeof plannedOutcomes>>) {
@@ -306,16 +338,14 @@ export async function readCoachProgress(
   const weeks = await Promise.all(
     slices.map(async (slice) => {
       const { week, start, end } = slice;
-      const [completed, planned] = await Promise.all([
+      const [totals, planned] = await Promise.all([
         completedWeek(ctx, recordId, start, end),
         includePlanAdherence ? plannedOutcomes(ctx, recordId, week) : null,
       ]);
-      const { activities, ...totals } = completed;
       return {
         ...slice,
         ...totals,
         open: today >= start && today <= end,
-        totalActivities: activities.length,
         ...(planned && {
           planAdherence: {
             ...weekBounds(week),
@@ -345,16 +375,15 @@ async function weekFacts(
   recordId: RecordId,
   week: IsoWeek,
   asOf: LocalDate,
+  activities?: Doc<"activities">[],
 ) {
   const { start, end } = weekBounds(week);
   const today = validateLocalDate(asOf);
-  const [{ activities, activeDays, knownMinutes, missingDurations }, planned] =
-    await Promise.all([
-      completedWeek(ctx, recordId, start, end),
-      plannedOutcomes(ctx, recordId, week),
-    ]);
+  const [completed, planned] = await Promise.all([
+    completedWeek(ctx, recordId, start, end, activities),
+    plannedOutcomes(ctx, recordId, week),
+  ]);
   return {
-    activities,
     planned,
     totals: {
       week,
@@ -362,10 +391,7 @@ async function weekFacts(
       end,
       open: today >= start && today <= end,
       counts: outcomeCounts(planned),
-      totalActivities: activities.length,
-      activeDays,
-      knownMinutes,
-      missingDurations,
+      ...completed,
     },
   };
 }
@@ -435,9 +461,10 @@ async function weekDetails(
   recordId: RecordId,
   week: IsoWeek,
   asOf: LocalDate,
+  activities?: Doc<"activities">[],
 ) {
-  const [{ totals, planned, activities }, rescheduled] = await Promise.all([
-    weekFacts(ctx, recordId, week, asOf),
+  const [{ totals, planned }, rescheduled] = await Promise.all([
+    weekFacts(ctx, recordId, week, asOf, activities),
     movesOut(ctx, recordId, week),
   ]);
   const plan = planned.map(({ row, outcome }) => {
@@ -455,7 +482,7 @@ async function weekDetails(
       outcome,
     };
   });
-  return { totals, planned: plan, activities, rescheduled };
+  return { totals, planned: plan, rescheduled };
 }
 
 export async function readCoachWeek(
@@ -464,16 +491,16 @@ export async function readCoachWeek(
   week: IsoWeek,
   asOf: LocalDate,
 ) {
-  const [{ totals, planned, activities, rescheduled }, plan] =
-    await Promise.all([
-      weekDetails(ctx, recordId, week, asOf),
-      ctx.db
-        .query("weeklyPlans")
-        .withIndex("by_record_week", (q) =>
-          q.eq("recordId", recordId).eq("week", week),
-        )
-        .unique(),
-    ]);
+  const activities: Doc<"activities">[] = [];
+  const [{ totals, planned, rescheduled }, plan] = await Promise.all([
+    weekDetails(ctx, recordId, week, asOf, activities),
+    ctx.db
+      .query("weeklyPlans")
+      .withIndex("by_record_week", (q) =>
+        q.eq("recordId", recordId).eq("week", week),
+      )
+      .unique(),
+  ]);
   const declinedSubstitutions: Array<
     SubstitutionPair & { declineId: Id<"declinedSubstitutions"> }
   > = [];
@@ -498,28 +525,71 @@ export async function readCoachWeek(
   };
 }
 
+async function readWeekOverview(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  week: IsoWeek,
+  asOf: LocalDate,
+  activities?: Doc<"activities">[],
+): Promise<WeekOverview> {
+  const { totals, planned, rescheduled } = await weekDetails(
+    ctx,
+    recordId,
+    week,
+    asOf,
+    activities,
+  );
+  return {
+    ...totals,
+    planned,
+    rescheduled: rescheduled.map(({ id }) => id),
+    ...(rescheduled.length > 0 && { rescheduledDetails: rescheduled }),
+  };
+}
+
 export const get = query({
   args: { week: v.string(), asOf: v.string() },
   returns: thisWeekValidator,
   handler: async (ctx, { week, asOf }): Promise<WeekSummary> => {
     const record = await requireActiveRecord(ctx);
-    const { totals, planned, activities, rescheduled } = await weekDetails(
+    const activities: Doc<"activities">[] = [];
+    const overview = await readWeekOverview(
       ctx,
       record._id,
       week,
       asOf,
+      activities,
     );
-    return {
-      ...totals,
-      planned,
-      rescheduled: rescheduled.map(({ id }) => id),
-      ...(rescheduled.length > 0 && { rescheduledDetails: rescheduled }),
-      activities: activities.map((row) => ({
-        ...coachActivity(row),
-        version: row.version,
-        start: row.start,
-        notes: row.notes,
-      })),
-    };
+    return { ...overview, activities: activities.map(activityDetail) };
+  },
+});
+
+export const overview = query({
+  args: { recordId: v.id("records"), week: v.string(), asOf: v.string() },
+  returns: weekOverviewValidator,
+  handler: async (ctx, { recordId, week, asOf }) => {
+    const record = await requireActiveRecord(ctx, recordId);
+    return readWeekOverview(ctx, record._id, week, asOf);
+  },
+});
+
+export const listActivities = query({
+  args: {
+    recordId: v.id("records"),
+    week: v.string(),
+    paginationOpts: paginationOptsValidator,
+  },
+  returns: paginationResultValidator(editableActivity),
+  handler: async (ctx, { recordId, week, paginationOpts }) => {
+    const record = await requireActiveRecord(ctx, recordId);
+    const { start, end } = weekBounds(week);
+    const result = await completedBetween(ctx, record._id, start, end).paginate(
+      {
+        ...paginationOpts,
+        numItems: Math.min(paginationOpts.numItems, 20),
+        maximumRowsRead: 20,
+      },
+    );
+    return { ...result, page: result.page.map(activityDetail) };
   },
 });

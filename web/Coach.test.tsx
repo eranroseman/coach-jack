@@ -275,15 +275,65 @@ test("sending focuses the response and keeps the reply and receipts before the j
   expect(input.getAttribute("aria-describedby")).toBe("proposal-warning");
 });
 
+test("a comparison reply gives each value a column and row heading", async () => {
+  const text =
+    "Your last two weeks:\n\n| Dates | Known minutes | Status |\n| :--- | ---: | --- |\n" +
+    "| December 7–13 | 20 | Walk \\| <b>Dance</b> |\n| December 14–20 | 0 | |\n\n" +
+    "Known minutes: 20\nMissing durations: 1";
+  send.mockResolvedValueOnce({ text, receipts: [] });
+  await render();
+  await submit("Compare these weeks");
+
+  const reply = container.querySelector('[data-author="assistant"]')!;
+  const items = (selector: string) =>
+    Array.from(reply.querySelectorAll(selector), (item) => item.textContent);
+  expect(items("thead th[scope=col]")).toEqual([
+    "Dates",
+    "Known minutes",
+    "Status",
+  ]);
+  expect(items("tbody th[scope=row]")).toEqual([
+    "December 7–13",
+    "December 14–20",
+  ]);
+  expect(items("tbody td")).toEqual(["20", "Walk | <b>Dance</b>", "0", ""]);
+  expect(reply.querySelector("b")).toBeNull();
+  expect(reply.textContent).toContain("Your last two weeks:");
+  expect(reply.textContent).toContain(
+    "Known minutes: 20\nMissing durations: 1",
+  );
+
+  send.mockResolvedValueOnce({ text: "Here’s more context.", receipts: [] });
+  await submit("What changed?");
+  expect(send.mock.calls[1][0].messages[1]).toEqual({
+    role: "assistant",
+    content: text,
+  });
+});
+
+test("incomplete and fenced pipe examples stay as plain reply text", async () => {
+  const text =
+    "Walk | Dance\n\n" +
+    "| Dates | Minutes |\n| --- | --- | --- |\n| December 7–13 | 20 |\n\n" +
+    "```markdown\n| Dates | Minutes |\n| --- | --- |\n| December 7–13 | 20 |\n```";
+  send.mockResolvedValueOnce({ text, receipts: [] });
+  await render();
+  await submit("Show examples");
+
+  const reply = container.querySelector('[data-author="assistant"]')!;
+  expect(reply.querySelector("table")).toBeNull();
+  expect(reply.textContent).toContain(text);
+});
+
 test("weekly data opens on demand, navigation keeps the chat and signing out discards it", async () => {
   send.mockResolvedValueOnce(reply);
   await renderApp();
-  expect(queries).not.toHaveBeenCalledWith("weekly:get");
+  expect(queries).not.toHaveBeenCalledWith("weekly:overview");
   await submit();
   const input = container.querySelector("textarea")!;
   input.value = "private draft";
   await click("Log activity");
-  expect(queries).toHaveBeenCalledWith("weekly:get");
+  expect(queries).toHaveBeenCalledWith("weekly:overview");
   expect(window.location.hash).toBe("#this-week");
   expect(container.querySelectorAll("#this-week-heading")).toHaveLength(1);
   const activityType =
@@ -292,7 +342,7 @@ test("weekly data opens on demand, navigation keeps the chat and signing out dis
   activityType.value = "Walk";
   queries.mockClear();
   await navigate("Coach");
-  expect(queries).not.toHaveBeenCalledWith("weekly:get");
+  expect(queries).not.toHaveBeenCalledWith("weekly:overview");
   expect(
     container.querySelector("#this-week-heading")?.closest("[hidden]"),
   ).not.toBeNull();
@@ -300,7 +350,7 @@ test("weekly data opens on demand, navigation keeps the chat and signing out dis
   expect(container.textContent).toContain("Original answer");
   expect(send).toHaveBeenCalledTimes(1);
   await navigate("Week");
-  expect(queries).toHaveBeenCalledWith("weekly:get");
+  expect(queries).toHaveBeenCalledWith("weekly:overview");
   expect(container.querySelectorAll("#this-week-heading")).toHaveLength(1);
   expect(
     container.querySelector<HTMLInputElement>('input[name="type"]')!.value,

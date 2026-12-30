@@ -1447,10 +1447,10 @@ test.each(["missing turn", "incomplete steps"])(
           _apiName: "Locator",
           count: async () => 0,
           _expect: async () => ({ matches: true }),
-          last: () => ({
-            textContent: async () =>
-              selector.includes("assistant") ? "I logged your walk." : message,
-          }),
+          last: () =>
+            selector.includes("assistant")
+              ? { innerText: async () => "Coach Jack\nI logged your walk." }
+              : { textContent: async () => `You${message}` },
         }),
       }),
     } as unknown as import("@playwright/test").Page;

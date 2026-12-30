@@ -1,9 +1,14 @@
-import { useMutation, useQuery } from "convex/react";
+import {
+  useMutation,
+  usePaginatedQuery,
+  useQuery,
+  type UsePaginatedQueryResult,
+} from "convex/react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../convex/_generated/api";
 import { shiftWeek, weekBounds, weekOf } from "../convex/domain/isoCalendar";
 import type { RecordId } from "../convex/records";
-import type { CompletedActivity, WeekSummary } from "../convex/weekly";
+import type { CompletedActivity, WeekOverview } from "../convex/weekly";
 import { ActivityForm } from "./ActivityForm";
 import { formatDate, formatTime, formatWeek } from "./formatSchedule";
 import { localCalendar } from "./localCalendar";
@@ -11,7 +16,9 @@ import { useLocalToday } from "./useLocalToday";
 import { WeekReflections } from "./WeekReflections";
 import "./ThisWeek.css";
 
-type PlannedActivity = WeekSummary["planned"][number];
+type PlannedActivity = WeekOverview["planned"][number];
+const activityPageSize = 20;
+const loadingActivities = "Loading more activities…";
 
 function upcoming(item: PlannedActivity, start: string, today: string) {
   return item.outcome.reason === "no_link" && (item.date ?? start) > today;
@@ -39,6 +46,8 @@ function countLabel(count: number, singular: string, plural: string) {
 
 export function WeekDetails({
   summary,
+  activityPage,
+  active = true,
   today = summary.end,
   actions,
   plannedActions,
@@ -47,7 +56,9 @@ export function WeekDetails({
   onMove,
   onPlan,
 }: {
-  summary: WeekSummary;
+  summary: WeekOverview;
+  activityPage: UsePaginatedQueryResult<CompletedActivity>;
+  active?: boolean;
   today?: string;
   actions?: (activity: CompletedActivity, available: boolean) => ReactNode;
   plannedActions?: (activity: PlannedActivity, available: boolean) => ReactNode;
@@ -59,15 +70,66 @@ export function WeekDetails({
   const {
     start,
     open,
-    activities,
     planned,
     rescheduled,
     rescheduledDetails,
     counts,
+    totalActivities,
     activeDays,
     knownMinutes,
     missingDurations,
   } = summary;
+  const { results: activities, status, loadMore } = activityPage;
+  const completedHeading = useRef<HTMLHeadingElement>(null);
+  const completedList = useRef<HTMLUListElement>(null);
+  const pageRequest = useRef<{
+    button: HTMLButtonElement;
+    before: Set<CompletedActivity["id"]>;
+    loading: boolean;
+  }>(null);
+  const [pageNotice, setPageNotice] = useState("");
+
+  useLayoutEffect(() => {
+    const request = pageRequest.current;
+    if (!request) return;
+    if (!active) {
+      pageRequest.current = null;
+      setPageNotice("");
+      return;
+    }
+    if (status === "LoadingMore") {
+      request.loading = true;
+      return;
+    }
+    if (status === "LoadingFirstPage") return;
+    const firstAdded = activities.findIndex(
+      ({ id }) => !request.before.has(id),
+    );
+    if (firstAdded < 0 && !request.loading && status !== "Exhausted") return;
+    if (status === "Exhausted" && document.activeElement === request.button) {
+      const row = completedList.current?.children.item(firstAdded);
+      (row instanceof HTMLElement ? row : completedHeading.current)?.focus();
+    }
+    pageRequest.current = null;
+    setPageNotice(
+      firstAdded >= 0
+        ? "More activities loaded."
+        : status === "Exhausted"
+          ? "All activities shown."
+          : "",
+    );
+  }, [active, activities, status]);
+
+  function requestPage(button: HTMLButtonElement) {
+    if (status !== "CanLoadMore" || pageRequest.current) return;
+    pageRequest.current = {
+      button,
+      before: new Set(activities.map(({ id }) => id)),
+      loading: false,
+    };
+    setPageNotice(loadingActivities);
+    loadMore(activityPageSize);
+  }
   const pendingPlan = planned.filter((item) =>
     upcoming(item, start, today),
   ).length;
@@ -189,10 +251,13 @@ export function WeekDetails({
         )}
       </section>
       <section className="week-section" aria-labelledby="week-completed">
-        <h3 id="week-completed">Completed activities</h3>
-        {activities.length === 0 ? (
+        <h3 id="week-completed" ref={completedHeading} tabIndex={-1}>
+          Completed activities
+        </h3>
+        {totalActivities === 0 && activityRows.length === 0 && (
           <p className="muted">No activity logged</p>
-        ) : (
+        )}
+        {totalActivities > 0 && (
           <div className="week-completed-totals">
             <p>
               <strong>
@@ -200,7 +265,7 @@ export function WeekDetails({
               </strong>
             </p>
             <p className="muted">
-              {countLabel(activities.length, "activity", "activities")} across{" "}
+              {countLabel(totalActivities, "activity", "activities")} across{" "}
               {countLabel(activeDays, "day", "days")}
               {missingDurations > 0 && (
                 <>
@@ -212,10 +277,13 @@ export function WeekDetails({
             </p>
           </div>
         )}
+        {status === "LoadingFirstPage" && totalActivities > 0 && (
+          <p role="status">Loading completed activities…</p>
+        )}
         {activityRows.length > 0 && (
-          <ul className="record-list">
+          <ul className="record-list" ref={completedList}>
             {activityRows.map(({ activity, available }) => (
-              <li key={activity.id}>
+              <li key={activity.id} tabIndex={-1}>
                 <div className="week-item-heading">
                   <h4>{activity.type}</h4>
                   <p className="week-outcome">
@@ -255,6 +323,20 @@ export function WeekDetails({
             ))}
           </ul>
         )}
+        <p className="action-status" role="status">
+          {pageNotice}
+        </p>
+        {(status === "CanLoadMore" ||
+          status === "LoadingMore" ||
+          pageNotice === loadingActivities) && (
+          <button
+            type="button"
+            aria-disabled={status !== "CanLoadMore" || undefined}
+            onClick={(event) => requestPage(event.currentTarget)}
+          >
+            Show more activities
+          </button>
+        )}
       </section>
     </>
   );
@@ -264,7 +346,7 @@ type DraftSelection =
   | { kind: "edit"; week: string; item: CompletedActivity }
   | { kind: "planned"; week: string; item: PlannedActivity };
 
-type Draft = DraftSelection & { summary: WeekSummary };
+type Draft = DraftSelection & { summary: WeekOverview };
 
 type DirectDraft = {
   week: string;
@@ -302,8 +384,14 @@ export function ThisWeek({
     if (logRequest && !draft && !directDraft) setSelected(undefined);
   }
   const summary = useQuery(
-    api.weekly.get,
-    active ? { week, asOf: today } : "skip",
+    api.weekly.overview,
+    active ? { recordId, week, asOf: today } : "skip",
+  );
+  // Keep later pages live while their open editor is hidden on another tab.
+  const activityPage = usePaginatedQuery(
+    api.weekly.listActivities,
+    active || draft?.kind === "edit" ? { recordId, week } : "skip",
+    { initialNumItems: activityPageSize },
   );
   const visibleSummary =
     summary ?? (draft?.week === week ? draft.summary : undefined);
@@ -541,7 +629,10 @@ export function ThisWeek({
           <p role="status">Loading week…</p>
         ) : (
           <WeekDetails
+            key={week}
             summary={visibleSummary}
+            activityPage={activityPage}
+            active={active}
             today={today}
             editing={editing}
             logging={logging}
