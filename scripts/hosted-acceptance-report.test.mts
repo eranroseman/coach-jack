@@ -101,6 +101,23 @@ test("a failed pilot case reports ordered tool statuses and proposal state witho
                         ],
                       }),
                       observation({
+                        stage: "shared-week-review",
+                        phase: "initial",
+                        calls: [
+                          {
+                            name: "draftActivities",
+                            status: "invalid_call",
+                            stepIndex: 0,
+                            error: "fixture-private SDK error",
+                          },
+                          {
+                            name: "draftActivities",
+                            status: "ok",
+                            stepIndex: 1,
+                          },
+                        ],
+                      }),
+                      observation({
                         stage: "twelve-week-partial",
                         phase: "initial",
                         calls: "missing",
@@ -149,6 +166,7 @@ test("a failed pilot case reports ordered tool statuses and proposal state witho
     "failed 45-minute week 42ms",
     `  Coach diagnostic ${stage} initial calls=readWeek:ok@0,offer:unavailable@1`,
     "  Coach diagnostic twelve-week-review continuation calls=readProgress:invalid_continuation@0",
+    "  Coach diagnostic shared-week-review initial calls=draftActivities:invalid_call@0,draftActivities:ok@1",
     "  Coach diagnostic twelve-week-partial initial calls=missing gateway_http=429",
     `  Coach diagnostic ${stage} proposal=substitution`,
   ]);

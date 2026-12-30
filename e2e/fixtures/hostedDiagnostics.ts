@@ -22,6 +22,7 @@ const callSchema = z.object({
     "ok",
     "unavailable",
     "invalid_continuation",
+    "invalid_call",
     "error",
     "no_result",
   ]),

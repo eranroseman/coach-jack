@@ -177,25 +177,30 @@ test("registered tools disclose fields only from their approved input shapes", (
   ]);
 });
 
-test("a date-based week read projects only the canonical week from a successful result", () => {
-  const call = {
-    toolName: "readWeek",
-    toolCallId: "private-id",
-    input: { week: "2027-01-01" },
-  };
-  const evidence = (output: object) =>
-    projectStep({
-      ...step,
-      toolCalls: [call],
-      toolResults: [{ ...call, output }],
-    }).tools;
-  expect(
-    evidence({ week: "2026-W53", activities: [{ date: "2027-01-01" }] }),
-  ).toEqual([{ name: "readWeek", code: "ok", week: "2026-W53", dates: [] }]);
-  expect(
-    evidence({ week: "2026-W53", error: "OPERATION_UNAVAILABLE" }),
-  ).toEqual([{ name: "readWeek", code: "error", dates: [] }]);
-});
+test.each(["readWeek", "readReview"])(
+  "date-based %s projects only the canonical week from a successful result",
+  (name) => {
+    const call = {
+      toolName: name,
+      toolCallId: "private-id",
+      input: { week: "2027-01-01" },
+    };
+    const evidence = (output: object) =>
+      projectStep({
+        ...step,
+        toolCalls: [call],
+        toolResults: [{ ...call, output }],
+      }).tools;
+    const facts = { week: "2026-W53", start: "2026-12-28" };
+    const output = name === "readReview" ? { summary: facts } : facts;
+    expect(evidence(output)).toEqual([
+      { name, code: "ok", week: "2026-W53", dates: [] },
+    ]);
+    expect(evidence({ ...output, error: "OPERATION_UNAVAILABLE" })).toEqual([
+      { name, code: "error", dates: [] },
+    ]);
+  },
+);
 
 test("progress evidence accepts only the requested range and adherence", () => {
   const start = "2026-12-14";

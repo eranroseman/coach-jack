@@ -83,7 +83,7 @@ const change = z.discriminatedUnion("kind", [
   }),
 ]);
 const week = z.object({ week: text });
-const readWeekInput = z.object({
+const weekReadInput = z.object({
   week: text.describe(
     "A local YYYY-MM-DD date in the requested week, or its exact ISO week identifier.",
   ),
@@ -175,7 +175,7 @@ function coachTools(
         ctx.runMutation(internal.reminders.postpone, { ...input, ...turn }),
     ),
     readWeek: operation(
-      readWeekInput,
+      weekReadInput,
       async ({ week }) => {
         const result = await ctx.runQuery(internal.coachTurns.week, {
           week: resolveReadWeek(week),
@@ -207,8 +207,8 @@ function coachTools(
         reads: z
           .array(
             z.discriminatedUnion("name", [
-              z.object({ name: z.literal("readWeek"), args: readWeekInput }),
-              z.object({ name: z.literal("readReview"), args: week }),
+              z.object({ name: z.literal("readWeek"), args: weekReadInput }),
+              z.object({ name: z.literal("readReview"), args: weekReadInput }),
               z.object({
                 name: z.literal("readProgress"),
                 args: z.object({
@@ -240,12 +240,12 @@ function coachTools(
         state.draft = await ctx.runQuery(internal.coachTurns.prepareDraft, {
           ...input,
           reads: (input.reads ?? []).map((read) =>
-            read.name === "readWeek"
-              ? {
+            read.name === "readProgress"
+              ? read
+              : {
                   name: read.name,
                   args: { week: resolveReadWeek(read.args.week) },
-                }
-              : read,
+                },
           ),
           ...turn,
         });
@@ -260,8 +260,15 @@ function coachTools(
       z.object({ answers: answerFields(profileTopics) }),
       (input) => ctx.runMutation(facts.saveAnswers, { ...input, ...turn }),
     ),
-    readReview: operation(week, (input) =>
-      ctx.runQuery(facts.readReview, { ...input, asOf, ...turn }),
+    readReview: operation(
+      weekReadInput,
+      ({ week }) =>
+        ctx.runQuery(facts.readReview, {
+          week: resolveReadWeek(week),
+          asOf,
+          ...turn,
+        }),
+      "Read the check-in and totals for the week containing a local date. Returns the canonical ISO week in summary.week.",
     ),
     saveReview: operation(
       week.extend({
@@ -577,25 +584,24 @@ function continuationTools(
     }
   }
   const names = new Set(args.reads.map((entry) => entry.name));
-  const weekInput = z.strictObject({ week: z.string() });
+  function weeklyRead(name: "readWeek" | "readReview") {
+    return tool({
+      inputSchema: z.strictObject({ week: z.string() }),
+      async execute({ week }) {
+        try {
+          return await read(name, { week: resolveReadWeek(week) });
+        } catch {
+          return { error: "INVALID_CONTINUATION" };
+        }
+      },
+    });
+  }
   return {
     ...(names.has("readWeek") && {
-      readWeek: tool({
-        inputSchema: weekInput,
-        async execute({ week }) {
-          try {
-            return await read("readWeek", { week: resolveReadWeek(week) });
-          } catch {
-            return { error: "INVALID_CONTINUATION" };
-          }
-        },
-      }),
+      readWeek: weeklyRead("readWeek"),
     }),
     ...(names.has("readReview") && {
-      readReview: tool({
-        inputSchema: weekInput,
-        execute: (input) => read("readReview", input),
-      }),
+      readReview: weeklyRead("readReview"),
     }),
     ...(names.has("readProgress") && {
       readProgress: tool({

@@ -1,7 +1,12 @@
 import type { CoachEvidence } from "./coachEvidenceTypes";
 
 type Status =
-  "ok" | "unavailable" | "invalid_continuation" | "error" | "no_result";
+  | "ok"
+  | "unavailable"
+  | "invalid_continuation"
+  | "invalid_call"
+  | "error"
+  | "no_result";
 
 function resultStatus(output: unknown): Status {
   if (typeof output !== "object" || output === null || !("error" in output))
@@ -32,10 +37,12 @@ export const coachToolEvidence: CoachEvidence = {
     }
 
     const calls = steps.flatMap((step, stepIndex) =>
-      step.toolCalls.map(({ toolCallId, toolName }) => ({
+      step.toolCalls.map(({ toolCallId, toolName, invalid }) => ({
         stepIndex,
         name: toolNames.includes(toolName) ? toolName : "unknown",
-        status: resultStatuses.get(toolCallId) ?? "no_result",
+        status: invalid
+          ? "invalid_call"
+          : (resultStatuses.get(toolCallId) ?? "no_result"),
       })),
     );
     console.log(

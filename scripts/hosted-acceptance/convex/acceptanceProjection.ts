@@ -36,6 +36,10 @@ function projectWeek({ week }: InputFields): DisclosedInput {
   };
 }
 
+function projectWeekRead(input: InputFields, summary: InputFields) {
+  return projectWeek(isDate(input.week) ? summary : input);
+}
+
 function projectProgress(input: InputFields): DisclosedInput {
   const { start, end, includePlanAdherence } = input;
   if (
@@ -81,15 +85,15 @@ const noInput = (): DisclosedInput => ({ dates: [] });
 const inputPolicy = {
   eligibleReminders: noInput,
   postponeReminder: noInput,
-  readWeek: (input: InputFields, output: InputFields) =>
-    projectWeek(isDate(input.week) ? output : input),
+  readWeek: projectWeekRead,
   readProgress: projectProgress,
   draftActivities: ({ activities }: InputFields) => ({
     dates: Array.isArray(activities) ? projectDates(activities) : [],
   }),
   readAnswers: noInput,
   saveAnswers: noInput,
-  readReview: projectWeek,
+  readReview: (input: InputFields, output: InputFields) =>
+    projectWeekRead(input, fields(output.summary)),
   saveReview: projectWeek,
   readReflections: projectWeek,
   saveReflection: ({ date }: InputFields) => ({

@@ -2,6 +2,39 @@ import { test, vi, expect } from "vitest";
 import { api, internal } from "./_generated/api";
 import { newPilot, startFixtureRecord } from "./test.setup";
 
+function completion(step: number, tool?: { name: string; input: object }) {
+  return Response.json({
+    id: `upstream-${step}`,
+    model: "fake",
+    created: 0,
+    object: "chat.completion",
+    choices: [
+      {
+        index: 0,
+        message: {
+          role: "assistant",
+          ...(tool
+            ? {
+                content: null,
+                tool_calls: [
+                  {
+                    type: "function",
+                    id: `call-${step}`,
+                    function: {
+                      name: tool.name,
+                      arguments: JSON.stringify(tool.input),
+                    },
+                  },
+                ],
+              }
+            : { content: "private-fixture-sentinel" }),
+        },
+        finish_reason: tool ? "tool_calls" : "stop",
+      },
+    ],
+  });
+}
+
 async function fixture(interrupt = false) {
   const { t, alice, bob, aliceId, initialRevision } = await newPilot();
   const aliceRecord = await startFixtureRecord(alice);
@@ -17,40 +50,19 @@ async function fixture(interrupt = false) {
         { error: { message: "private-fixture-sentinel" } },
         { status: 429 },
       );
-    return Response.json({
-      id: `upstream-${count}`,
-      model: "fake",
-      created: 0,
-      object: "chat.completion",
-      choices: [
-        {
-          index: 0,
-          message: {
-            role: "assistant",
-            ...(read
-              ? {
-                  content: null,
-                  tool_calls: [
-                    {
-                      type: "function",
-                      id: "call",
-                      function: {
-                        name: "readProgress",
-                        arguments: JSON.stringify({
-                          start: "2026-12-14",
-                          end: "2026-12-20",
-                          includePlanAdherence: true,
-                        }),
-                      },
-                    },
-                  ],
-                }
-              : { content: "private-fixture-sentinel" }),
-          },
-          finish_reason: read ? "tool_calls" : "stop",
-        },
-      ],
-    });
+    return completion(
+      count,
+      read
+        ? {
+            name: "readProgress",
+            input: {
+              start: "2026-12-14",
+              end: "2026-12-20",
+              includePlanAdherence: true,
+            },
+          }
+        : undefined,
+    );
   });
   const args = {
     conversationId: "tab",
@@ -203,4 +215,60 @@ test("an interrupted coaching turn keeps one partial capture until purge", async
   ]);
   expect(await t.mutation(evidence.purge, {})).toBe(true);
   expect(await read()).toEqual([]);
+});
+
+test("a malformed draft call is visible after correction and writes no activity", async () => {
+  const { t, alice, aliceId, aliceRecord, args, evidence } = await fixture();
+  const activity = {
+    date: "2026-12-16",
+    type: "Walk",
+    notes: "private-fixture-sentinel",
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(
+        completion(1, {
+          name: "draftActivities",
+          input: { activities: [{ ...activity, minutes: "10" }] },
+        }),
+      )
+      .mockResolvedValueOnce(
+        completion(2, {
+          name: "draftActivities",
+          input: { activities: [{ ...activity, minutes: 10 }] },
+        }),
+      )
+      .mockResolvedValueOnce(completion(3)),
+  );
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  try {
+    const reply = await alice.action(api.coach.sendTurn, {
+      ...args,
+      recordId: aliceRecord,
+    });
+    expect(reply.receipts).toEqual([]);
+    expect(log.mock.calls).toContainEqual([
+      `COACH_ACCEPTANCE_TOOLS ${JSON.stringify({
+        sequence: 1,
+        calls: [
+          { stepIndex: 0, name: "draftActivities", status: "invalid_call" },
+          { stepIndex: 1, name: "draftActivities", status: "ok" },
+        ],
+      })}`,
+    ]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(
+      "private-fixture-sentinel",
+    );
+  } finally {
+    log.mockRestore();
+  }
+  expect(
+    await t.query(evidence.snapshot, {
+      accountId: aliceId,
+      week: "2026-W51",
+      asOf: "2026-12-20",
+    }),
+  ).toMatchObject({ summary: { totalActivities: 0 } });
 });
