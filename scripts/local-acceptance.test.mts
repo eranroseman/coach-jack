@@ -207,8 +207,11 @@ test("isolates concurrent acceptance runs, checks reports and cleans up on inter
       join(fixture, "node_modules/convex/bin/main.js"),
       `
       import { spawn } from "node:child_process";
-      import { writeFileSync } from "node:fs";
-      import { basename } from "node:path";
+      import { mkdtempSync, writeFileSync } from "node:fs";
+      import { tmpdir } from "node:os";
+      import { basename, join } from "node:path";
+      // Convex leaves a scratch directory behind each time a backend starts.
+      mkdtempSync(join(tmpdir(), "backend-scratch-"));
       const subcommand = process.argv[2];
       const port = (flag, fallback) => process.argv.includes(flag)
         ? process.argv[process.argv.indexOf(flag) + 1] : fallback;
@@ -367,8 +370,10 @@ test("isolates concurrent acceptance runs, checks reports and cleans up on inter
     await expect(fetch(`http://127.0.0.1:${backendPort}`)).rejects.toThrow();
     expect(stalledResponseReleased).toBe(false);
     expect(
-      (await readdir(fixture)).filter((name) =>
-        name.startsWith("coach-jack-convex-"),
+      (await readdir(fixture)).filter(
+        (name) =>
+          name.startsWith("coach-jack-convex-") ||
+          name.startsWith("backend-scratch-"),
       ),
     ).toEqual([]);
   } finally {

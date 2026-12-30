@@ -158,7 +158,7 @@ export async function prepareLocalConvex(
   };
   // A fresh CLI home and closed stdin select anonymous development. Setting
   // CONVEX_AGENT_MODE would give every project the same "anonymous-agent" name.
-  const convexEnv = { ...toolEnv, DISABLE_BEACON: "1" };
+  const convexEnv = { ...toolEnv, TMPDIR: cliHome, DISABLE_BEACON: "1" };
   const cli = [
     "--import",
     `data:text/javascript,${encodeURIComponent(loopbackPreload)}`,
