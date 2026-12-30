@@ -212,7 +212,7 @@ function coachTools(
       }),
       (input) =>
         ctx.runQuery(internal.coachTurns.progress, { ...input, asOf, ...turn }),
-      "Read totals and weekly rows for one inclusive date range of up to 84 days, including weeks with no logged activity.",
+      "Read current totals and weekly rows for up to 84 inclusive dates, including empty weeks. If the person asks to save first, defer this lookup in draftActivities.reads. Calling it now would omit the new activity.",
     ),
     draftActivities: operation(
       z.object({
@@ -233,7 +233,7 @@ function coachTools(
           )
           .max(COACH_STEP_LIMIT - 1)
           .describe(
-            "Combine consecutive weekly totals in one readProgress for up to 84 days.",
+            "Lookups to perform only after Save activity. Include one readProgress for consecutive weekly totals up to 84 days, readReview for a check-in, or readWeek for detailed outcomes. Omit when no follow-up is requested.",
           )
           .optional(),
         activities: z
@@ -267,6 +267,7 @@ function coachTools(
         });
         return { reviewPending: true };
       },
+      "Prepare a new activity report or finish its pending clarification. For a question about the status of a previous save, check the receipt or use readWeek and leave the draft closed. When asked to save first, put the follow-up lookups in reads. Use a plannedId only for an explicitly identified ordinary attempt.",
     ),
     readAnswers: operation(
       z.object({ topics: z.array(z.enum(profileTopics)) }),
@@ -287,7 +288,7 @@ function coachTools(
             ...turn,
           }),
         ),
-      "Read the check-in and totals for the week containing a local date. Returns the canonical ISO week in summary.week.",
+      "Read the check-in and totals for the week containing a local date. Returns the canonical ISO week in summary.week. If the person asks to save first, defer this lookup in draftActivities.reads so the check-in includes the new activity.",
     ),
     saveReview: operation(
       week.extend({

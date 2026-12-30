@@ -441,6 +441,28 @@ test.for(["readWeek", "readReview"] as const)(
   },
 );
 
+test("initial tools describe how to defer progress and check-in reads until after review", async () => {
+  const { send } = await setup();
+  const fetch = script("Ready.");
+  await send("How does activity review work?");
+  const { tools } = JSON.parse(String(fetch.mock.calls[0][1].body));
+  const definition = (name: string) =>
+    tools.find(
+      (item: { function: { name: string } }) => item.function.name === name,
+    )?.function;
+  for (const name of ["readProgress", "readReview"]) {
+    expect(definition(name)?.description).toContain("draftActivities.reads");
+  }
+  const draft = definition("draftActivities");
+  expect(draft.description).toMatch(/status/i);
+  expect(draft.parameters.properties.reads).toMatchObject({
+    maxItems: 5,
+    description: expect.stringMatching(
+      /after.*save.*readProgress.*readReview/i,
+    ),
+  });
+});
+
 test("six follow-up lookups cannot authorize a draft with no step left to answer", async () => {
   const { alice, turn, send } = await setup();
   const reads = Array.from({ length: 6 }, (_, index) => ({
