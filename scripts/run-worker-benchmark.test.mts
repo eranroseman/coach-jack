@@ -183,7 +183,10 @@ test("an unknown or positive 429 count cannot qualify", async () => {
   }
 });
 
-test("authenticated gh adapter consumes only its dispatch receipt and exact attempt summaries", async () => {
+// The adapter starts a fresh local gh subprocess for each request.
+test("authenticated gh adapter consumes only its dispatch receipt and exact attempt summaries", {
+  timeout: 20_000,
+}, async () => {
   const directory = mkdtempSync(join(tmpdir(), "benchmark-gh-"));
   const repo = `repos/${pin.repository}`;
   const controller = "c".repeat(40);
