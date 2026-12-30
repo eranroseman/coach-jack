@@ -1,0 +1,52 @@
+name: Hosted prompt comparison
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_prompt_sha:
+        description: Full commit SHA of the approved comparison prompt
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hosted-acceptance
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    if: github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    environment: hosted-acceptance
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Compare both approved prompts on the dispatch revision
+        env:
+          BASELINE_PROMPT_SHA: ${{ inputs.baseline_prompt_sha }}
+          PILOT_BASELINE_PROMPT_SHA: ${{ vars.PILOT_BASELINE_PROMPT_SHA }}
+          PILOT_COACH_MODEL: ${{ vars.PILOT_COACH_MODEL }}
+          PILOT_CONVEX_PROJECT: ${{ vars.PILOT_CONVEX_PROJECT }}
+          PILOT_CONVEX_ACCESS_TOKEN: ${{ secrets.PILOT_CONVEX_ACCESS_TOKEN }}
+          PILOT_KILO_API_KEY: ${{ secrets.PILOT_KILO_API_KEY }}
+        run: node scripts/run-hosted-acceptance.mjs --comparison-evidence-file "$RUNNER_TEMP/pair.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: hosted-prompt-comparison-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pair.json
+          if-no-files-found: error

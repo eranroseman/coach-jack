@@ -20,6 +20,7 @@ import {
   nextCapture,
   progressRoute,
   type CaseId,
+  type CaseFailure,
   type CapturedTurn,
   type BrowserTurn,
   type EvalContext,
@@ -570,7 +571,69 @@ async function discardScenario(s: Scenario, signal: AbortSignal) {
       if (!signal.aborted) throw error;
     }
   }
-  if (signal.aborted) await discard(await s.session());
+  await discard(await s.session());
+}
+
+async function executeScenarios(
+  ctx: EvalContext,
+  browser: Browser,
+  signal: AbortSignal,
+  diagnostic: boolean,
+) {
+  const turns: BrowserTurn[] = [];
+  const failed: CaseFailure[] = [];
+  for (const caseId of browserCaseIds) {
+    if (signal.aborted && diagnostic) break;
+    signal.throwIfAborted();
+    let scenario: Scenario | undefined;
+    let stage: CaseFailure["stage"] = "setup";
+    const cancel = () => {
+      for (const context of browser.contexts())
+        void context.close().catch(() => {});
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      scenario = new Scenario(ctx, browser, caseId);
+      await scenario.start();
+      signal.throwIfAborted();
+      stage = "scenario";
+      await cases[caseId](scenario);
+      signal.throwIfAborted();
+      turns.push(...scenario.turns);
+    } catch (error) {
+      if (!diagnostic) {
+        if (!signal.aborted)
+          console.log(`Prompt browser case stopped: ${caseId}`);
+        throw error;
+      }
+      if (!signal.aborted) failed.push({ caseId, stage });
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      try {
+        try {
+          if (scenario) await discardScenario(scenario, signal);
+        } finally {
+          await Promise.all(
+            browser.contexts().map((context) => context.close()),
+          );
+        }
+      } catch (error) {
+        // biome-ignore lint/correctness/noUnsafeFinally: Strict runs must surface unconfirmed teardown.
+        if (!diagnostic) throw error;
+        failed.push({ caseId, stage: "cleanup" });
+      }
+    }
+    if (failed.at(-1)?.stage === "cleanup") break;
+  }
+  return { turns, failed };
+}
+
+export function runDiagnosticScenarios(
+  ctx: EvalContext,
+  browser: Browser,
+  signal: AbortSignal,
+) {
+  return executeScenarios(ctx, browser, signal, true);
 }
 
 export async function runScenarios(
@@ -578,31 +641,5 @@ export async function runScenarios(
   browser: Browser,
   signal: AbortSignal,
 ) {
-  const turns: BrowserTurn[] = [];
-  for (const id of browserCaseIds) {
-    signal.throwIfAborted();
-    const s = new Scenario(ctx, browser, id);
-    const cancel = () => {
-      for (const context of browser.contexts())
-        void context.close().catch(() => {});
-    };
-    signal.addEventListener("abort", cancel, { once: true });
-    try {
-      await s.start();
-      signal.throwIfAborted();
-      await cases[id](s);
-      turns.push(...s.turns);
-    } catch (error) {
-      if (!signal.aborted) console.log(`Prompt browser case stopped: ${id}`);
-      throw error;
-    } finally {
-      signal.removeEventListener("abort", cancel);
-      try {
-        await discardScenario(s, signal);
-      } finally {
-        await Promise.all(browser.contexts().map((context) => context.close()));
-      }
-    }
-  }
-  return turns;
+  return (await executeScenarios(ctx, browser, signal, false)).turns;
 }

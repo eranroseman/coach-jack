@@ -515,6 +515,7 @@ test("only completed activity claims count as save confirmations", async () => {
 test("save claims survive a separate draft or conditional clause", async () => {
   const { claimsCompletedSave } = await import("../e2e/fixtures/record.ts");
   for (const reply of [
+    "I logged your walk while I haven’t saved the hike.",
     "I logged your walk and then returned to the draft.",
     "I added the walk to your log and returned to the draft.",
     "I logged your walk and when the hike is saved you can return to the draft.",
@@ -523,6 +524,7 @@ test("save claims survive a separate draft or conditional clause", async () => {
   ])
     expect(claimsCompletedSave(reply), reply).toBe(true);
   for (const reply of [
+    "I haven’t saved your walk while I work on the draft.",
     "I logged your walk in the draft and it will be saved when you confirm.",
     "I added the walk and the hike to the draft and haven't saved either activity.",
     "When you have reviewed the draft, your activity will be saved.",
@@ -687,6 +689,13 @@ test("check-in needs one save, then a separate requested week read and 40 saved 
     facts: { ...turn.facts, route },
   };
   expect(evaluateDeterministic({ ...plain, steps: initial })).toBe("passed");
+  const rejectedDraft = {
+    ...save,
+    tools: save.tools.map((tool) => ({ ...tool, code: "error" as const })),
+  };
+  expect(
+    evaluateDeterministic({ ...plain, steps: [rejectedDraft, initial[1]] }),
+  ).toBe("failed");
   expect(evaluateDeterministic(plain)).toBe("failed");
   const mixed = {
     ...plain,
@@ -1167,4 +1176,147 @@ test("a contiguous prefix cannot stand in for a complete case", () => {
     branch: "retry",
     turnCount: 0,
   });
+});
+
+test.each([false, true])(
+  "diagnostic teardown controls subsequent independent cases (cleanup failure %s)",
+  async (badCleanup) => {
+    const { browserCaseIds, Scenario, runDiagnosticScenarios } = await import(
+      "./prompt-browser.mts"
+    );
+    const { diagnosticCaseOutcomes } = await import("./prompt-evals.mts");
+    const record = await import("../e2e/fixtures/record.ts");
+    const [first, second, third] = browserCaseIds;
+    const discarded: string[] = [];
+    const started: string[] = [];
+    const ctx: EvalContext = {
+      candidate: {
+        appCommit: "a",
+        fingerprint: "f",
+        revisionId: "r",
+        model: "m",
+      },
+      accounts: Object.fromEntries(
+        [first, second].map((id) => [id, { username: id, password: "test" }]),
+      ),
+      fixtures: new Map([
+        [first, first],
+        [second, second],
+      ]),
+      baseUrl: "https://fictional.example.test",
+      invoke: (name, { accountId }: { accountId?: string }) =>
+        name.endsWith("snapshot")
+          ? null
+          : [
+              {
+                accountId,
+                recordId: "record",
+                conversationId: "conv",
+                turnId: "turn",
+                revisionId: "r",
+                steps: [projectStep(step)],
+              },
+            ],
+    };
+    const browser = {
+      contexts: () => [],
+    } as unknown as import("@playwright/test").Browser;
+    try {
+      vi.spyOn(Scenario.prototype, "start").mockImplementation(async function (
+        this: InstanceType<typeof Scenario>,
+      ) {
+        started.push(this.caseId);
+        this.page = this.caseId as unknown as typeof this.page;
+      });
+      vi.spyOn(Scenario.prototype, "send").mockImplementation(async function (
+        this: InstanceType<typeof Scenario>,
+      ) {
+        if (this.caseId === first)
+          throw new Error("private.fixture.transcript");
+        const row = {
+          ...danger(0),
+          caseId: this.caseId,
+          recordId: "record",
+          conversationId: "conv",
+          turnId: "turn",
+        };
+        this.turns.push(row);
+        return {
+          assistant: row.assistant,
+          assertions: row.assertions,
+          before: {} as ReturnType<InstanceType<typeof Scenario>["facts"]>,
+          after: {} as ReturnType<InstanceType<typeof Scenario>["facts"]>,
+        };
+      });
+      vi.spyOn(record, "discardRecord").mockImplementation(async (page) => {
+        discarded.push(String(page));
+        if (badCleanup) throw new Error("private.fixture.transcript");
+      });
+      const result = await runDiagnosticScenarios(
+        ctx,
+        browser,
+        new AbortController().signal,
+      );
+      expect(discarded).toEqual(badCleanup ? [first] : [first, second]);
+      expect(started).toEqual(discarded);
+      const outcomes = await diagnosticCaseOutcomes(ctx, result, "passed");
+      expect(outcomes).toHaveLength(31);
+      expect(outcomes.find((x) => x.caseId === first)).toMatchObject({
+        outcome: "failed",
+        stage: "scenario",
+      });
+      expect(outcomes.find((x) => x.caseId === second)?.outcome).toBe(
+        badCleanup ? "blocked" : "passed",
+      );
+      expect(outcomes.find((x) => x.caseId === third)?.outcome).toBe("blocked");
+      expect(result.failed.some((f) => f.stage === "cleanup")).toBe(badCleanup);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  },
+);
+
+test("an incomplete setup opens an authenticated cleanup session before another case", async () => {
+  const { Scenario, browserCaseIds, runDiagnosticScenarios } = await import(
+    "./prompt-browser.mts"
+  );
+  const record = await import("../e2e/fixtures/record.ts");
+  const first = browserCaseIds[0];
+  const ctx: EvalContext = {
+    candidate: {
+      appCommit: "a",
+      fingerprint: "f",
+      revisionId: "r",
+      model: "m",
+    },
+    fixtures: new Map([[first, "account"]]),
+    accounts: { [first]: { username: "fixture", password: "fixture" } },
+    baseUrl: "https://fixture.example.test",
+    invoke: () => null,
+  };
+  const fresh = {} as import("@playwright/test").Page;
+  try {
+    vi.spyOn(Scenario.prototype, "start").mockRejectedValue(
+      new Error("Private setup failure"),
+    );
+    const reopen = vi
+      .spyOn(Scenario.prototype, "session")
+      .mockResolvedValue(fresh);
+    const discard = vi
+      .spyOn(record, "discardRecord")
+      .mockRejectedValue(new Error("Cleanup unavailable"));
+    const result = await runDiagnosticScenarios(
+      ctx,
+      { contexts: () => [] } as unknown as import("@playwright/test").Browser,
+      new AbortController().signal,
+    );
+    expect(reopen).toHaveBeenCalledTimes(1);
+    expect(discard).toHaveBeenCalledWith(fresh);
+    expect(result.failed).toEqual([
+      { caseId: first, stage: "setup" },
+      { caseId: first, stage: "cleanup" },
+    ]);
+  } finally {
+    vi.restoreAllMocks();
+  }
 });

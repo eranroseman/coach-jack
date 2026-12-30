@@ -271,6 +271,9 @@ function validateRequiredTitles(titles, allowEmpty = false) {
   }
 }
 
+class HostedBrowserFailure extends Error {}
+class CandidateDrift extends Error {}
+
 export async function browserSmoke(
   directory,
   env,
@@ -318,8 +321,14 @@ export async function browserSmoke(
   const { passed, retries, lines, cases } = assessBrowserCases(suites, titles);
   for (const line of lines) console.log(line);
   if (retries > 0) console.log(`Required browser retries ${retries}`);
-  if (result.status !== 0 || !passed)
-    throw new Error("Hosted browser acceptance did not pass.");
+  if (result.status !== 0 || !passed) {
+    const ErrorType = cases?.some((row) =>
+      ["failed", "timedOut"].includes(row.status),
+    )
+      ? HostedBrowserFailure
+      : Error;
+    throw new ErrorType("Hosted browser acceptance did not pass.");
+  }
   if (collectEvidence) {
     if (cases === null)
       throw new Error("Invalid required hosted browser case result.");
@@ -364,7 +373,13 @@ function runScopedProvisionCommand(cwd, command, args, env) {
   });
 }
 
-async function provision(directory, project, runId, runCommand = run) {
+async function provision(
+  directory,
+  project,
+  runId,
+  runCommand = run,
+  checkDeployment,
+) {
   const convex = join(root, "node_modules/.bin/convex");
   const provisionEnv = {
     ...deploymentEnv,
@@ -396,6 +411,7 @@ async function provision(directory, project, runId, runCommand = run) {
       "Convex did not select the new cloud development deployment.",
     );
 
+  checkDeployment?.(deployment);
   const keyPath = join(directory, ".acceptance-deploy-key");
   await writeFile(keyPath, "", { mode: 0o600 });
   runCommand(
@@ -610,7 +626,7 @@ export async function evaluateCandidate({ browser, ...setup }) {
     closing.active?.activationId !== activationId ||
     !isDeepStrictEqual(closing.selection, selection)
   )
-    throw new Error(
+    throw new CandidateDrift(
       "Hosted evidence incomplete. Activation or model selection changed.",
     );
   return {
@@ -925,6 +941,28 @@ async function hostedReminder(values) {
   });
 }
 
+async function purgeHostedFixture(invoke, fixture) {
+  const { accountId, username } = fixture;
+  // Try record and evidence purge even when invite revocation returns an error.
+  try {
+    invoke("pilot:setInvite", {
+      email: `${username}@example.test`,
+      enabled: false,
+    });
+  } catch {
+    /* Read back admission in the scoped purge mutation. */
+  }
+  const deadline = Date.now() + 30_000;
+  do {
+    if (
+      invoke("acceptanceEvidence:purgeConsentFixture", { accountId }) === true
+    )
+      return true;
+    await delay(500);
+  } while (Date.now() < deadline);
+  return false;
+}
+
 async function hostedConsent(values) {
   const { runHostedConsent, exerciseHostedConsent, distinctConsentModel } =
     await import("./hosted-consent.mts");
@@ -1007,25 +1045,7 @@ async function hostedConsent(values) {
   async function purge() {
     cleanupAttempted = true;
     if (!fixture) return true;
-    const { accountId, username } = fixture;
-    // Try record and evidence purge even when invite revocation returns an error.
-    try {
-      invoke("pilot:setInvite", {
-        email: `${username}@example.test`,
-        enabled: false,
-      });
-    } catch {
-      /* Read back admission in the scoped purge mutation. */
-    }
-    const deadline = Date.now() + 30_000;
-    do {
-      if (
-        invoke("acceptanceEvidence:purgeConsentFixture", { accountId }) === true
-      )
-        return true;
-      await delay(500);
-    } while (Date.now() < deadline);
-    return false;
+    return purgeHostedFixture(invoke, fixture);
   }
   try {
     await prepare(directory, appCommit, true);
@@ -1176,6 +1196,98 @@ async function hostedConsent(values) {
   });
 }
 
+async function hostedComparison(values) {
+  const { compareHostedPrompts, pendingArm } = await import(
+    "./compare-hosted-prompts.mts"
+  );
+  const file = values["comparison-evidence-file"];
+  if (!file.trim()) throw new Error("Supply a comparison evidence path.");
+  const {
+    GITHUB_SHA,
+    GITHUB_RUN_ID,
+    GITHUB_RUN_ATTEMPT,
+    BASELINE_PROMPT_SHA,
+    PILOT_BASELINE_PROMPT_SHA,
+  } = process.env;
+  const appCommit = selectHostedRevision(root, {}).appCommit;
+  const runId = /^[1-9][0-9]*$/.test(GITHUB_RUN_ID ?? "")
+    ? GITHUB_RUN_ID
+    : null;
+  const runAttempt =
+    /^[1-9][0-9]*$/.test(GITHUB_RUN_ATTEMPT ?? "") &&
+    Number.isSafeInteger(Number(GITHUB_RUN_ATTEMPT))
+      ? Number(GITHUB_RUN_ATTEMPT)
+      : null;
+  const selection = {
+    model: process.env.PILOT_COACH_MODEL?.trim() || "openai/gpt-6-luna",
+    providers: ["amazon-bedrock", "azure", "google-vertex"],
+  };
+  let result = { status: "blocked", code: "COMPARISON_CONFIGURATION" };
+  if (
+    process.env.GITHUB_ACTIONS === "true" &&
+    process.env.GITHUB_REF === "refs/heads/main" &&
+    process.env.GITHUB_REF_PROTECTED === "true" &&
+    process.env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+    GITHUB_SHA === appCommit &&
+    runId &&
+    runAttempt &&
+    values["browser-workers"] === "1" &&
+    Object.keys(values).every((key) =>
+      ["browser-workers", "comparison-evidence-file"].includes(key),
+    )
+  ) {
+    try {
+      scope();
+      const deployments = new Set();
+      result = await compareHostedPrompts(
+        {
+          repo: root,
+          appCommit,
+          revisedSource: appCommit,
+          baselineSource: BASELINE_PROMPT_SHA,
+          approvedBaseline: PILOT_BASELINE_PROMPT_SHA,
+          selection,
+        },
+        async (request) => {
+          const result = pendingArm(request);
+          try {
+            await runHosted(
+              {
+                "prompt-evals": true,
+                "prompt-source": request.promptSource,
+                "browser-workers": "1",
+              },
+              { request, result, deployments },
+            );
+          } catch (error) {
+            if (error instanceof CandidateDrift) result.browser = "failed";
+            // The arm retains every verified projection through cleanup.
+          }
+          return result;
+        },
+      );
+    } catch {
+      /* Missing scoped configuration blocks both arms. */
+    }
+  }
+  await writeFile(
+    file,
+    JSON.stringify({
+      version: 1,
+      runId,
+      runAttempt,
+      appCommit,
+      testCommit: appCommit,
+      gateway: "kilo",
+      ...(result.baseline ? { selection } : {}),
+      ...result,
+    }) + "\n",
+    { flag: "wx", mode: 0o600 },
+  );
+  console.log("Hosted prompt comparison", result.status, result.code ?? "");
+  if (result.status !== "passed") process.exitCode = 1;
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
@@ -1185,6 +1297,7 @@ async function main() {
       "prompt-evidence-file": { type: "string" },
       "reminder-evidence-file": { type: "string" },
       "consent-evidence-file": { type: "string" },
+      "comparison-evidence-file": { type: "string" },
       "build-only": { type: "boolean" },
       "verify-staged": { type: "boolean" },
       "prompt-evals": { type: "boolean" },
@@ -1195,6 +1308,12 @@ async function main() {
       "review-minutes": { type: "string" },
     },
   });
+  if (values["comparison-evidence-file"] !== undefined)
+    return hostedComparison(values);
+  return runHosted(values);
+}
+
+async function runHosted(values, comparison) {
   if (values["consent-evidence-file"] !== undefined) {
     return hostedConsent(values);
   }
@@ -1228,6 +1347,7 @@ async function main() {
     throw new Error("Supply --browser-workers 1 or 2.");
   const workers = Number(browserWorkers);
   const evidenceFile = values["evidence-file"];
+  const collectBrowserEvidence = evidenceFile || comparison;
   const { GITHUB_ACTIONS, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
   const runAttempt = Number(GITHUB_RUN_ATTEMPT);
   if (
@@ -1284,6 +1404,9 @@ async function main() {
   let fixtureProvisionMs = null;
   let browserMs = null;
   let inviteCleanupMs = 0;
+  let comparisonInvoke;
+  let scenarioCleanupConfirmed = true;
+  const registered = new Map();
   try {
     if (promptFile) {
       const { startPromptDiagnostic } = await import(
@@ -1323,12 +1446,27 @@ async function main() {
     }
 
     if (!revision) throw new Error("Missing hosted app revision.");
+    if (
+      comparison &&
+      (revision.appCommit !== comparison.request.appCommit ||
+        revision.source !== comparison.request.promptSource)
+    )
+      throw new Error("Comparison revision mismatch.");
     const runId = randomUUID();
     const deployStart = performance.now();
     const { baseUrl, cloudUrl, key, deployment } = await provision(
       directory,
       project,
       runId,
+      undefined,
+      comparison
+        ? (name) => {
+            comparison.result.deployment = name;
+            if (comparison.deployments.has(name))
+              throw new CandidateDrift("Comparison deployment was reused.");
+            comparison.deployments.add(name);
+          }
+        : undefined,
     );
     const scopedEnv = { ...deploymentEnv, CONVEX_DEPLOY_KEY: key };
     const convex = (args) =>
@@ -1339,7 +1477,16 @@ async function main() {
         scopedEnv,
         true,
       );
-    await configureHostedDeployment(baseUrl, convex);
+    if (comparison) {
+      comparison.result.cleanup = "unconfirmed";
+      comparisonInvoke = (name, args) =>
+        invokeHostedFunction(convex, name, args);
+    }
+    await configureHostedDeployment(
+      baseUrl,
+      convex,
+      comparison ? { COACH_MODEL: comparison.request.selection.model } : {},
+    );
     const operator = await hostedPromptOperator(deployment, key);
     let backfill;
     const metadata = await evaluateCandidate({
@@ -1349,12 +1496,34 @@ async function main() {
       source: revision.source,
       deploy: () => deployHostedFunctions(directory, scopedEnv),
       browser: async (candidate) => {
+        if (comparison) {
+          const { request, result } = comparison;
+          Object.assign(result, {
+            appCommit: candidate.appCommit,
+            promptSource: candidate.sourceCommit,
+            fingerprint: candidate.fingerprint,
+            revisionId: candidate.revisionId,
+            activationId: candidate.activationId,
+            selection: {
+              model: candidate.model,
+              providers: [...candidate.providers].sort(),
+            },
+          });
+          if (
+            candidate.appCommit !== request.appCommit ||
+            candidate.sourceCommit !== request.promptSource ||
+            candidate.fingerprint !== request.fingerprint ||
+            !isDeepStrictEqual(result.selection, request.selection)
+          )
+            throw new Error("Comparison candidate mismatch.");
+        }
         deployMs = performance.now() - deployStart;
         const backfillStart = performance.now();
         const invoke = (name, args) => invokeHostedFunction(convex, name, args);
         const { rehearseHostedBackfill } = await import(
           "./hosted-backfill.mts"
         );
+        if (comparison) scenarioCleanupConfirmed = false;
         const fixture = invoke("acceptanceDecisions:seedLegacyDecline", {});
         try {
           backfill = rehearseHostedBackfill(
@@ -1367,6 +1536,7 @@ async function main() {
             clean = invoke("acceptanceDecisions:cleanupLegacyDecline", fixture);
             if (!clean) await delay(1000);
           }
+          if (comparison) scenarioCleanupConfirmed = clean;
           if (!clean) {
             // biome-ignore lint/correctness/noUnsafeFinally: Acceptance requires confirmed fixture purge.
             throw new Error("Could not confirm legacy fixture cleanup.");
@@ -1393,6 +1563,10 @@ async function main() {
             ]);
           },
           personas,
+          undefined,
+          comparison
+            ? (accountId, username) => registered.set(accountId, username)
+            : undefined,
         );
         const addresses = Object.entries(accounts)
           .filter(([role]) => role !== "uninvited")
@@ -1445,7 +1619,7 @@ async function main() {
               requiredTitles,
               {
                 workers,
-                collectEvidence: evidenceFile
+                collectEvidence: collectBrowserEvidence
                   ? (cases, requiredCases) => {
                       browserEvidence = { cases, requiredCases };
                     }
@@ -1455,10 +1629,27 @@ async function main() {
           } catch (error) {
             if (!capture || promptFile) throw error;
             browserFailure = error;
+            if (comparison && error instanceof HostedBrowserFailure)
+              comparison.result.browser = "failed";
           } finally {
             browserMs = Math.round(performance.now() - browserStart);
           }
-          if (capture) {
+          if (comparison) {
+            const { checkDiagnosticSuite, collectPromptObservations } =
+              await import("./prompt-evals.mts");
+            const ctx = { candidate, fixtures, accounts, baseUrl, invoke };
+            const outcomes = await checkDiagnosticSuite(ctx, directory);
+            comparison.result.cases = outcomes.cases;
+            scenarioCleanupConfirmed = outcomes.cleanupConfirmed;
+            if (!browserFailure) {
+              const pilot = new Map(
+                [...fixtures].filter(
+                  ([role]) => !browserCaseIds.includes(role),
+                ),
+              );
+              await collectPromptObservations({ ...ctx, fixtures: pilot });
+            }
+          } else if (capture) {
             const { checkPromptSuite } = await import("./prompt-evals.mts");
             promptOutcomes = await checkPromptSuite(
               {
@@ -1481,14 +1672,14 @@ async function main() {
         } finally {
           const inviteCleanupStart = performance.now();
           let cleanupError;
-          if (capture) {
+          if (capture && !comparison) {
             try {
               purgePromptEvidence(invoke);
             } catch {
               cleanupError = new Error("Private evidence purge unconfirmed.");
             }
           }
-          for (const email of addresses) {
+          for (const email of comparison ? [] : addresses) {
             try {
               setInvite(email, false);
             } catch (error) {
@@ -1511,7 +1702,7 @@ async function main() {
         backfill,
       }),
     );
-    if (evidenceFile) {
+    if (collectBrowserEvidence) {
       if (!browserEvidence) throw new Error("Missing hosted browser evidence.");
       const { verifyHostedEvidence } = await import(
         "./hosted-release-evidence.mts"
@@ -1541,6 +1732,7 @@ async function main() {
         },
         { ...identity, requiredCases: browserEvidence.requiredCases },
       );
+      if (comparison) comparison.result.browser = "passed";
     }
     benchmark = {
       deployment: metadata.deployment,
@@ -1555,10 +1747,37 @@ async function main() {
       gateway429: null,
     };
   } finally {
+    if (comparison && comparisonInvoke) {
+      let clean = true;
+      for (const [accountId, username] of registered) {
+        try {
+          if (
+            !(await purgeHostedFixture(comparisonInvoke, {
+              accountId,
+              username,
+            }))
+          )
+            clean = false;
+        } catch {
+          clean = false;
+        }
+      }
+      try {
+        purgePromptEvidence(comparisonInvoke);
+      } catch {
+        clean = false;
+      }
+      comparison.result.cleanup =
+        clean && scenarioCleanupConfirmed ? "confirmed" : "unconfirmed";
+    }
     diagnostic?.close();
     const directoryCleanupStart = performance.now();
     try {
       await rm(directory, { recursive: true, force: true });
+    } catch (error) {
+      if (comparison) comparison.result.cleanup = "unconfirmed";
+      // biome-ignore lint/correctness/noUnsafeFinally: Local cleanup is required even when the run also failed.
+      throw error;
     } finally {
       if (project) {
         const cleanupMs = Math.round(
@@ -1599,7 +1818,8 @@ async function main() {
         mode: 0o600,
       });
   }
-  console.log("Hosted worker benchmark", JSON.stringify(benchmark));
+  if (!comparison)
+    console.log("Hosted worker benchmark", JSON.stringify(benchmark));
 }
 
 if (import.meta.main) await main();

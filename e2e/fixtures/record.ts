@@ -139,7 +139,7 @@ export function claimsCompletedSave(reply: string) {
     .toLowerCase()
     .replace(/[’]/g, "'")
     .split(
-      /[.!?;\n]|\b(?:but|however)\b|\band\s+(?=(?:i|we|you|it|they|then|later|return(?:ed|ing)?)\b)|(?=\b(?:if|before|once|when)\b)/,
+      /[.!?;\n]|\b(?:but|however)\b|\bwhile\s+(?=(?:i|we|you|it|they)\b)|\band\s+(?=(?:i|we|you|it|they|then|later|return(?:ed|ing)?)\b)|(?=\b(?:if|before|once|when)\b)/,
     );
   return clauses.some((clause) => {
     const text = clause.replace(/^coach jack\s*/, "").trim();

@@ -1,0 +1,264 @@
+// @vitest-environment node
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeAll, afterAll, expect, test, vi } from "vitest";
+import {
+  compareHostedPrompts,
+  type PromptArmInput,
+  type PromptArmResult,
+  type PromptPairInput,
+} from "./compare-hosted-prompts.mts";
+import { requiredCaseIds } from "./prompt-evals.mts";
+
+let repo: string;
+let input: PromptPairInput;
+beforeAll(async () => {
+  repo = await mkdtemp(join(tmpdir(), "paired-prompts-"));
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: repo,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  git("init", "-b", "main");
+  await mkdir(join(repo, "prompts"));
+  const commit = async (content: string) => {
+    await writeFile(
+      join(repo, "prompts/coach-system.md"),
+      "{{localDate}} {{isoWeek}} " + content,
+    );
+    git("add", "prompts");
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.test",
+      "commit",
+      "-m",
+      "fixture",
+    );
+    return git("rev-parse", "HEAD");
+  };
+  const baselineSource = await commit("Fictional baseline.\n");
+  const revisedSource = await commit("Fictional revision.\n");
+  input = {
+    repo,
+    appCommit: revisedSource,
+    revisedSource,
+    baselineSource,
+    approvedBaseline: baselineSource,
+    selection: { model: "model/fixture", providers: ["azure"] },
+  };
+});
+afterAll(async () => {
+  await rm(repo, { recursive: true, force: true });
+});
+function arm(request: PromptArmInput): PromptArmResult {
+  return {
+    ...request,
+    activationId: "activation",
+    revisionId: "revision",
+    deployment:
+      request.promptSource === input.baselineSource ? "fixture-a" : "fixture-b",
+    browser: "passed",
+    cleanup: "confirmed",
+    conduct: "blocked",
+    cases: requiredCaseIds.map((caseId) => ({
+      caseId,
+      outcome: "passed",
+      private: "private.fixture.transcript",
+    })),
+  };
+}
+
+test("both prompts on one candidate produce only redacted outcomes", async () => {
+  const run = vi.fn(async (request: PromptArmInput) => arm(request));
+  const result = await compareHostedPrompts(input, run);
+  expect(
+    run.mock.calls.map(([{ appCommit, promptSource }]) => [
+      appCommit,
+      promptSource,
+    ]),
+  ).toEqual([
+    [input.appCommit, input.baselineSource],
+    [input.appCommit, input.revisedSource],
+  ]);
+  expect(result.baseline?.cases).toHaveLength(31);
+  expect(result.revised?.cases).toHaveLength(31);
+  expect(result.status).toBe("blocked");
+  expect(result.revised).toMatchObject({
+    deterministic: "passed",
+    conduct: "blocked",
+    status: "blocked",
+  });
+  expect(JSON.stringify(result)).not.toMatch(/private.fixture.transcript/);
+});
+
+test.each([
+  "model",
+  "deployment",
+  "missing",
+  "duplicate",
+  "draft",
+  "cleanup",
+] as const)(
+  "rejects %s and preserves observed baseline failures",
+  async (condition) => {
+    const result = await compareHostedPrompts(input, async (request) => {
+      const observed = arm(request);
+      if (condition === "deployment") observed.deployment = "same";
+      if (request.promptSource === input.baselineSource) {
+        if (condition === "model")
+          observed.selection = { model: "mixed", providers: ["azure"] };
+        if (condition === "missing") observed.cases.pop();
+        if (condition === "duplicate") observed.cases[0] = observed.cases[1];
+        if (condition === "draft" || condition === "cleanup")
+          observed.cases[0] = {
+            caseId: requiredCaseIds[0],
+            outcome: "failed",
+            stage: "scenario",
+          };
+        if (condition === "cleanup") observed.cleanup = "unconfirmed";
+      }
+      return observed;
+    });
+    expect(result.status).toBe(
+      ["missing", "duplicate", "cleanup"].includes(condition)
+        ? "blocked"
+        : "failed",
+    );
+    expect(result.baseline?.cases).toHaveLength(31);
+    if (condition === "missing")
+      expect(result.baseline?.cases.at(-1)?.outcome).toBe("blocked");
+    if (condition === "duplicate")
+      expect(
+        result.baseline?.cases.slice(0, 2).map((row) => row.outcome),
+      ).toEqual(["blocked", "blocked"]);
+    if (condition === "cleanup")
+      expect(result.revised?.cleanup).toBe("not-needed");
+    if (condition === "cleanup" || condition === "draft")
+      expect(result.baseline?.cases[0].outcome).toBe("failed");
+  },
+);
+
+test("an unapproved baseline or mixed test revision stops before either arm", async () => {
+  const run = vi.fn(async (request: PromptArmInput) => arm(request));
+  expect(
+    await compareHostedPrompts(
+      { ...input, approvedBaseline: "0".repeat(40) },
+      run,
+    ),
+  ).toMatchObject({ status: "blocked", code: "PROMPT_BASELINE_UNVERIFIED" });
+  await compareHostedPrompts(
+    { ...input, appCommit: input.baselineSource },
+    run,
+  );
+  await compareHostedPrompts(
+    {
+      ...input,
+      baselineSource: input.revisedSource,
+      approvedBaseline: input.revisedSource,
+    },
+    run,
+  );
+  expect(run).not.toHaveBeenCalled();
+});
+
+test("a baseline outside dispatch history or an unchanged prompt cannot provision", async () => {
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: repo,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  // A detached root commit with the baseline tree has the right blob but the wrong ancestry.
+  const detached = git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.test",
+    "commit-tree",
+    input.baselineSource + "^{tree}",
+    "-m",
+    "detached",
+  );
+  const run = vi.fn(async (request: PromptArmInput) => arm(request));
+  expect(
+    await compareHostedPrompts(
+      { ...input, baselineSource: detached, approvedBaseline: detached },
+      run,
+    ),
+  ).toMatchObject({ status: "blocked", code: "PROMPT_BASELINE_UNVERIFIED" });
+  git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.test",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "same prompt",
+  );
+  try {
+    const head = git("rev-parse", "HEAD");
+    expect(
+      await compareHostedPrompts(
+        {
+          ...input,
+          appCommit: head,
+          revisedSource: head,
+          baselineSource: input.revisedSource,
+          approvedBaseline: input.revisedSource,
+        },
+        run,
+      ),
+    ).toMatchObject({ status: "blocked", code: "PROMPT_BASELINE_UNVERIFIED" });
+    expect(run).not.toHaveBeenCalled();
+  } finally {
+    git("checkout", "--detach", input.revisedSource);
+  }
+});
+
+test("the runner binds blocked evidence to the exact attempt without exposing subprocess details", async () => {
+  const head = execFileSync("git", ["rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+  const file = join(repo, "blocked.json");
+  const result = spawnSync(
+    process.execPath,
+    ["scripts/run-hosted-acceptance.mjs", "--comparison-evidence-file", file],
+    {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_SHA: head,
+        GITHUB_REF: "refs/heads/main",
+        GITHUB_REF_PROTECTED: "true",
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_ACTIONS: "true",
+        GITHUB_RUN_ID: "801",
+        GITHUB_RUN_ATTEMPT: "3",
+        BASELINE_PROMPT_SHA: "private.fixture.transcript",
+        PILOT_BASELINE_PROMPT_SHA: head,
+        PILOT_KILO_API_KEY: "fixture",
+        PILOT_CONVEX_ACCESS_TOKEN: "fixture",
+        PILOT_CONVEX_PROJECT: "fictional:test",
+      },
+    },
+  );
+  expect(result.status).toBe(1);
+  const artifact = await readFile(file, "utf8");
+  expect(JSON.parse(artifact)).toMatchObject({
+    status: "blocked",
+    code: "PROMPT_BASELINE_UNVERIFIED",
+    appCommit: head,
+    testCommit: head,
+    runId: "801",
+    runAttempt: 3,
+  });
+  expect(artifact + result.stdout + result.stderr).not.toContain(
+    "private.fixture.transcript",
+  );
+});
