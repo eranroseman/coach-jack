@@ -949,6 +949,79 @@ const invitation = { draft, text: "Review.", receipts: [] };
 const editor = () =>
   container.querySelector('[aria-label="Activity log draft"]');
 
+test("draft field errors explain what to correct when Save is disabled", async () => {
+  send.mockResolvedValueOnce(invitation);
+  await render();
+  await submit();
+  const save = editor()!.querySelector<HTMLButtonElement>(
+    "button[type=submit]",
+  )!;
+  for (const [field, invalid, valid, explanation] of [
+    ["type", "", "Walk", "Enter an activity type"],
+    ["date", "", "2026-12-20", "Enter the date"],
+    ["minutes", "0", "", "Enter a positive whole number"],
+  ]) {
+    const input = editor()!.querySelector<HTMLInputElement>(
+      `input[name=${field}]`,
+    )!;
+    const edit = (value: string) =>
+      updateView(() => {
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    await edit(invalid);
+    expect(save.disabled).toBe(true);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    const errorId = input.getAttribute("aria-describedby");
+    expect(document.getElementById(errorId!)?.textContent).toContain(
+      explanation,
+    );
+    await edit(valid);
+    expect(save.disabled).toBe(false);
+    expect(input.hasAttribute("aria-invalid")).toBe(false);
+    expect(document.getElementById(errorId!)).toBeNull();
+  }
+});
+
+test("draft removal keeps keyboard focus in the review or composer", async () => {
+  const matched = {
+    ...draft.activities[0],
+    match: { plannedId: "p", version: 1 },
+  };
+  send.mockResolvedValueOnce({
+    ...invitation,
+    draft: { ...draft, activities: [matched, ...draft.activities] },
+  });
+  await render();
+  await submit();
+  const [first, second] = editor()!.querySelectorAll("fieldset");
+  const button = (label: string) =>
+    [...editor()!.querySelectorAll("button")].find(
+      (node) => node.textContent === label,
+    )!;
+  async function activate(label: string) {
+    button(label).focus();
+    await click(label);
+  }
+
+  await activate("Remove match");
+  expect(document.activeElement).toBe(first);
+  await activate("Remove activity 1");
+  expect(document.activeElement).toBe(second);
+  await activate("Remove activity 1");
+  expect(document.activeElement).toBe(button("Discard draft"));
+  expect(editor()!.querySelector('[role="status"]')?.textContent).toContain(
+    "No activities remain. Discard this draft",
+  );
+  await click("Save activity");
+  expect(confirm).not.toHaveBeenCalled();
+  await click("Discard draft");
+  expect(document.activeElement).toBe(
+    container.querySelector("textarea[name=message]"),
+  );
+  expect(editor()).toBeNull();
+});
+
 test.each(["mutation", "subscription"])(
   "an unrelated message after %s confirmation carries the saved activity status",
   async (first) => {

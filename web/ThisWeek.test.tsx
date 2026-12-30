@@ -353,9 +353,10 @@ test("a completed activity opens prefilled editing and can be removed only after
 
     await act(async () => button("Remove").click());
     expect(remove).not.toHaveBeenCalled();
+    button("Remove").focus();
     await act(async () => button("Remove").click());
     expect(remove).toHaveBeenCalledWith(expected);
-    expect(container.textContent).toContain("Activity removed");
+    expect(document.activeElement?.textContent).toBe("Activity removed");
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -372,6 +373,9 @@ test("a pending edit or removal protects the open activity draft", async () => {
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   document.body.append(container);
+  const settings = document.body.appendChild(document.createElement("a"));
+  settings.href = "#settings";
+  settings.textContent = "Settings";
   const root = createRoot(container);
   const walk = {
     id: "walk" as Id<"activities">,
@@ -424,22 +428,29 @@ test("a pending edit or removal protects the open activity draft", async () => {
     expect(removeWalk.disabled).toBe(true);
     await act(async () => editDance.click());
     expect(input("type").value).toBe("Walk");
+    settings.focus();
     await act(async () => correction.resolve());
+    expect(document.activeElement).toBe(settings);
     expect(editDance.disabled).toBe(false);
 
     await act(async () => editDance.click());
     input("minutes").value = "25";
+    removeWalk.focus();
     await act(async () => removeWalk.click());
     expect(input("type").closest("fieldset")?.disabled).toBe(true);
     expect(submit().getAttribute("aria-disabled")).toBe("true");
     await act(async () => submit().click());
     expect(correct).toHaveBeenCalledTimes(1);
+    settings.focus();
     await act(async () => removal.resolve());
+    expect(document.activeElement).toBe(settings);
     expect(input("type").value).toBe("Dance");
     expect(input("minutes").value).toBe("25");
     expect(input("type").closest("fieldset")?.disabled).toBe(false);
     expect(submit().hasAttribute("aria-disabled")).toBe(false);
+    submit().focus();
     await act(async () => submit().click());
+    expect(document.activeElement?.textContent).toBe("Activity updated");
     expect(correct).toHaveBeenLastCalledWith(
       expect.objectContaining({
         activityId: dance.id,
@@ -449,6 +460,7 @@ test("a pending edit or removal protects the open activity draft", async () => {
   } finally {
     await act(async () => root.unmount());
     container.remove();
+    settings.remove();
     vi.unstubAllGlobals();
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previousActEnvironment);
   }

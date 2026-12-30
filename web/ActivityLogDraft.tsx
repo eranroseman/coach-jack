@@ -26,24 +26,27 @@ export function ActivityLogDraft({
   const id = useId();
   const [keys, setKeys] = useState(() => activities.map((_, index) => index));
   const changed = useRef<HTMLFieldSetElement>(null);
+  const discard = useRef<HTMLButtonElement>(null);
+  const conflictKey = conflict === undefined ? undefined : keys[conflict];
   useLayoutEffect(() => {
     const target = changed.current;
     if (
-      conflict !== undefined &&
+      conflictKey !== undefined &&
       target &&
       !document.hidden &&
       !target.closest("[hidden]")
     )
       target.focus();
-  }, [conflict]);
+  }, [conflictKey]);
+  const invalidFields = activities.map(({ type, date, minutes }) => ({
+    type: !type.trim(),
+    date: !date,
+    minutes:
+      minutes !== null && (!Number.isSafeInteger(minutes) || minutes <= 0),
+  }));
   const invalid =
     !activities.length ||
-    activities.some(
-      ({ type, date, minutes }) =>
-        !type.trim() ||
-        !date ||
-        (minutes !== null && (!Number.isSafeInteger(minutes) || minutes <= 0)),
-    );
+    invalidFields.some(({ type, date, minutes }) => type || date || minutes);
   return (
     <section aria-label="Activity log draft" className="activity-log-draft">
       <h3>Activity log draft</h3>
@@ -68,6 +71,13 @@ export function ActivityLogDraft({
               ),
             });
           const { planned } = row;
+          const rowId = `${id}-${keys[index]}`;
+          const invalidRow = invalidFields[index];
+          const typeError = invalidRow.type ? `${rowId}-type-error` : undefined;
+          const dateError = invalidRow.date ? `${rowId}-date-error` : undefined;
+          const minutesError = invalidRow.minutes
+            ? `${rowId}-minutes-error`
+            : undefined;
           return (
             <fieldset
               key={keys[index]}
@@ -89,10 +99,17 @@ export function ActivityLogDraft({
                   required
                   disabled={locked}
                   maxLength={ACTIVITY_TEXT_MAX_LENGTH}
+                  aria-invalid={invalidRow.type || undefined}
+                  aria-describedby={typeError}
                   value={row.type}
                   onInput={(e) => edit({ type: e.currentTarget.value })}
                 />
               </label>
+              {typeError && (
+                <p id={typeError} role="alert">
+                  Enter an activity type, such as Walk.
+                </p>
+              )}
               <label>
                 Date
                 <input
@@ -100,10 +117,17 @@ export function ActivityLogDraft({
                   type="date"
                   required
                   disabled={locked}
+                  aria-invalid={invalidRow.date || undefined}
+                  aria-describedby={dateError}
                   value={row.date}
                   onInput={(e) => edit({ date: e.currentTarget.value })}
                 />
               </label>
+              {dateError && (
+                <p id={dateError} role="alert">
+                  Enter the date you completed this activity.
+                </p>
+              )}
               <label>
                 Minutes (optional)
                 <input
@@ -112,6 +136,8 @@ export function ActivityLogDraft({
                   min="1"
                   step="1"
                   disabled={locked}
+                  aria-invalid={invalidRow.minutes || undefined}
+                  aria-describedby={minutesError}
                   value={row.minutes ?? ""}
                   onInput={(e) =>
                     edit({
@@ -123,8 +149,13 @@ export function ActivityLogDraft({
                   }
                 />
               </label>
+              {minutesError && (
+                <p id={minutesError} role="alert">
+                  Enter a positive whole number of minutes, or leave it blank.
+                </p>
+              )}
               {(["start", "intensity", "notes"] as const).map((field) => {
-                const fieldId = `${id}-${keys[index]}-${field}`;
+                const fieldId = `${rowId}-${field}`;
                 const Field = field === "notes" ? "textarea" : "input";
                 return (
                   <label key={field} htmlFor={fieldId}>
@@ -173,9 +204,11 @@ export function ActivityLogDraft({
                   <button
                     type="button"
                     disabled={locked}
-                    onClick={() =>
-                      edit({ match: undefined, planned: undefined })
-                    }
+                    onClick={({ currentTarget }) => {
+                      if (document.activeElement === currentTarget)
+                        currentTarget.closest("fieldset")?.focus();
+                      edit({ match: undefined, planned: undefined });
+                    }}
                   >
                     Remove match
                   </button>
@@ -184,7 +217,16 @@ export function ActivityLogDraft({
               <button
                 type="button"
                 disabled={locked}
-                onClick={() => {
+                onClick={({ currentTarget }) => {
+                  const row = currentTarget.closest("fieldset");
+                  if (row?.contains(document.activeElement)) {
+                    const next = row.nextElementSibling;
+                    const previous = row.previousElementSibling;
+                    if (next instanceof HTMLFieldSetElement) next.focus();
+                    else if (previous instanceof HTMLFieldSetElement)
+                      previous.focus();
+                    else discard.current?.focus();
+                  }
                   setKeys(keys.filter((_, i) => i !== index));
                   onChange({
                     ...draft,
@@ -197,6 +239,10 @@ export function ActivityLogDraft({
             </fieldset>
           );
         })}
+        <p className="action-status" role="status">
+          {!activities.length &&
+            "No activities remain. Discard this draft to return to the message box."}
+        </p>
         <div className="activity-actions">
           <button
             type="submit"
@@ -204,7 +250,12 @@ export function ActivityLogDraft({
           >
             Save activity
           </button>
-          <button type="button" disabled={locked} onClick={onDiscard}>
+          <button
+            ref={discard}
+            type="button"
+            disabled={locked}
+            onClick={onDiscard}
+          >
             Discard draft
           </button>
         </div>

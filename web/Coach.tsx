@@ -404,7 +404,17 @@ function Conversation({
               conflict={chat.conflict}
               onChange={chat.changeDraft}
               onSave={save}
-              onDiscard={chat.discardDraft}
+              onDiscard={() => {
+                const target = composer.current ?? heading.current;
+                if (
+                  active &&
+                  target &&
+                  !target.closest("[hidden]") &&
+                  document.activeElement?.closest(".draft-controls")
+                )
+                  target.focus();
+                chat.discardDraft();
+              }}
             />
           )}
           {chat.invalidDraft && (

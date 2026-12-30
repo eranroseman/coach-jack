@@ -1,11 +1,5 @@
 import { useMutation, useQuery } from "convex/react";
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../convex/_generated/api";
 import { shiftWeek, weekBounds, weekOf } from "../convex/domain/isoCalendar";
 import type { RecordId } from "../convex/records";
@@ -325,15 +319,24 @@ export function ThisWeek({
   const rangeHeading = useRef<HTMLHeadingElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const noticeElement = useRef<HTMLParagraphElement>(null);
+  const noticeFocus = useRef<HTMLElement | null>(null);
 
   useLayoutEffect(() => {
     if (active && canLog && (logOpen || logRequest)) logInput.current?.focus();
   }, [active, canLog, logOpen, logRequest]);
 
-  useEffect(() => {
-    if (notice && !noticeElement.current?.closest("[hidden]"))
+  useLayoutEffect(() => {
+    const source = noticeFocus.current;
+    noticeFocus.current = null;
+    if (!source || !active || !notice) return;
+    const focused = document.activeElement;
+    if (focused !== source && focused !== document.body) return;
+    if (notice === "failed") {
+      (source.isConnected ? source : rangeHeading.current)?.focus();
+    } else {
       noticeElement.current?.focus();
-  }, [notice]);
+    }
+  }, [active, notice]);
 
   function beginLog() {
     if (logOpen || logRequest) logInput.current?.focus();
@@ -354,6 +357,15 @@ export function ThisWeek({
     const button = opener.current;
     if (button?.isConnected) button.focus();
     else rangeHeading.current?.focus();
+  }
+
+  function closeSavedDraft(result: "updated" | "matched") {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused.closest(".edit-activity")) {
+      noticeFocus.current = focused;
+    }
+    setDraft(undefined);
+    setNotice(result);
   }
 
   function browseWeek(target: string) {
@@ -384,7 +396,11 @@ export function ThisWeek({
     opener.current = button;
   }
 
-  async function confirmRemoval(activity: CompletedActivity) {
+  async function confirmRemoval(
+    activity: CompletedActivity,
+    button: HTMLButtonElement,
+  ) {
+    const hadFocus = document.activeElement === button;
     if (
       mutationPending ||
       !window.confirm(
@@ -405,6 +421,16 @@ export function ThisWeek({
     } catch {
       setNotice("failed");
     } finally {
+      // Native disabling or a subscription update can clear the button's focus.
+      const focused = document.activeElement;
+      if (
+        hadFocus &&
+        (focused === button ||
+          (focused === document.body &&
+            (!button.isConnected || button.disabled)))
+      ) {
+        noticeFocus.current = button;
+      }
       setMutationPending(false);
     }
   }
@@ -496,17 +522,19 @@ export function ThisWeek({
         </div>
       )}
       <div className="panel week-records">
-        {notice && (
-          <p
-            ref={noticeElement}
-            role={notice === "failed" ? "alert" : "status"}
-            tabIndex={-1}
-          >
-            {notice === "updated" && "Activity updated"}
-            {notice === "removed" && "Activity removed"}
-            {notice === "matched" && "Activity saved and matched to the plan"}
-            {notice === "failed" &&
-              "The activity removal couldn’t be confirmed. Please try again."}
+        <p
+          ref={noticeElement}
+          className="action-status"
+          role="status"
+          tabIndex={-1}
+        >
+          {notice === "updated" && "Activity updated"}
+          {notice === "removed" && "Activity removed"}
+          {notice === "matched" && "Activity saved and matched to the plan"}
+        </p>
+        {notice === "failed" && (
+          <p role="alert">
+            The activity removal couldn’t be confirmed. Please try again.
           </p>
         )}
         {visibleSummary === undefined ? (
@@ -602,10 +630,7 @@ export function ThisWeek({
                         latestDate: lastLogDate,
                       }}
                       cancel={closeDraft}
-                      onLogged={() => {
-                        setDraft(undefined);
-                        setNotice("matched");
-                      }}
+                      onLogged={() => closeSavedDraft("matched")}
                     />
                   )}
                 </>
@@ -639,7 +664,9 @@ export function ThisWeek({
                         type="button"
                         disabled={mutationPending}
                         aria-label={`Remove, ${labelDetails}`}
-                        onClick={() => void confirmRemoval(activity)}
+                        onClick={(event) =>
+                          void confirmRemoval(activity, event.currentTarget)
+                        }
                       >
                         Remove
                       </button>
@@ -664,8 +691,7 @@ export function ThisWeek({
                             expectedVersion: editing.version,
                             activity: updated,
                           });
-                          setDraft(undefined);
-                          setNotice("updated");
+                          closeSavedDraft("updated");
                         } finally {
                           setMutationPending(false);
                         }

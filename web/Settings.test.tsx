@@ -134,7 +134,7 @@ test("Settings keeps its editor and saves across a paused subscription", async (
   }
 });
 
-test("a failed reminder save unpins the error and leaves the draft ready to retry", async () => {
+test("a failed reminder save announces the error and leaves the draft ready to retry", async () => {
   const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.body.appendChild(document.createElement("div"));
@@ -149,13 +149,14 @@ test("a failed reminder save unpins the error and leaves the draft ready to retr
     )!;
     const controls = save.parentElement!;
     await act(async () => checkIn.click());
-    expect(controls.hasAttribute("data-pinned")).toBe(true);
+    expect(controls.querySelector('[role="status"]')?.textContent).toBe(
+      "Unsaved changes.",
+    );
     save.focus();
     await act(async () => save.click());
     expect(controls.querySelector('[role="alert"]')?.textContent).toContain(
       "Couldn’t save settings",
     );
-    expect(controls.hasAttribute("data-pinned")).toBe(false);
     expect(save.hasAttribute("aria-disabled")).toBe(false);
     expect(document.activeElement).toBe(save);
     expect(checkIn.checked).toBe(true);

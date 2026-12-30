@@ -74,21 +74,6 @@
   gap: 0.45rem;
 }
 
-@media (max-width: 43rem) and (min-height: 28rem) {
-  html:has(.settings-panel:not([hidden]) .settings-save[data-pinned]) {
-    scroll-padding-block-end: 6rem;
-  }
-
-  .settings-save[data-pinned] {
-    position: sticky;
-    z-index: 1;
-    inset-block-end: 0;
-    padding-block: 0.5rem max(0.5rem, env(safe-area-inset-bottom));
-    border-block-start: 1px solid var(--line);
-    background: var(--surface);
-  }
-}
-
 @media (max-width: 24rem) {
   .reminder-schedule {
     padding-inline-start: 0;
