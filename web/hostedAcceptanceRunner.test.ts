@@ -75,10 +75,26 @@ test("only the disposable Coach evidence adapter emits tool order", async () => 
         },
       ],
     };
-    const toolNames = ["draftActivities", "readProgress"];
+    const ambiguousDate = {
+      type: "tool-call",
+      toolName: "beginCoachWork",
+      toolCallId: "private-work-id",
+      input: "private-tool-input",
+    } as const;
+    const decisionStep = {
+      toolCalls: [ambiguousDate],
+      toolResults: [
+        {
+          ...ambiguousDate,
+          type: "tool-result" as const,
+          output: { error: "AMBIGUOUS_ACTIVITY_DATE" },
+        },
+      ],
+    };
+    const toolNames = ["draftActivities", "readProgress", "beginCoachWork"];
     disposable.coachToolEvidence.onTurn?.(
       2,
-      [firstStep, secondStep],
+      [firstStep, secondStep, decisionStep],
       toolNames,
     );
     disposable.coachToolEvidence.onTurn?.(
@@ -107,6 +123,11 @@ test("only the disposable Coach evidence adapter emits tool order", async () => 
         },
         { stepIndex: 1, name: "readProgress", status: "error" },
         { stepIndex: 1, name: "unknown", status: "no_result" },
+        {
+          stepIndex: 2,
+          name: "beginCoachWork",
+          status: "ambiguous_activity_date",
+        },
       ],
     });
     expect(emptyMarker).toEqual({ sequence: 3, calls: [] });

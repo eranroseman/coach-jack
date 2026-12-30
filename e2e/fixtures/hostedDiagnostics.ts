@@ -22,6 +22,7 @@ const callSchema = z.object({
   status: z.enum([
     "ok",
     "unavailable",
+    "ambiguous_activity_date",
     "invalid_continuation",
     "invalid_call",
     "error",
@@ -62,9 +63,22 @@ export const gatewayFailureMarkerSchema = z.object({
   phase,
   status: gatewayStatus,
 });
+const successfulCall = callSchema.extend({ status: z.literal("ok") });
 export const successfulMarkerSchema = z.object({
   ...markerFields,
-  calls: z.array(callSchema.extend({ status: z.literal("ok") })),
+  calls: z.array(successfulCall),
+});
+export const activityDateMarkerSchema = z.object({
+  ...markerFields,
+  calls: z.array(
+    z.union([
+      successfulCall,
+      callSchema.extend({
+        name: z.literal("beginCoachWork"),
+        status: z.literal("ambiguous_activity_date"),
+      }),
+    ]),
+  ),
 });
 const diagnosticCalls = z.array(callSchema).max(48);
 const markerSchema = z.object({ ...markerFields, calls: diagnosticCalls });

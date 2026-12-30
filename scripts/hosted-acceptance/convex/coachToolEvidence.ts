@@ -4,6 +4,7 @@ import type { CoachEvidence } from "./coachEvidenceTypes";
 type Status =
   | "ok"
   | "unavailable"
+  | "ambiguous_activity_date"
   | "invalid_continuation"
   | "invalid_call"
   | "error"
@@ -15,6 +16,8 @@ function resultStatus(output: unknown): Status {
   switch (output.error) {
     case "OPERATION_UNAVAILABLE":
       return "unavailable";
+    case "AMBIGUOUS_ACTIVITY_DATE":
+      return "ambiguous_activity_date";
     case "INVALID_CONTINUATION":
       return "invalid_continuation";
     default:

@@ -1,6 +1,33 @@
 import { expect, test } from "vitest";
+import {
+  activityDateMarkerSchema,
+  successfulMarkerSchema,
+} from "../e2e/fixtures/hostedDiagnostics.ts";
 import { HostedTiming } from "../e2e/fixtures/hostedTiming.ts";
 import { assessBrowserCases } from "./hosted-acceptance-report.mjs";
+
+test("only the activity date trace accepts the ambiguous date refusal", () => {
+  const call = {
+    name: "beginCoachWork",
+    stepIndex: 0,
+    status: "ambiguous_activity_date",
+  };
+  const marker = { sequence: 9, calls: [call] };
+  expect(activityDateMarkerSchema.safeParse(marker).success).toBe(true);
+  expect(successfulMarkerSchema.safeParse(marker).success).toBe(false);
+  expect(
+    activityDateMarkerSchema.safeParse({
+      ...marker,
+      calls: [{ ...call, name: "draftActivities" }],
+    }).success,
+  ).toBe(false);
+  expect(
+    activityDateMarkerSchema.safeParse({
+      ...marker,
+      calls: [{ ...call, status: "error" }],
+    }).success,
+  ).toBe(false);
+});
 
 test("overlapping reply waits count once, while observed model fetch times add up", () => {
   let now = 100;

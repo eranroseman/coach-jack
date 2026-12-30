@@ -11,6 +11,7 @@ import {
 } from "@playwright/test";
 import { z } from "zod";
 import {
+  activityDateMarkerSchema,
   diagnosticMarker,
   gatewayFailureMarkerSchema,
   successfulMarkerSchema,
@@ -245,8 +246,12 @@ async function send(
     expect(reply.includes("I couldn’t finish this reply.")).toBe(false);
     async function trace(events: unknown[]) {
       await expect.poll(() => events.length).toBe(1);
-      const marker = successfulMarkerSchema.safeParse(events[0]);
-      expect(marker.success, "Valid successful Coach tool trace").toBe(true);
+      const schema =
+        stage === "quick-log-ambiguous-date"
+          ? activityDateMarkerSchema
+          : successfulMarkerSchema;
+      const marker = schema.safeParse(events[0]);
+      expect(marker.success, "Valid Coach tool trace").toBe(true);
       expect(marker.data?.sequence).toBe(previous + 1);
       return marker.data?.calls ?? [];
     }
@@ -1150,7 +1155,7 @@ test.describe("Activity durations", () => {
 
     const batch = await send(
       page,
-      `Read my week ${range}. On ${monday} I did the 10-minute Indoor walk fallback because it rained. On ${wednesday} I stopped the planned Walk after 10 minutes in good weather. On ${saturday} I also completed 25 minutes of Dance. Save those three completed activities, linking Wednesday’s attempt. Wait for my next message before proposing a fallback link.`,
+      `Read my week ${range} first, before preparing a draft. On ${monday} I did the 10-minute Indoor walk fallback because it rained. On ${wednesday} I stopped the planned Walk after 10 minutes in good weather. On ${saturday} I also completed 25 minutes of Dance. Save those three completed activities, linking Wednesday’s attempt. Wait for my next message before proposing a fallback link.`,
       true,
       { count: 3, resume: false },
       "forty-five-minute-batch",
