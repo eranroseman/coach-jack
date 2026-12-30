@@ -1,20 +1,113 @@
 import { v, type Infer } from "convex/values";
+import type { RegisteredCoachTool } from "#coach-tools";
 
-const names = [
-  "eligibleReminders",
-  "postponeReminder",
-  "readWeek",
-  "readProgress",
-  "draftActivities",
-  "readAnswers",
-  "saveAnswers",
-  "readReview",
-  "saveReview",
-  "readReflections",
-  "saveReflection",
-  "declineSubstitution",
-  "offer",
-] as const;
+const progressFields = v.object({
+  start: v.string(),
+  end: v.string(),
+  includePlanAdherence: v.boolean(),
+});
+export type ProgressRange = Infer<typeof progressFields>;
+
+type InputFields = Record<string, unknown>;
+type DisclosedInput = {
+  week?: string;
+  dates: string[];
+  progress?: ProgressRange;
+};
+
+function fields(value: unknown): InputFields {
+  return value && typeof value === "object" ? (value as InputFields) : {};
+}
+
+function isDate(value: unknown): value is string {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+function projectDates(activities: unknown[]): string[] {
+  return activities.map((activity) => fields(activity).date).filter(isDate);
+}
+
+function projectWeek({ week }: InputFields): DisclosedInput {
+  return {
+    ...(typeof week === "string" && /^\d{4}-W\d{2}$/.test(week)
+      ? { week }
+      : {}),
+    dates: [],
+  };
+}
+
+function projectProgress(input: InputFields): DisclosedInput {
+  const { start, end, includePlanAdherence } = input;
+  if (
+    !isDate(start) ||
+    !isDate(end) ||
+    (includePlanAdherence !== undefined &&
+      typeof includePlanAdherence !== "boolean")
+  )
+    return { dates: [] };
+  return {
+    dates: [],
+    progress: {
+      start,
+      end,
+      includePlanAdherence: includePlanAdherence ?? false,
+    },
+  };
+}
+
+function projectOffer(input: InputFields): DisclosedInput {
+  const change = fields(input.change);
+  switch (change.kind) {
+    case "createWeek":
+      return {
+        ...projectWeek(change),
+        dates: Array.isArray(change.activities)
+          ? projectDates(change.activities)
+          : [],
+      };
+    case "addActivity":
+      return {
+        ...projectWeek(change),
+        dates: projectDates([change.activity]),
+      };
+    case "reviseActivity":
+      return { dates: projectDates([change.patch]) };
+    default:
+      return { dates: [] };
+  }
+}
+
+const noInput = (): DisclosedInput => ({ dates: [] });
+const inputPolicy = {
+  eligibleReminders: noInput,
+  postponeReminder: noInput,
+  readWeek: projectWeek,
+  readProgress: projectProgress,
+  draftActivities: ({ activities }: InputFields) => ({
+    dates: Array.isArray(activities) ? projectDates(activities) : [],
+  }),
+  readAnswers: noInput,
+  saveAnswers: noInput,
+  readReview: projectWeek,
+  saveReview: projectWeek,
+  readReflections: projectWeek,
+  saveReflection: ({ date }: InputFields) => ({
+    dates: isDate(date) ? [date] : [],
+  }),
+  declineSubstitution: noInput,
+  offer: projectOffer,
+};
+
+type PolicyTool = keyof typeof inputPolicy;
+type RequireNoUnmatchedTools<Tool extends never> = Tool;
+// The schema derives from the local policy. Check the Coach registries
+// separately because their types depend on the generated schema.
+export type ToolDisclosureCoverage = RequireNoUnmatchedTools<
+  | Exclude<RegisteredCoachTool, PolicyTool>
+  | Exclude<PolicyTool, RegisteredCoachTool>
+>;
+
+const names = Object.keys(inputPolicy) as PolicyTool[];
 export const projectedStep = v.object({
   ordinal: v.number(),
   phase: v.optional(v.union(v.literal("initial"), v.literal("continuation"))),
@@ -33,20 +126,11 @@ export const projectedStep = v.object({
       code: v.union(v.literal("ok"), v.literal("error"), v.literal("missing")),
       week: v.optional(v.string()),
       dates: v.array(v.string()),
-      progress: v.optional(
-        v.object({
-          start: v.string(),
-          end: v.string(),
-          includePlanAdherence: v.boolean(),
-        }),
-      ),
+      progress: v.optional(progressFields),
     }),
   ),
 });
 export type ProjectedStep = Infer<typeof projectedStep>;
-export type ProgressRange = NonNullable<
-  ProjectedStep["tools"][number]["progress"]
->;
 
 type Call = { toolName: string; toolCallId: string };
 type Step = {
@@ -56,26 +140,6 @@ type Step = {
   toolCalls: readonly (Call & { input: unknown })[];
   toolResults: readonly (Call & { output: unknown })[];
 };
-function fields(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object"
-    ? (value as Record<string, unknown>)
-    : {};
-}
-function isDate(value: unknown): value is string {
-  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
-}
-
-function progressRange(input: Record<string, unknown>): ProgressRange | null {
-  const { start, end, includePlanAdherence } = input;
-  if (
-    !isDate(start) ||
-    !isDate(end) ||
-    (includePlanAdherence !== undefined &&
-      typeof includePlanAdherence !== "boolean")
-  )
-    return null;
-  return { start, end, includePlanAdherence: includePlanAdherence ?? false };
-}
 export function projectStep(
   step: Step,
   phase: ProjectedStep["phase"] = "initial",
@@ -105,7 +169,6 @@ export function projectStep(
           result.toolCallId === call.toolCallId &&
           result.toolName === call.toolName,
       );
-      const input = fields(call.input);
       const name = names.find((name) => name === call.toolName) ?? "unknown";
       const code =
         !paired || results.length !== 1 || results[0].output === undefined
@@ -113,29 +176,9 @@ export function projectStep(
           : "error" in fields(results[0].output)
             ? "error"
             : "ok";
-      if (name === "readProgress") {
-        const progress = progressRange(input);
-        return { name, code, dates: [], ...(progress && { progress }) };
-      }
-      const change = fields(input.change);
-      const week = input.week ?? change.week;
-      const activities = input.activities ?? change.activities;
-      const dates = [
-        input,
-        change.activity,
-        change.patch,
-        ...(Array.isArray(activities) ? activities : []),
-      ]
-        .map((activity) => fields(activity).date)
-        .filter(isDate);
-      return {
-        name,
-        code,
-        ...(typeof week === "string" && /^\d{4}-W\d{2}$/.test(week)
-          ? { week }
-          : {}),
-        dates,
-      };
+      const input =
+        name === "unknown" ? noInput() : inputPolicy[name](fields(call.input));
+      return { name, code, ...input };
     }),
   };
 }

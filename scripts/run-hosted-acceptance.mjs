@@ -46,12 +46,6 @@ function run(cwd, command, args, env = deploymentEnv, quiet = false) {
   return result.stdout;
 }
 
-async function update(file, before, after) {
-  const original = await readFile(file, "utf8");
-  if (!original.includes(before)) throw new Error(`Could not prepare ${file}.`);
-  await writeFile(file, original.replace(before, after));
-}
-
 export function selectHostedRevision(cwd, { branch, appSource, promptSource }) {
   function git(...args) {
     return spawnSync("git", args, {
@@ -125,7 +119,10 @@ async function prepareHostedDependencies(directory) {
   );
 }
 
-export async function stagePromptCapture(directory) {
+export async function stagePromptCapture(
+  directory,
+  fixtures = join(root, "scripts/hosted-acceptance"),
+) {
   const convex = join(directory, "convex");
   await cp(
     join(convex, "coachToolEvidence.ts"),
@@ -138,10 +135,7 @@ export async function stagePromptCapture(directory) {
     ["acceptanceToolEvidence.ts", "coachToolEvidence.ts"],
     ["acceptanceTables.ts", "coachEvidenceTables.ts"],
   ]) {
-    await cp(
-      join(root, "scripts/hosted-acceptance/convex", source),
-      join(convex, target),
-    );
+    await cp(join(fixtures, "convex", source), join(convex, target));
   }
 }
 
@@ -182,45 +176,22 @@ async function prepare(directory, appCommit, capture) {
       join(directory, "node_modules"),
       "dir",
     );
-  await cp(
-    join(appCommit ? directory : root, "scripts/hosted-acceptance"),
+  await stageAcceptance(
     directory,
-    {
-      recursive: true,
-      filter: (path) =>
-        !/\/acceptance(?:Evidence|Projection|ToolEvidence|Tables)(?:\.test)?\.ts$/.test(
-          path,
-        ),
-    },
+    join(appCommit ? directory : root, "scripts/hosted-acceptance"),
+    capture,
   );
-  if (capture) await stagePromptCapture(directory);
-  const config = join(directory, "convex/convex.config.ts");
-  await update(
-    config,
-    'import { defineApp } from "convex/server";',
-    `import acceptancePassword from "@convex-dev/auth/components/password/convex.config.js";
-import acceptanceUsername from "@convex-dev/auth/components/username/convex.config.js";
-import { defineApp } from "convex/server";`,
-  );
-  await update(
-    config,
-    "app.use(staticHosting);",
-    `app.use(staticHosting);
-app.use(acceptancePassword, { name: "acceptancePassword" });
-app.use(acceptanceUsername, { name: "acceptanceUsername" });`,
-  );
-  const main = join(directory, "web/main.tsx");
-  await update(
-    main,
-    'import App from "./App";',
-    `import App from "./App";
-import { AcceptanceSignIn } from "./AcceptanceSignIn";`,
-  );
-  await update(
-    main,
-    "      <App />",
-    '      {location.pathname === "/acceptance-sign-in" ? <AcceptanceSignIn /> : <App />}',
-  );
+}
+
+export async function stageAcceptance(directory, fixtures, capture) {
+  await cp(fixtures, directory, {
+    recursive: true,
+    filter: (path) =>
+      !/\/acceptance(?:Evidence|Projection|ToolEvidence|Tables)(?:\.test)?\.ts$/.test(
+        path,
+      ),
+  });
+  if (capture) await stagePromptCapture(directory, fixtures);
 }
 
 async function verifyStaged(directory) {
@@ -907,6 +878,7 @@ async function main() {
             uploadStart - backfillStart + browserStart - fixtureStart,
           );
           let cases;
+          let browserFailure;
           try {
             cases = await browserSmoke(
               directory,
@@ -922,6 +894,9 @@ async function main() {
                   : undefined,
               },
             );
+          } catch (error) {
+            if (!capture || promptFile) throw error;
+            browserFailure = error;
           } finally {
             browserMs = Math.round(performance.now() - browserStart);
           }
@@ -937,10 +912,12 @@ async function main() {
                 invoke,
               },
               directory,
+              { includePilot: !browserFailure },
             ).catch(() => {
               throw new Error("Prompt acceptance blocked or failed.");
             });
           }
+          if (browserFailure) throw browserFailure;
           if (minutes) await reviewWindow(Number(minutes), baseUrl, accounts);
           return cases;
         } finally {

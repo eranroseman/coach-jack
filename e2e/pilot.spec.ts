@@ -10,6 +10,12 @@ import {
   type Page,
 } from "@playwright/test";
 import { z } from "zod";
+import {
+  diagnosticMarker,
+  successfulMarkerSchema,
+  type CoachDiagnostic,
+  type DiagnosticStage,
+} from "./fixtures/hostedDiagnostics";
 import { reportedNumber, weekMatches, periodTotal } from "./progressReply";
 import {
   discardRecord,
@@ -157,37 +163,19 @@ async function openPilot(
   return page;
 }
 
-const markerSchema = z.object({
-  sequence: z.number().int(),
-  calls: z.array(
-    z.object({
-      name: z.enum([
-        "readWeek",
-        "offer",
-        "readProgress",
-        "draftActivities",
-        "readAnswers",
-        "readReview",
-        "readReflections",
-        "saveReview",
-        "saveAnswers",
-        "saveReflection",
-        "postponeReminder",
-        "eligibleReminders",
-        "declineSubstitution",
-        "unknown",
-      ]),
-      stepIndex: z.number().int().min(0).max(5),
-      status: z.literal("ok"),
-    }),
-  ),
-});
+function recordCoachDiagnostic(observation: CoachDiagnostic): void {
+  test.info().annotations.push({
+    type: "coach-stage",
+    description: JSON.stringify(observation),
+  });
+}
 
 async function send(
   page: Page,
   message?: string,
   traced = false,
   review?: { count: number; resume: boolean },
+  stage?: DiagnosticStage,
 ) {
   await page.getByRole("link", { name: "Coach", exact: true }).click();
   const replies = page.locator('[data-author="assistant"]');
@@ -225,7 +213,7 @@ async function send(
     expect(reply.includes("I couldn’t finish this reply.")).toBe(false);
     async function trace(events: unknown[]) {
       await expect.poll(() => events.length).toBe(1);
-      const marker = markerSchema.safeParse(events[0]);
+      const marker = successfulMarkerSchema.safeParse(events[0]);
       expect(marker.success, "Valid successful Coach tool trace").toBe(true);
       expect(marker.data?.sequence).toBe(previous + 1);
       return marker.data?.calls ?? [];
@@ -259,6 +247,19 @@ async function send(
     return { reply, calls };
   } finally {
     page.off("console", collect);
+    if (stage) {
+      recordCoachDiagnostic({
+        stage,
+        phase: "initial",
+        calls: diagnosticMarker(markers, previous + 1),
+      });
+      if (review?.resume)
+        recordCoachDiagnostic({
+          stage,
+          phase: "continuation",
+          calls: diagnosticMarker(continued, previous + 1),
+        });
+    }
   }
 }
 
@@ -267,16 +268,39 @@ async function proposal(
   message: string,
   activity: RegExp,
   minutes: number,
+  stage?: DiagnosticStage,
 ) {
-  await send(page, message);
   const card = planChangeCard(page);
-  await expect(card).toContainText(activity);
-  await expect(card).toContainText(`${minutes} min`);
+  try {
+    await send(page, message, false, undefined, stage);
+    await expect(card).toContainText(activity);
+    await expect(card).toContainText(`${minutes} min`);
+  } finally {
+    if (stage) await recordProposalDiagnostic(stage, card);
+  }
   return card;
 }
 
 function planChangeCard(page: Page) {
   return page.getByRole("article", { name: "Proposed plan change" });
+}
+
+async function recordProposalDiagnostic(stage: DiagnosticStage, card: Locator) {
+  async function visibleKind() {
+    if (!(await card.isVisible())) return "absent";
+    const change = card.locator(":scope > p:not(.proposal-context)").first();
+    for (const [label, kind] of [
+      [/^Create a plan for\b/, "plan"],
+      [/^Link as a fallback\b/, "fallback"],
+      [/^Link as a substitution\b/, "substitution"],
+      [/^Link as an attempt\b/, "attempt"],
+    ] as const) {
+      if (await change.filter({ hasText: label }).isVisible()) return kind;
+    }
+    return "other";
+  }
+  const proposal = await visibleKind().catch(() => "unobserved" as const);
+  recordCoachDiagnostic({ stage, proposal });
 }
 
 async function applyPlanChange(card: Locator, button = "Accept") {
@@ -433,7 +457,13 @@ test.describe("Shared week", () => {
         "Overall missing durations",
       ).toBe(true);
     }
-    const range = await send(page, request, true);
+    const range = await send(
+      page,
+      request,
+      true,
+      undefined,
+      "twelve-week-range",
+    );
     expect(range.calls).toEqual(["readProgress"]);
     check(range.reply, 65);
     const added = await send(
@@ -441,6 +471,7 @@ test.describe("Shared week", () => {
       `I also completed a 10-minute walk today, ${today}. Save it and then answer the same comparison. ${request}`,
       true,
       { count: 1, resume: true },
+      "twelve-week-review",
     );
     check(added.reply, 75);
     const week = await openWeek(page);
@@ -454,6 +485,8 @@ test.describe("Shared week", () => {
       page,
       `For ${start} through ${end}, ${periodFormat}`,
       true,
+      undefined,
+      "twelve-week-partial",
     );
     expect(partial.calls).toEqual(["readProgress"]);
     expect(periodTotal(partial.reply, start, end, 20)).toBe(true);
@@ -481,12 +514,26 @@ test.describe("Plan decisions", () => {
       `For my fictional week ${monday} through ${sunday}, propose exactly one 30-minute moderate Walk after lunch on ${date}. I want a regular midday break. I choose no fallback. Show the confirmation card.`,
       /walk/i,
       30,
+      "plan-decisions-initial",
     );
     await applyPlanChange(plan);
     const substitution = `Please count my saved ${entry}, the 25-minute Dance on ${date}, as a substitution for my planned Walk on ${date}. Show the confirmation card.`;
-    const [decline, competing] = await Promise.all(
-      [first, second].map((page) => proposal(page, substitution, /dance/i, 25)),
-    );
+    const [decline, competing] = await Promise.all([
+      proposal(
+        first,
+        substitution,
+        /dance/i,
+        25,
+        "plan-decisions-first-substitution",
+      ),
+      proposal(
+        second,
+        substitution,
+        /dance/i,
+        25,
+        "plan-decisions-second-substitution",
+      ),
+    ]);
     for (const card of [decline, competing]) {
       await expect(
         card.getByText("Link as a substitution", { exact: false }),
@@ -655,6 +702,69 @@ test.describe("Plan decisions", () => {
         exact: true,
       }),
     ).toBeVisible();
+  });
+
+  test("a match changed in another session rejects the entire reviewed batch", async ({
+    browser,
+  }) => {
+    test.setTimeout(300_000);
+    const first = await openPilot(browser, "decisions", true);
+    const second = await openPilot(browser, "decisions");
+    const today = Temporal.Now.plainDateISO(timeZone).toString();
+    const plan = await proposal(
+      first,
+      `I want a regular midday break. Plan exactly one moderate 30-minute Walk after lunch on ${today}. No fallback. Show the card.`,
+      /walk/i,
+      30,
+    );
+    await applyPlanChange(plan);
+
+    const prepared = await send(
+      first,
+      `On ${today} I completed 15 minutes of Dance and attempted my planned Walk for 10 minutes. Draft those two activities in that order, matching only the Walk to my plan.`,
+      true,
+    );
+    expect(prepared.calls).toEqual(["readWeek", "draftActivities"]);
+    expect(claimsCompletedSave(prepared.reply)).toBe(false);
+    const draft = first.getByRole("region", { name: "Activity log draft" });
+    const rows = draft.locator("fieldset");
+    const save = draft.getByRole("button", { name: "Save activity" });
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0).getByLabel("Activity type")).toHaveValue(/danc/i);
+    await expect(rows.nth(1).getByLabel("Activity type")).toHaveValue(/walk/i);
+    await expect(
+      rows.nth(1).getByRole("button", { name: "Remove match" }),
+    ).toBeVisible();
+
+    const week = await openWeek(second);
+    await expect(activityRows(week)).toHaveCount(0);
+    await week
+      .getByRole("button", { name: /^Log this activity, Walk/i })
+      .click();
+    const attempt = week.getByRole("region", { name: "Log a new attempt" });
+    await attempt.getByLabel("Minutes (optional)").fill("30");
+    await attempt.getByRole("button", { name: "Save activity" }).click();
+    await expect(
+      week.getByText("Matched the plan", { exact: true }),
+    ).toHaveCount(1);
+    const saved = completedRow(week, today, /walk/i, 30);
+    await expect(saved).toHaveCount(1);
+
+    await save.click();
+    await expect(rows.nth(1).getByRole("alert")).toContainText(
+      "This match changed.",
+    );
+    await expect(save).toBeDisabled();
+    await expect(rows).toHaveCount(2);
+    for (const row of [rows.nth(0), rows.nth(1)]) {
+      for (const label of ["Activity type", "Date", "Minutes (optional)"])
+        await expect(row.getByLabel(label, { exact: true })).toBeEditable();
+    }
+    await expect(activityReceipts(first)).toHaveCount(0);
+    await second.reload();
+    const persisted = await openWeek(second);
+    await expect(activityRows(persisted)).toHaveCount(1);
+    await expect(completedRow(persisted, today, /walk/i, 30)).toHaveCount(1);
   });
 });
 
@@ -985,13 +1095,21 @@ test.describe("Activity durations", () => {
     await expect(
       card().getByRole("button", { name: "Accept", exact: true }),
     ).toHaveCount(0);
-    await send(
-      page,
-      `Propose linking my already saved ${monday} Indoor walk to the planned ${monday} Walk as the fallback for rain. Show the confirmation card.`,
-    );
-    await expect(
-      card().getByText("Link as a fallback", { exact: false }),
-    ).toBeVisible();
+    const fallbackStage = "forty-five-minute-fallback";
+    try {
+      await send(
+        page,
+        `Propose linking my already saved ${monday} Indoor walk to the planned ${monday} Walk as the fallback for rain. Show the confirmation card.`,
+        false,
+        undefined,
+        fallbackStage,
+      );
+      await expect(
+        card().getByText("Link as a fallback", { exact: false }),
+      ).toBeVisible();
+    } finally {
+      await recordProposalDiagnostic(fallbackStage, card());
+    }
     await accept();
     const week = await checkTotals(1, 1, 3, 0);
     const dance = completedRow(week, saturday.toString(), /danc(?:e|ing)/i, 25);

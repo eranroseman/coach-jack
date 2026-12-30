@@ -6,6 +6,7 @@
   "a signed-in fictional account without an invitation cannot start a record",
   "the 45-minute week preserves attempts, approved links and unreported durations",
   "plan decisions stay consistent across independent sessions",
+  "a match changed in another session rejects the entire reviewed batch",
   "saved reflections can be edited and removed across sessions",
   "a quick log can finish after a date clarification",
   "Week can match an existing attempt after entry selection",

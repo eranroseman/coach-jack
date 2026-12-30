@@ -105,6 +105,7 @@ For local review choose 1–60 minutes. After the required browser cases pass, t
 #### Reviewed activity logging
 
 - On the exact committed candidate, run `npm run acceptance:hosted -- --prompt-evals` on an authorized disposable target. Verify one passing final attempt per required browser title, all 31 coaching cases, both phases under the original turn, cross-tab behavior, and fixture purge.
+- From GitHub, run `gh workflow run hosted-acceptance.yml --ref main -f prompt_evals=true` to use the configured disposable runner. Check the run’s app and prompt revisions. The deterministic cases can run after a browser failure, and the workflow still requires both suites to pass.
 - In a separate two-session check, change a matched plan while its activity draft is open. Verify **Save activity** rejects the entire batch and leaves every row editable. Then pause and renew chat consent in a separate scenario. Verify an active record can accept the reviewed save during the pause and renewal does not replay the earlier read. Use tool traces, receipts and persisted rows to resolve ambiguous claims about saving. Record only redacted outcomes.
 
 Local verification passed on `5955bdc`. Hosted verification stopped before provisioning because the disposable runner settings were unavailable. [Coaching and consent acceptance](https://github.com/eranroseman/coach-jack/issues/8)

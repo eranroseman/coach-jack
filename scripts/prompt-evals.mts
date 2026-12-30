@@ -434,15 +434,18 @@ export type BrowserTurn = Omit<PromptObservation, "steps"> & TurnKey;
 export async function collectPromptObservations(
   ctx: EvalContext,
   turns: BrowserTurn[] = [],
+  { includePilot = true } = {},
 ): Promise<PromptObservation[]> {
   const rows: CapturedTurn[] = [];
   const pilotRoles = ["shared", "decisions", "reflections", "duration"];
   if (
-    pilotRoles.some((role) => !ctx.fixtures.has(role)) ||
+    (includePilot && pilotRoles.some((role) => !ctx.fixtures.has(role))) ||
     new Set(ctx.fixtures.values()).size !== ctx.fixtures.size
   )
     throw new Error("Missing or ambiguous fixtures.");
+  const caseRoles = new Set<string>(requiredCaseIds);
   for (const [role, accountId] of ctx.fixtures) {
+    if (!includePilot && !caseRoles.has(role)) continue;
     const captured = ctx.invoke("acceptanceEvidence:read", {
       accountId,
     }) as CapturedTurn[];
@@ -491,13 +494,19 @@ export async function loadPromptBrowser(env: NodeJS.ProcessEnv = process.env) {
   return import("./prompt-browser.mts");
 }
 
-export async function checkPromptSuite(ctx: EvalContext, directory: string) {
+export async function checkPromptSuite(
+  ctx: EvalContext,
+  directory: string,
+  { includePilot = true } = {},
+) {
   const { runBrowserCases, browserCaseIds } = await loadPromptBrowser();
   if (!validateCaseAssignments([...browserCaseIds, "failed-summary-retry"]))
     throw new Error("Incomplete prompt catalog.");
   const retry = retryPassed(directory);
   const turns = await runBrowserCases(ctx);
-  const observations = await collectPromptObservations(ctx, turns);
+  const observations = await collectPromptObservations(ctx, turns, {
+    includePilot,
+  });
   const outcomes = requiredCaseIds.map((caseId) => {
     const rows = observations.filter((row) => row.caseId === caseId);
     const checks = rows.map(evaluateDeterministic);

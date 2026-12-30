@@ -595,6 +595,9 @@ export async function runScenarios(
       signal.throwIfAborted();
       await cases[id](s);
       turns.push(...s.turns);
+    } catch (error) {
+      if (!signal.aborted) console.log(`Prompt browser case stopped: ${id}`);
+      throw error;
     } finally {
       signal.removeEventListener("abort", cancel);
       try {

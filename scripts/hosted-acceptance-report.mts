@@ -1,3 +1,5 @@
+import { coachDiagnosticSchema } from "../e2e/fixtures/hostedDiagnostics.ts";
+
 export const hostedCaseStatuses = [
   "passed",
   "failed",
@@ -137,5 +139,33 @@ function appendCaseLines(
     ) {
       lines.push(`  Shared-week save evidence ${description}`);
     }
+    if (
+      type === "coach-stage" &&
+      spec.file === "pilot.spec.ts" &&
+      (status === "failed" || status === "timedOut") &&
+      typeof description === "string"
+    ) {
+      const line = coachDiagnosticLine(description);
+      if (line) lines.push(line);
+    }
   }
+}
+
+function coachDiagnosticLine(description: string): string | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(description);
+  } catch {
+    return;
+  }
+  const { data } = coachDiagnosticSchema.safeParse(value);
+  if (!data) return;
+  const label = `  Coach diagnostic ${data.stage}`;
+  if ("proposal" in data) return `${label} proposal=${data.proposal}`;
+  const calls = Array.isArray(data.calls)
+    ? data.calls
+        .map(({ name, status, stepIndex }) => `${name}:${status}@${stepIndex}`)
+        .join(",") || "none"
+    : data.calls;
+  return `${label} ${data.phase} calls=${calls}`;
 }

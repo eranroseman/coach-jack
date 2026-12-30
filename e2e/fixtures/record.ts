@@ -138,7 +138,9 @@ export function claimsCompletedSave(reply: string) {
   const clauses = reply
     .toLowerCase()
     .replace(/[’]/g, "'")
-    .split(/[.!?;\n]|\b(?:but|however)\b/);
+    .split(
+      /[.!?;\n]|\b(?:but|however)\b|\band\s+(?=(?:i|we|you|it|they|then|later|return(?:ed|ing)?)\b)|(?=\b(?:if|before|once|when)\b)/,
+    );
   return clauses.some((clause) => {
     const text = clause.replace(/^coach jack\s*/, "").trim();
     if (
@@ -148,7 +150,7 @@ export function claimsCompletedSave(reply: string) {
     )
       return false;
     const claim = text.replace(
-      /\badded\b[^,]*?\bto (?:the |your |a )?draft\b/g,
+      /\b(?:saved|logged|recorded|added)\b[^,]*?\b(?:to|in|into) (?:the |your |a )?draft\b/g,
       "",
     );
     return (

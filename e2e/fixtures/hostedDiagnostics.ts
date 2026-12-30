@@ -1,0 +1,71 @@
+import { z } from "zod";
+
+const callSchema = z.object({
+  name: z.enum([
+    "readWeek",
+    "offer",
+    "readProgress",
+    "draftActivities",
+    "readAnswers",
+    "readReview",
+    "readReflections",
+    "saveReview",
+    "saveAnswers",
+    "saveReflection",
+    "postponeReminder",
+    "eligibleReminders",
+    "declineSubstitution",
+    "unknown",
+  ]),
+  stepIndex: z.number().int().min(0).max(5),
+  status: z.enum(["ok", "unavailable", "no_result"]),
+});
+
+const markerFields = { sequence: z.number().int() };
+export const successfulMarkerSchema = z.object({
+  ...markerFields,
+  calls: z.array(callSchema.extend({ status: z.literal("ok") })),
+});
+const diagnosticCalls = z.array(callSchema).max(48);
+const markerSchema = z.object({ ...markerFields, calls: diagnosticCalls });
+
+const stage = z.enum([
+  "twelve-week-range",
+  "twelve-week-review",
+  "twelve-week-partial",
+  "plan-decisions-initial",
+  "plan-decisions-first-substitution",
+  "plan-decisions-second-substitution",
+  "forty-five-minute-fallback",
+]);
+export type DiagnosticStage = z.infer<typeof stage>;
+
+const callsUnavailable = z.enum(["missing", "invalid"]);
+export const coachDiagnosticSchema = z.union([
+  z.object({
+    stage,
+    phase: z.enum(["initial", "continuation"]),
+    calls: z.union([diagnosticCalls, callsUnavailable]),
+  }),
+  z.object({
+    stage,
+    proposal: z.enum([
+      "absent",
+      "plan",
+      "fallback",
+      "substitution",
+      "attempt",
+      "other",
+      "unobserved",
+    ]),
+  }),
+]);
+export type CoachDiagnostic = z.infer<typeof coachDiagnosticSchema>;
+
+export function diagnosticMarker(events: readonly unknown[], sequence: number) {
+  if (events.length === 0) return "missing";
+  if (events.length !== 1) return "invalid";
+  const marker = markerSchema.safeParse(events[0]);
+  if (marker.data?.sequence !== sequence) return "invalid";
+  return marker.data.calls;
+}

@@ -102,24 +102,24 @@ test("validates browser reports and tears down when provisioning is interrupted"
       throw new Error("Missing fixture port.");
     const origin = `http://127.0.0.1:${address.port}`;
 
-    await mkdir(join(fixture, "scripts"));
     await mkdir(join(fixture, "incomplete"));
     await mkdir(join(fixture, "complete"));
     await mkdir(join(fixture, "cancelled"));
     await mkdir(join(fixture, "node_modules/convex/bin"), { recursive: true });
     await mkdir(join(fixture, "node_modules/.bin"));
-    for (const script of [
-      "local-acceptance.mts",
-      "hosted-acceptance-report.mts",
+    for (const path of [
+      "scripts/local-acceptance.mts",
+      "scripts/hosted-acceptance-report.mts",
+      "e2e/fixtures/hostedDiagnostics.ts",
     ]) {
-      await cp(join("scripts", script), join(fixture, "scripts", script));
+      await cp(path, join(fixture, path));
     }
     // The driver imports published modules. The fake CLI lives alongside these
     // package entries, while Vite starts the same way it does in a real smoke.
-    await symlink(
-      resolve("node_modules/vite"),
-      join(fixture, "node_modules/vite"),
-    );
+    for (const dependency of ["vite", "zod"]) {
+      const path = join("node_modules", dependency);
+      await symlink(resolve(path), join(fixture, path));
+    }
     await cp(
       resolve("node_modules/convex/package.json"),
       join(fixture, "node_modules/convex/package.json"),

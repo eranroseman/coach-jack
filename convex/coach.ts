@@ -570,6 +570,10 @@ function continuationTools(
   };
 }
 
+export type RegisteredCoachTool =
+  | keyof ReturnType<typeof coachTools>
+  | keyof ReturnType<typeof continuationTools>;
+
 type ContinuationReply = { text: string; interrupted?: true; failed?: true };
 export const continueAfterSave = action({
   args: continuationFields,

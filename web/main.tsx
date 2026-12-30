@@ -2,7 +2,7 @@ import { ConvexAuthProvider } from "@convex-dev/auth/react";
 import { ConvexReactClient } from "convex/react";
 import { createRoot } from "react-dom/client";
 import { api } from "../convex/_generated/api";
-import App from "./App";
+import AppRoutes from "./AppRoutes";
 import "./styles.css";
 
 const root = createRoot(document.getElementById("root")!);
@@ -12,7 +12,7 @@ if (convexUrl) {
   const client = new ConvexReactClient(convexUrl);
   root.render(
     <ConvexAuthProvider client={client} api={api.auth}>
-      <App />
+      <AppRoutes />
     </ConvexAuthProvider>,
   );
 } else {

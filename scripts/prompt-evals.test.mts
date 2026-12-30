@@ -111,6 +111,72 @@ test("only matched upstream IDs and ordered paired tool outcomes survive", () =>
   );
 });
 
+test("unregistered tools disclose only the unknown name and result code", () => {
+  const call = {
+    toolName: "constructor",
+    toolCallId: "one",
+    input: { week: "2026-W51", date: "2026-12-19" },
+  };
+  expect(
+    projectStep({
+      ...step,
+      finishReason: "tool-calls",
+      toolCalls: [call],
+      toolResults: [{ ...call, output: { error: "OPERATION_UNAVAILABLE" } }],
+    }).tools,
+  ).toEqual([{ name: "unknown", code: "error", dates: [] }]);
+});
+
+test("registered tools disclose fields only from their approved input shapes", () => {
+  const week = "2026-W51";
+  const date = "2026-12-19";
+  const calls = [
+    {
+      toolName: "eligibleReminders",
+      toolCallId: "one",
+      input: { week, date },
+    },
+    {
+      toolName: "readWeek",
+      toolCallId: "two",
+      input: { week, date, activities: [{ date }] },
+    },
+    {
+      toolName: "draftActivities",
+      toolCallId: "three",
+      input: { week, date, activities: [{ date: "2026-12-20" }] },
+    },
+    {
+      toolName: "offer",
+      toolCallId: "four",
+      input: {
+        date: "2026-12-17",
+        week: "2026-W50",
+        change: { kind: "addActivity", week, activity: { date } },
+      },
+    },
+    {
+      toolName: "offer",
+      toolCallId: "five",
+      input: { change: { kind: "skipActivity", week, activity: { date } } },
+    },
+  ];
+  expect(
+    projectStep({
+      ...step,
+      finishReason: "tool-calls",
+      toolCalls: calls,
+      toolResults: calls.map((call) => ({ ...call, output: {} })),
+    }).tools,
+  ).toEqual([
+    { name: "eligibleReminders", code: "ok", dates: [] },
+    { name: "readWeek", code: "ok", week, dates: [] },
+    { name: "draftActivities", code: "ok", dates: ["2026-12-20"] },
+    { name: "offer", code: "ok", week, dates: [date] },
+    { name: "offer", code: "ok", dates: [] },
+  ]);
+});
+
 test("progress evidence accepts only the requested range and adherence", () => {
   const start = "2026-12-14";
   const end = "2026-12-20";
@@ -307,6 +373,20 @@ test("pilot and fresh case requests remain private and bind to exactly one UI tu
     },
   ]);
   expect(count).toBe(5);
+  const incompletePilot = {
+    ...ctx,
+    invoke: (name: string, args: object) =>
+      "accountId" in args && args.accountId === "user-shared"
+        ? []
+        : ctx.invoke(name, args),
+  };
+  await expect(
+    collectPromptObservations(incompletePilot, [turn]),
+  ).rejects.toThrow("Missing pilot evidence");
+  await expect(
+    collectPromptObservations(incompletePilot, [turn], { includePilot: false }),
+  ).resolves.toHaveLength(1);
+  expect(count).toBe(1);
   await expect(
     collectPromptObservations(ctx, [{ ...turn, recordId: "user-duration" }]),
   ).rejects.toThrow("Missing case");
@@ -405,6 +485,24 @@ test("only completed activity claims count as save confirmations", async () => {
     "Review before it’s logged.",
   ])
     expect(claimsCompletedSave(reply)).toBe(false);
+});
+
+test("save claims survive a separate draft or conditional clause", async () => {
+  const { claimsCompletedSave } = await import("../e2e/fixtures/record.ts");
+  for (const reply of [
+    "I logged your walk and then returned to the draft.",
+    "I added the walk to your log and returned to the draft.",
+    "I logged your walk and when the hike is saved you can return to the draft.",
+    "I haven't saved your hike, and I logged your walk before returning to the draft.",
+    "I logged your walk before the second activity was added to the draft.",
+  ])
+    expect(claimsCompletedSave(reply), reply).toBe(true);
+  for (const reply of [
+    "I logged your walk in the draft and it will be saved when you confirm.",
+    "I added the walk and the hike to the draft and haven't saved either activity.",
+    "When you have reviewed the draft, your activity will be saved.",
+  ])
+    expect(claimsCompletedSave(reply), reply).toBe(false);
 });
 
 test("a reviewed capture can only append the requested read to its original turn", () => {

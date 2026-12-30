@@ -18,6 +18,11 @@ on:
           - "1"
           - "2"
 
+      prompt_evals:
+        description: Run the deterministic coaching case inventory
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
@@ -30,7 +35,7 @@ jobs:
   acceptance:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     environment: hosted-acceptance
     steps:
       - uses: actions/checkout@v7
@@ -63,11 +68,15 @@ jobs:
           if [[ -n "$CANDIDATE_BRANCH" || -n "$CANDIDATE_SHA" ]]; then
             args=(--candidate-branch "$CANDIDATE_BRANCH" --app-source "$CANDIDATE_SHA")
           fi
+          if [[ "$PROMPT_EVALS" == "true" ]]; then
+            args+=(--prompt-evals)
+          fi
           npm run acceptance:hosted -- --browser-workers "$BROWSER_WORKERS" "${args[@]}"
         env:
           BROWSER_WORKERS: ${{ inputs.browser_workers }}
           CANDIDATE_BRANCH: ${{ inputs.candidate_branch }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          PROMPT_EVALS: ${{ inputs.prompt_evals }}
           PILOT_CONVEX_PROJECT: ${{ vars.PILOT_CONVEX_PROJECT }}
           PILOT_CONVEX_ACCESS_TOKEN: ${{ secrets.PILOT_CONVEX_ACCESS_TOKEN }}
           PILOT_KILO_API_KEY: ${{ secrets.PILOT_KILO_API_KEY }}

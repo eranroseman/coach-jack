@@ -31,8 +31,12 @@ async function fixture(interrupt = false) {
                       type: "function",
                       id: "call",
                       function: {
-                        name: "readWeek",
-                        arguments: JSON.stringify({ week: "2026-W51" }),
+                        name: "readProgress",
+                        arguments: JSON.stringify({
+                          start: "2026-12-14",
+                          end: "2026-12-20",
+                          includePlanAdherence: true,
+                        }),
                       },
                     },
                   ],
@@ -64,7 +68,7 @@ async function fixture(interrupt = false) {
   };
 }
 
-test("real SDK preserves replies and privately projects registered calls only", async () => {
+test("real SDK preserves replies and privately projects registered progress reads only", async () => {
   const { t, alice, bob, aliceId, aliceRecord, bobRecord, args, evidence } =
     await fixture();
   const before = await bob.action(api.coach.sendTurn, {
@@ -85,10 +89,21 @@ test("real SDK preserves replies and privately projects registered calls only", 
         {
           ordinal: 1,
           responseId: "upstream-3",
-          tools: [{ name: "readWeek", code: "ok", week: "2026-W51" }],
         },
         { ordinal: 2, responseId: "upstream-4", tools: [] },
       ],
+    },
+  ]);
+  expect(rows[0].steps[0].tools).toEqual([
+    {
+      name: "readProgress",
+      code: "ok",
+      dates: [],
+      progress: {
+        start: "2026-12-14",
+        end: "2026-12-20",
+        includePlanAdherence: true,
+      },
     },
   ]);
   expect(JSON.stringify(rows)).not.toContain("private-fixture-sentinel");

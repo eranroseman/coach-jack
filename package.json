@@ -2,6 +2,9 @@
   "name": "coach-jack",
   "private": true,
   "type": "module",
+  "imports": {
+    "#coach-tools": "./convex/coach.ts"
+  },
   "scripts": {
     "dev": "vite",
     "test": "vitest run",

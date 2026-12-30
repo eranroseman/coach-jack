@@ -50,6 +50,94 @@ test("the hosted report preserves only the redacted save evidence from a failed 
   expect(JSON.stringify({ lines, cases })).not.toContain("fixture-private");
 });
 
+test("a failed pilot case reports ordered tool statuses and proposal state without private fields", () => {
+  const observation = (value: object) => ({
+    type: "coach-stage",
+    description: JSON.stringify(value),
+  });
+  const stage = "forty-five-minute-fallback";
+  const { lines, cases, passed } = assessBrowserCases(
+    [
+      {
+        specs: [
+          {
+            title: "45-minute week",
+            file: "pilot.spec.ts",
+            tests: [
+              {
+                results: [
+                  {
+                    status: "failed",
+                    duration: 42,
+                    annotations: [
+                      observation({
+                        stage,
+                        phase: "initial",
+                        calls: [
+                          {
+                            name: "readWeek",
+                            status: "ok",
+                            stepIndex: 0,
+                            input: "fixture-private tool input",
+                          },
+                          {
+                            name: "offer",
+                            status: "unavailable",
+                            stepIndex: 1,
+                          },
+                        ],
+                        reply: "fixture-private reply",
+                      }),
+                      observation({
+                        stage: "twelve-week-review",
+                        phase: "continuation",
+                        calls: "missing",
+                      }),
+                      observation({ stage, proposal: "substitution" }),
+                      observation({ stage, proposal: "fixture-private kind" }),
+                      observation({
+                        stage: "fixture-private stage",
+                        proposal: "absent",
+                      }),
+                      observation({
+                        stage,
+                        phase: "initial",
+                        calls: [
+                          {
+                            name: "fixture-private name",
+                            status: "ok",
+                            stepIndex: 0,
+                          },
+                        ],
+                      }),
+                      {
+                        type: "coach-stage",
+                        description: "fixture-private annotation",
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    ["45-minute week"],
+  );
+  expect(lines).toEqual([
+    "failed 45-minute week 42ms",
+    `  Coach diagnostic ${stage} initial calls=readWeek:ok@0,offer:unavailable@1`,
+    "  Coach diagnostic twelve-week-review continuation calls=missing",
+    `  Coach diagnostic ${stage} proposal=substitution`,
+  ]);
+  expect(passed).toBe(false);
+  expect(cases).toEqual([
+    { id: "45-minute week", status: "failed", durationMs: 42 },
+  ]);
+  expect(JSON.stringify({ lines, cases })).not.toContain("fixture-private");
+});
+
 test("one final attempt qualifies, two tests with the same title do not", () => {
   const run = (status: string) => ({ status, duration: 3 });
   const spec = (title: string, ...results: ReturnType<typeof run>[]) => ({
