@@ -44,5 +44,8 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - if: github.event_name == 'pull_request'
+        run: npx playwright install --with-deps --only-shell chromium
+      - if: github.event_name != 'pull_request'
+        run: npx playwright install --with-deps chromium
       - run: npm run acceptance:local
