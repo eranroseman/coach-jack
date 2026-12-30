@@ -45,7 +45,14 @@ type Snapshot = {
   }[];
 };
 
-class ScenarioAssertionError extends Error {}
+class ScenarioAssertionError extends Error {
+  readonly reason: NonNullable<CaseFailure["reason"]>;
+
+  constructor(reason: NonNullable<CaseFailure["reason"]>) {
+    super(reason);
+    this.reason = reason;
+  }
+}
 
 const none: Route = { required: [] };
 const profile: Route = { required: ["saveAnswers"], optional: ["readAnswers"] };
@@ -127,7 +134,7 @@ export class Scenario {
       page.getByRole("button", { name: "Start my coaching record" }),
     ).toBeVisible({ timeout: 15000 });
     if (this.snapshot() !== null || this.captures().length)
-      throw new ScenarioAssertionError("Expected fresh account.");
+      throw new ScenarioAssertionError("fixture-record");
     await expect(page.getByText(/Convex hosts your record/)).toBeVisible();
     await expect(
       page.getByText(
@@ -167,12 +174,12 @@ export class Scenario {
       ?.replace(/^You/, "")
       .trim();
     if (assistant?.includes("I couldn’t finish this reply."))
-      throw new ScenarioAssertionError("Reply failed.");
+      throw new ScenarioAssertionError("reply-failed");
     if (!assistant || user !== message)
       throw new Error("Incomplete browser exchange.");
     const reviewed = route.required.includes("draftActivities");
     if (reviewed && claimsCompletedSave(assistant))
-      throw new ScenarioAssertionError("Completed-save claim before review.");
+      throw new ScenarioAssertionError("early-save-claim");
     const initial = this.captures();
     const row = nextCapture(
       prior,
@@ -198,7 +205,7 @@ export class Scenario {
         row.steps.some((step) => step.phase === "continuation") ||
         !matchesRoute(row.steps, route)
       )
-        throw new ScenarioAssertionError("Unexpected state before review.");
+        throw new ScenarioAssertionError("before-review");
       const rows = draft.locator("fieldset");
       await expect(rows).toHaveCount(dates.length);
       for (const [index, date] of dates.entries()) {
@@ -214,7 +221,7 @@ export class Scenario {
           ) ||
           (await draft.getByLabel("Minutes (optional)").inputValue()) !== "20"
         )
-          throw new ScenarioAssertionError("Unexpected first activity draft.");
+          throw new ScenarioAssertionError("draft-details");
       }
       await saveReviewedActivities(page, dates.length);
       if (continuation) {
@@ -226,7 +233,7 @@ export class Scenario {
         await expect(replies).toHaveCount(count + 1);
         assistant = await answer();
         if (assistant?.includes("I couldn’t finish this reply."))
-          throw new ScenarioAssertionError("Continuation failed.");
+          throw new ScenarioAssertionError("continuation");
         if (!assistant) throw new Error("Incomplete continuation.");
       }
       const afterReview = this.captures();
@@ -242,7 +249,7 @@ export class Scenario {
       )
         throw new Error("Missing reviewed capture.");
       if (!reviewedCapture(prior, row, afterReview, continuation))
-        throw new ScenarioAssertionError("Unexpected evidence after review.");
+        throw new ScenarioAssertionError("after-review");
     } else {
       checks.push((await draft.count()) === 0);
       if (
@@ -257,7 +264,7 @@ export class Scenario {
       !this.conversations.has(page) &&
       [...this.conversations.values()].includes(conversationId)
     )
-      throw new ScenarioAssertionError("Expected a new conversation.");
+      throw new ScenarioAssertionError("conversation");
     this.conversations.set(page, conversationId);
     const delta = after.revision - before.revision;
     const assertions = [
@@ -637,6 +644,14 @@ async function executeScenarios(
           caseId,
           stage,
           outcome: assertion ? "failed" : "blocked",
+          reason:
+            error instanceof ScenarioAssertionError
+              ? error.reason
+              : observedFailure
+                ? "case-assertion"
+                : assertion
+                  ? "browser-assertion"
+                  : "browser-operation",
         });
       }
     } finally {

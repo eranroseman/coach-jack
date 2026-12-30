@@ -1264,16 +1264,16 @@ test("a contiguous prefix cannot stand in for a complete case", () => {
 });
 
 test.each([
-  ["matcher", true, false, "failed"],
-  ["matcher", true, true, "failed"],
-  ["missing second turn", false, false, "failed"],
-  ["missing second turn", false, true, "failed"],
-  ["missing second turn", true, false, "blocked"],
-  ["missing final capture", false, false, "failed"],
-  ["missing final capture", true, false, "blocked"],
+  ["matcher", true, false, "failed", "browser-assertion"],
+  ["matcher", true, true, "failed", "browser-assertion"],
+  ["missing second turn", false, false, "failed", "case-assertion"],
+  ["missing second turn", false, true, "failed", "case-assertion"],
+  ["missing second turn", true, false, "blocked", "browser-operation"],
+  ["missing final capture", false, false, "failed", "case-assertion"],
+  ["missing final capture", true, false, "blocked", "capture-incomplete"],
 ] as const)(
   "diagnostic teardown after %s (first check %s, cleanup failure %s) leaves the case %s",
-  async (failure, firstCheck, badCleanup, expected) => {
+  async (failure, firstCheck, badCleanup, expected, reason) => {
     const { Scenario, runDiagnosticScenarios } = await import(
       "./prompt-browser.mts"
     );
@@ -1374,6 +1374,7 @@ test.each([
         caseId: first,
         outcome: expected,
         stage: "scenario",
+        reason,
       });
       expect(outcomes.find((x) => x.caseId === second)?.outcome).toBe(
         badCleanup ? "blocked" : "passed",
@@ -1428,7 +1429,12 @@ test("an incomplete setup opens an authenticated cleanup session before another 
     expect(reopen).toHaveBeenCalledTimes(1);
     expect(discard).toHaveBeenCalledWith(fresh);
     expect(result.failed).toEqual([
-      { caseId: first, stage: "setup", outcome: "blocked" },
+      {
+        caseId: first,
+        stage: "setup",
+        outcome: "blocked",
+        reason: "browser-operation",
+      },
       { caseId: first, stage: "cleanup", outcome: "blocked" },
     ]);
   } finally {
@@ -1572,6 +1578,7 @@ test.each(["missing turn", "incomplete steps"])(
         caseId,
         stage: "scenario",
         outcome: "failed",
+        reason: "early-save-claim",
       });
     } finally {
       vi.restoreAllMocks();

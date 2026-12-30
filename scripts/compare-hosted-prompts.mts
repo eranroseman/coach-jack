@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { decodeCoachPrompt } from "../convex/domain/coachPrompt.ts";
 import {
+  caseFailureReasons,
   requiredCaseIds,
   validateCaseAssignments,
   type CaseOutcome,
@@ -202,9 +203,13 @@ function assessArm(
         ? row.outcome
         : "blocked";
     const stage = row?.stage;
+    const reason = row?.reason;
     return {
       caseId,
       outcome,
+      ...(outcome !== "passed" && reason && caseFailureReasons.includes(reason)
+        ? { reason }
+        : {}),
       ...(stage === "setup" || stage === "cleanup" || stage === "scenario"
         ? { stage }
         : outcome !== "passed"

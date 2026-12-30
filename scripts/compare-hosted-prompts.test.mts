@@ -106,6 +106,30 @@ test("both prompts on one candidate produce only redacted outcomes", async () =>
   expect(JSON.stringify(result)).not.toMatch(/private.fixture.transcript/);
 });
 
+test("paired cases retain allowlisted failure reasons only", async () => {
+  const pair = await compareHostedPrompts(input, async (request) => {
+    const observed = arm(request);
+    const [first, second] = observed.cases;
+    observed.cases[0] = {
+      ...first,
+      outcome: "failed",
+      reason: "reply-failed",
+    };
+    observed.cases[1] = {
+      ...second,
+      outcome: "blocked",
+      reason: "private.fixture.reason",
+    } as unknown as (typeof observed.cases)[number];
+    return observed;
+  });
+  expect(pair.revised?.cases[0]).toMatchObject({
+    outcome: "failed",
+    reason: "reply-failed",
+  });
+  expect(pair.revised?.cases[1]).not.toHaveProperty("reason");
+  expect(JSON.stringify(pair)).not.toContain("private.fixture.reason");
+});
+
 test.each([
   "model",
   "deployment",

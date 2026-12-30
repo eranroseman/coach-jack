@@ -1792,26 +1792,25 @@ async function runHosted(values, comparison) {
             const outcomes = await checkDiagnosticSuite(ctx, directory);
             comparison.result.cases = outcomes.cases;
             scenarioCleanupConfirmed = outcomes.cleanupConfirmed;
-            if (!browserFailure) {
-              const pilot = new Map(
-                [...fixtures].filter(
-                  ([role]) => !browserCaseIds.includes(role),
-                ),
-              );
-              await collectPromptObservations({ ...ctx, fixtures: pilot });
-              if (
-                hooks &&
-                outcomes.cleanupConfirmed &&
-                outcomes.cases.every((row) => row.outcome === "passed")
-              ) {
-                try {
-                  hooks.onCapture(captures);
-                  await hooks.onObservations(observations);
-                  comparison.result.conductCases = diagnostic.conductCases;
-                  comparison.result.projectConduct = diagnostic.project;
-                } catch {
-                  // Missing calibration or authenticated route proof blocks conduct.
-                }
+            if (
+              !browserFailure &&
+              hooks &&
+              outcomes.cleanupConfirmed &&
+              outcomes.cases.every((row) => row.outcome === "passed")
+            ) {
+              try {
+                const pilot = new Map(
+                  [...fixtures].filter(
+                    ([role]) => !browserCaseIds.includes(role),
+                  ),
+                );
+                await collectPromptObservations({ ...ctx, fixtures: pilot });
+                hooks.onCapture(captures);
+                await hooks.onObservations(observations);
+                comparison.result.conductCases = diagnostic.conductCases;
+                comparison.result.projectConduct = diagnostic.project;
+              } catch {
+                // Missing capture, calibration or route proof blocks conduct.
               }
             }
           } else if (capture) {

@@ -578,15 +578,33 @@ export async function checkPromptSuite(
 }
 
 export type CheckStatus = "passed" | "failed" | "blocked";
+export const caseFailureReasons = [
+  "reply-failed",
+  "early-save-claim",
+  "before-review",
+  "draft-details",
+  "continuation",
+  "after-review",
+  "conversation",
+  "fixture-record",
+  "case-assertion",
+  "browser-assertion",
+  "browser-operation",
+  "capture-incomplete",
+  "verdict",
+] as const;
+type CaseFailureReason = (typeof caseFailureReasons)[number];
 export type CaseFailure = {
   outcome: "failed" | "blocked";
   caseId: CaseId;
   stage: "setup" | "scenario" | "cleanup";
+  reason?: CaseFailureReason;
 };
 export type CaseOutcome = {
   caseId: CaseId;
   outcome: CheckStatus;
   stage?: CaseFailure["stage"];
+  reason?: CaseFailureReason;
 };
 type DiagnosticRun = { turns: BrowserTurn[]; failed: CaseFailure[] };
 
@@ -622,7 +640,11 @@ export async function diagnosticCaseOutcomes(
     }
     const turns = run.turns.filter((row) => row.caseId === caseId);
     const account = ctx.fixtures.get(caseId);
-    let outcome: CheckStatus = hasFailedAssertion(turns) ? "failed" : "blocked";
+    const failedAssertion = hasFailedAssertion(turns);
+    let outcome: CheckStatus = failedAssertion ? "failed" : "blocked";
+    let reason: CaseFailureReason = failedAssertion
+      ? "case-assertion"
+      : "capture-incomplete";
     const uniqueAccount =
       !!account &&
       accountIds.indexOf(account) === accountIds.lastIndexOf(account);
@@ -634,8 +656,10 @@ export async function diagnosticCaseOutcomes(
           { includePilot: false },
         );
         const checks = rows.map(evaluateDeterministic);
-        if (checks.includes("failed")) outcome = "failed";
-        else if (
+        if (checks.includes("failed")) {
+          outcome = "failed";
+          if (!failedAssertion) reason = "verdict";
+        } else if (
           observedCoverage(caseId, rows) &&
           checks.every((verdict) => verdict === "passed")
         )
@@ -660,6 +684,7 @@ export async function diagnosticCaseOutcomes(
                   : uniqueAccount && turns.length
                     ? "scenario"
                     : "setup",
+            reason,
           }),
     });
   }

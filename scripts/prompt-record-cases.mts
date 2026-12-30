@@ -952,7 +952,7 @@ async function deletion(s: Scenario) {
   await settings(first);
   await first.getByLabel("Weekly check-in", { exact: true }).check();
   await first
-    .getByLabel("Day", { exact: true })
+    .getByRole("combobox", { name: "Day", exact: true })
     .selectOption(String((s.today.dayOfWeek % 7) + 1));
   await button(first, "Save settings").click();
   await expect(

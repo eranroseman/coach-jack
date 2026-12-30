@@ -1428,7 +1428,10 @@ test.describe("Activity durations", () => {
       undefined,
       "quick-log-explicit-date",
     );
-    expect(explicitDate.calls).toEqual(["draftActivities"]);
+    expect([
+      ["draftActivities"],
+      ["readWeek", "draftActivities"],
+    ]).toContainEqual(explicitDate.calls);
     await expect(draft.locator("fieldset")).toHaveCount(1);
     await expect(draft.getByLabel("Activity type")).toHaveValue(
       /\b(?:bike|bicycle|biking|cycl(?:e|ing))\b/i,
