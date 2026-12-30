@@ -29,6 +29,7 @@ import {
 import {
   fingerprint,
   needsTransition,
+  planRelease,
   promoteRelease,
   releaseExpectation,
   releaseOperations,
@@ -44,6 +45,7 @@ import {
   receiptSchema,
   type VerifiedRelease,
 } from "./release-receipt.mts";
+import { RehearsalAssertion, writerOutcome } from "./rehearsal-evidence.mts";
 import { promptGate, type PromptApproval } from "./verify-prompt-evidence.mts";
 
 function requireMatch(
@@ -180,6 +182,16 @@ export async function rehearseRelease(
     input,
     {
       ...operations,
+      async readAttempt() {
+        const latest = await operations.readAttempt();
+        if (latest && latest.id !== input.prior.resolvedAppAttemptId)
+          requireMatch(
+            latest.attempt.runId === input.candidate.runId &&
+              latest.attempt.runAttempt < input.candidate.runAttempt,
+            "Unrelated app attempt",
+          );
+        return latest;
+      },
       async deployApp(sha) {
         await operations.deployApp(sha);
         deployed = true;
@@ -304,18 +316,29 @@ export async function bootstrap(
 
 export async function rollback(
   binding: Binding,
-  current: VerifiedRelease,
-  {
-    appCommit,
-    runId,
-    runAttempt,
-  }: Pick<ReleaseExpectation, "appCommit" | "runId" | "runAttempt">,
+  input: ReleaseInput,
   operations: ReleaseOperations,
   restore: ReturnType<typeof createTargetPromptOperator>["rollback"],
 ) {
+  const {
+    prior: current,
+    candidate: { appCommit, runId, runAttempt, fingerprint },
+  } = input;
+  const planned = planRelease(
+    input,
+    await operations.changedPaths(current.deployedAppCommit, appCommit),
+    binding.target,
+  );
   const pair = current.previous;
   requireMatch(
     pair &&
+      planned === current.deployedAppCommit &&
+      fingerprint === current.prompt.fingerprint &&
+      pair.prompt.model === current.prompt.model &&
+      equal(
+        [...pair.prompt.providers].sort(),
+        [...current.prompt.providers].sort(),
+      ) &&
       current.target === binding.target &&
       current.testedAppCommit === appCommit &&
       current.runId !== runId &&
@@ -509,6 +532,103 @@ export function trustedCheckout(
   };
 }
 
+// A writer-only rerun may sit between the original fault and a full rerun.
+// Only attempt one's actual failure plus its matching deployment can authorize recovery.
+const faultProof = z.object({
+  repository: z.string(),
+  target: z.string(),
+  runId: z.string(),
+  runAttempt: z.literal(1),
+  appCommit: z.string(),
+  mode: z.enum(["postcheck", "publish-mismatch"]),
+  reason: z.string(),
+  outcome: z.literal("failed"),
+  cleanup: z.literal("confirmed"),
+  prior: receiptSchema,
+  lastVerified: receiptSchema,
+  latestAttemptId: z.int().positive(),
+  injectedActivationId: z.string().optional(),
+});
+export async function selectFault(
+  binding: Binding,
+  mode: z.infer<typeof scenario>,
+  input: ReleaseInput,
+  ops: ReleaseOperations,
+  proof: unknown,
+): Promise<Fault> {
+  const {
+    candidate: { runId, runAttempt, appCommit },
+    prior,
+  } = input;
+  if (mode !== "postcheck" && mode !== "publish-mismatch")
+    return mode === "receipt-response-lost" ? "receipt-response-lost" : "none";
+  if (runAttempt === 1) {
+    requireMatch(
+      input.transition &&
+        (await ops.readAppCommit()) !== appCommit &&
+        (await ops.operator.status()).active?.activationId ===
+          prior.prompt.activationId,
+    );
+    return mode === "postcheck" ? "postcheck" : "none";
+  }
+  const first = faultProof.parse(proof);
+  const latest = await ops.readAttempt();
+  requireMatch(
+    first.repository === binding.repository &&
+      first.target === binding.target &&
+      first.mode === mode &&
+      first.runId === runId &&
+      first.appCommit === appCommit &&
+      equal(first.prior, first.lastVerified) &&
+      first.reason ===
+        (mode === "postcheck"
+          ? "Injected postcheck failure"
+          : "PROMPT_PUBLISH_MISMATCH") &&
+      latest &&
+      latest.attempt.runId === runId &&
+      latest.attempt.runAttempt === 1 &&
+      latest.attempt.appCommit === appCommit &&
+      equal(first.prior, latest.attempt.prior) &&
+      (await ops.readAppCommit()) === appCommit,
+  );
+  const published = prior.runId === runId;
+  if (published) {
+    requireMatch(
+      prior.resolvedAppAttemptId === latest.id &&
+        first.latestAttemptId <= latest.id &&
+        equal(prior.previous, {
+          deployedAppCommit: first.prior.deployedAppCommit,
+          prompt: first.prior.prompt,
+        }),
+    );
+  } else
+    requireMatch(
+      equal(first.prior, prior) && latest.id === first.latestAttemptId,
+    );
+  const { target, active } = await ops.operator.status();
+  requireMatch(target === binding.target && active);
+  if (mode === "publish-mismatch")
+    requireMatch(
+      active.activationId === first.injectedActivationId &&
+        active.reviewReference === `gh-run-${runId}-1` &&
+        active.revision.sourceCommit === appCommit &&
+        active.revision.fingerprint === input.candidate.fingerprint,
+    );
+  else requireMatch(active.activationId === prior.prompt.activationId);
+  return mode === "postcheck" && !published ? "receipt-response-lost" : "none";
+}
+
+export function checkedOperations(ops: ReleaseOperations): ReleaseOperations {
+  function failed(): never {
+    throw new RehearsalAssertion("Static verification failed");
+  }
+  return {
+    ...ops,
+    readAppCommit: () => ops.readAppCommit().catch(failed),
+    verifyStatic: (commit) => ops.verifyStatic(commit).catch(failed),
+  };
+}
+
 async function main() {
   const {
     RUNNER_TEMP: temp,
@@ -621,7 +741,7 @@ async function main() {
       priorPromptRun: transition,
     });
     const operations: ReleaseOperations = {
-      ...ops,
+      ...checkedOperations(ops),
       async deployApp(sha) {
         await checkHead(ops, appCommit);
         writes.app++;
@@ -651,23 +771,14 @@ async function main() {
           await checkHead(ops, appCommit);
           writes.publish++;
           const response = await ops.operator.publish(request);
-          return mode === "publish-mismatch" && runAttempt === 1
-            ? { ...response, reviewReference: "fixture-mismatch" }
-            : response;
+          if (mode === "publish-mismatch" && runAttempt === 1) {
+            result.injectedActivationId = response.activationId;
+            return { ...response, reviewReference: "fixture-mismatch" };
+          }
+          return response;
         },
       },
     };
-    if (mode === "postcheck" && runAttempt === 1)
-      requireMatch(
-        prior && transition && (await ops.readAppCommit()) !== appCommit,
-      );
-    if (mode === "publish-mismatch" && runAttempt === 1)
-      requireMatch(
-        prior &&
-          transition &&
-          (await ops.operator.status()).active?.revision.fingerprint ===
-            prior.prompt.fingerprint,
-      );
     if (mode === "bootstrap") {
       const approval = fixtureGate.verify(prompt, hosted);
       result.verified = await bootstrap(binding, approval, operations);
@@ -712,8 +823,7 @@ async function main() {
         ops.deployApp = createRehearsalAdapter(config, run, checkout).deployApp;
         result.verified = await rollback(
           binding,
-          prior,
-          expected,
+          input,
           operations,
           async (request) => {
             writes.rollback++;
@@ -721,13 +831,24 @@ async function main() {
           },
         );
       } else {
-        const fault =
-          mode === "postcheck" && runAttempt === 1
-            ? "postcheck"
-            : mode === "receipt-response-lost" ||
-                (mode === "postcheck" && runAttempt > 1)
-              ? "receipt-response-lost"
-              : "none";
+        const recovery =
+          runAttempt > 1 &&
+          (mode === "postcheck" || mode === "publish-mismatch");
+        const proof = recovery
+          ? JSON.parse(
+              readFileSync(
+                join(temp, "original-fault", "rehearsal-details.json"),
+                "utf8",
+              ),
+            )
+          : null;
+        const fault = await selectFault(
+          binding,
+          mode,
+          input,
+          operations,
+          proof,
+        );
         result.fault = fault;
         result.verified = await rehearseRelease(
           binding,
@@ -739,14 +860,13 @@ async function main() {
     }
     result.outcome = "passed";
   } catch (error) {
-    if (Object.values(writes).some(Boolean)) result.outcome = "failed";
-    if (error instanceof Error && error.message === "Unconfirmed receipt")
-      result.outcome = "blocked";
+    if (result.cleanup === "confirmed") result.outcome = writerOutcome(error);
     if (
       error instanceof Error &&
       [
         "Release superseded",
         "Injected postcheck failure",
+        "Static verification failed",
         "PROMPT_PUBLISH_MISMATCH",
         "Unconfirmed receipt",
         "Missing or invalid transition evidence",

@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, vi } from "vitest";
@@ -15,6 +16,8 @@ import {
 import { verifyPromptEvidence } from "./verify-prompt-evidence.mts";
 import {
   bootstrap,
+  selectFault,
+  checkedOperations,
   createRehearsalAdapter,
   fixturePromptEvidence,
   rehearseRelease,
@@ -23,6 +26,13 @@ import {
   rollback,
   validateRehearsalEvidence,
 } from "./release-rehearsal.mts";
+
+import {
+  checkOutcomes,
+  requireChecks,
+  hostedDiagnostic,
+  writerOutcome,
+} from "./rehearsal-evidence.mts";
 
 const repository = "fictional/rehearsal";
 const target = "fictional-otter-123";
@@ -373,8 +383,7 @@ test("rollback compares the observed activation and restores the prior pair befo
   const receipt = await rehearseRelease(binding, input(), operations, "none");
   const result = await rollback(
     binding,
-    receipt,
-    { ...expected, runId: "13" },
+    rollbackInput(receipt),
     operations,
     restore,
   );
@@ -530,14 +539,324 @@ test("rollback refuses app writes if the restored prompt cannot be observed", as
     return verify(id);
   };
   await expect(
-    rollback(
-      binding,
-      current,
-      { ...expected, runId: "13" },
-      operations,
-      restore,
-    ),
+    rollback(binding, rollbackInput(current), operations, restore),
   ).rejects.toThrow("unconfirmed");
   expect(writes.slice(before)).toEqual(["rollback"]);
   expect(await operations.readPrior()).toEqual(current);
+});
+
+function rollbackInput(receipt: VerifiedRelease, model = selection.model) {
+  const hosted = { ...files().hosted, runId: "13", model };
+  return validateRehearsalEvidence(
+    {
+      prior: receipt,
+      hosted,
+      prompt: fixturePromptEvidence(hosted),
+      transition: null,
+    },
+    { ...expected, runId: "13" },
+    binding,
+  );
+}
+test("rollback rejects a valid fictional review with unrelated selection before writes", async () => {
+  const { operations, writes, restore } = fixture();
+  const receipt = await rehearseRelease(binding, input(), operations, "none");
+  writes.length = 0;
+  await expect(
+    rollback(
+      binding,
+      rollbackInput(receipt, "fixture/other"),
+      operations,
+      restore,
+    ),
+  ).rejects.toThrow();
+  expect(writes).toEqual([]);
+});
+
+test("only the full exact-attempt reusable checks authorize preflight and writer", () => {
+  const jobs = ["checks / web", "checks / browser-smoke"].map((name) => ({
+    name,
+    run_id: 12,
+    run_attempt: 1,
+    head_sha: appCommit,
+    status: "completed",
+    conclusion: "success",
+  }));
+  expect(requireChecks(jobs, expected)).toEqual({
+    web: "success",
+    "browser-smoke": "success",
+  });
+  for (const partial of ["preflight", "writer"]) {
+    const rerun = { ...expected, runAttempt: 2 };
+    const partialJobs = [
+      ...jobs,
+      { ...jobs[0], name: partial, run_attempt: 2 },
+    ];
+    expect(() => requireChecks(partialJobs, rerun)).toThrow();
+    expect(checkOutcomes(partialJobs, rerun)).toEqual({
+      web: "unavailable",
+      "browser-smoke": "unavailable",
+    });
+  }
+  for (const change of [
+    { run_id: 99 },
+    { head_sha: old },
+    { status: "in_progress" },
+    { conclusion: "failure" },
+  ])
+    expect(() =>
+      requireChecks([jobs[0], { ...jobs[1], ...change }], expected),
+    ).toThrow();
+  expect(() => requireChecks([...jobs, jobs[0]], expected)).toThrow();
+});
+
+test.each(["postcheck", "publish-mismatch"] as const)(
+  "a %s setup failure cannot become a successful recovery",
+  async (mode) => {
+    const { operations, writes } = fixture();
+    await expect(
+      selectFault(binding, mode, input(3), operations, null),
+    ).rejects.toThrow();
+    expect(writes).toEqual([]);
+  },
+);
+
+test("postcheck recovery requires a matching injection and pending attempt even after a writer-only rerun", async () => {
+  const { operations, writes } = fixture();
+  await expect(
+    rehearseRelease(binding, input(), operations, "postcheck"),
+  ).rejects.toThrow();
+  const proof = {
+    repository,
+    target,
+    appCommit,
+    runId: "12",
+    runAttempt: 1,
+    mode: "postcheck",
+    outcome: "failed",
+    cleanup: "confirmed",
+    prior,
+    lastVerified: prior,
+    reason: "Injected postcheck failure",
+    latestAttemptId: 1,
+  };
+  for (const change of [
+    { repository: "other/repo" },
+    { target: "fictional-other-999" },
+    { prior: { ...prior, runId: "99" } },
+    { appCommit: old },
+    { runId: "11" },
+    { runAttempt: 2 },
+    { latestAttemptId: 42 },
+    { reason: "unavailable" },
+  ]) {
+    await expect(
+      selectFault(binding, "postcheck", input(3), operations, {
+        ...proof,
+        ...change,
+      }),
+    ).rejects.toThrow();
+  }
+  expect(
+    await selectFault(binding, "postcheck", input(3), operations, proof),
+  ).toBe("receipt-response-lost");
+  const latest = await operations.readAttempt();
+  operations.readAttempt = async () => ({
+    id: 1,
+    attempt: { ...latest!.attempt, runId: "13" },
+  });
+  await expect(
+    selectFault(binding, "postcheck", input(3), operations, proof),
+  ).rejects.toThrow();
+  await expect(
+    rehearseRelease(binding, input(3), operations, "none"),
+  ).rejects.toThrow("Unrelated app attempt");
+  expect(writes).toEqual(["attempt", "deploy"]);
+});
+
+test("publish mismatch recovery requires the recorded activation", async () => {
+  const { operations } = fixture();
+  const publish = operations.operator.publish;
+  operations.operator.publish = async (request) => ({
+    ...(await publish(request)),
+    reviewReference: "fixture-mismatch",
+  });
+  await expect(
+    rehearseRelease(binding, input(), operations, "none"),
+  ).rejects.toThrow("PROMPT_PUBLISH_MISMATCH");
+  const proof = {
+    repository,
+    target,
+    appCommit,
+    runId: "12",
+    runAttempt: 1,
+    mode: "publish-mismatch",
+    outcome: "failed",
+    cleanup: "confirmed",
+    prior,
+    lastVerified: prior,
+    reason: "PROMPT_PUBLISH_MISMATCH",
+    latestAttemptId: 2,
+    injectedActivationId: "candidate",
+  };
+  await expect(
+    selectFault(binding, "publish-mismatch", input(2), operations, {
+      ...proof,
+      injectedActivationId: "drift",
+    }),
+  ).rejects.toThrow();
+  expect(
+    await selectFault(binding, "publish-mismatch", input(2), operations, proof),
+  ).toBe("none");
+});
+
+test("read-only static assertion failure is failed while absent proof stays blocked", async () => {
+  const { operations, writes } = fixture();
+  operations.verifyStatic = async () => {
+    throw Error("private failure");
+  };
+  const error = await checkedOperations(operations)
+    .verifyStatic(old)
+    .catch((error) => error);
+  expect(writerOutcome(error)).toBe("failed");
+  operations.readAppCommit = async () => {
+    throw Error("private readback failure");
+  };
+  const readError = await checkedOperations(operations)
+    .readAppCommit()
+    .catch((error) => error);
+  expect(writerOutcome(readError)).toBe("failed");
+  expect(writerOutcome(new Error("Unconfirmed receipt"))).toBe("blocked");
+  expect(writes).toEqual([]);
+});
+
+test("a failed browser case survives teardown as a redacted diagnostic only", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "rehearsal-browser-"));
+  try {
+    await mkdir(join(directory, "e2e"));
+    await writeFile(
+      join(directory, "e2e/required-cases.json"),
+      JSON.stringify(["login", "missing"]),
+    );
+    const executable = join(directory, "browser");
+    const suites = [
+      {
+        specs: [
+          { title: "missing", file: "pilot.spec.ts", tests: [{ results: [] }] },
+          {
+            title: "login",
+            file: "pilot.spec.ts",
+            tests: [
+              {
+                results: [
+                  {
+                    duration: 10,
+                    status: "failed",
+                    errors: [{ message: "private fixture" }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    await writeFile(
+      executable,
+      `#!/bin/sh
+echo '${JSON.stringify({ suites })}' > "$PLAYWRIGHT_JSON_OUTPUT_FILE"
+exit 1
+`,
+      { mode: 0o700 },
+    );
+    const runner = "./run-hosted-acceptance.mjs";
+    const { browserSmoke } = await import(runner);
+    const project = vi.fn();
+    const observe = vi.fn();
+    await expect(
+      browserSmoke(directory, {}, executable, [], {
+        collectEvidence: project,
+        observeCases: observe,
+      }),
+    ).rejects.toThrow("did not pass");
+    expect(project).not.toHaveBeenCalled();
+    const cases = observe.mock.calls[0][0];
+    for (const cleanup of ["confirmed", "unconfirmed"] as const) {
+      const diagnostic = hostedDiagnostic({ cases, cleanup });
+      expect(diagnostic).toMatchObject({
+        outcome: cleanup === "confirmed" ? "failed" : "blocked",
+        cleanup,
+        cases: [{ id: "login", status: "failed", durationMs: 10 }],
+      });
+      expect(JSON.stringify(diagnostic)).not.toContain("private fixture");
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("the report reads exact attempt jobs and retains the hosted failure independently of writer state", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "rehearsal-report-"));
+  try {
+    const jobs = ["checks / web", "checks / browser-smoke"].map((name) => ({
+      name,
+      run_id: 12,
+      run_attempt: 1,
+      head_sha: appCommit,
+      status: "completed",
+      conclusion: "success",
+    }));
+    await writeFile(
+      join(directory, "gh"),
+      `#!/bin/sh
+test "$2" = 'repos/${repository}/actions/runs/12/attempts/1/jobs?per_page=100' || exit 1
+echo '${JSON.stringify({ jobs, total_count: jobs.length })}'
+`,
+      { mode: 0o700 },
+    );
+    const cli = resolve("scripts/rehearsal-evidence.mts");
+    const env = {
+      PATH: directory,
+      GITHUB_REPOSITORY: repository,
+      GITHUB_SHA: appCommit,
+      GITHUB_RUN_ID: "12",
+      GITHUB_RUN_ATTEMPT: "1",
+      PREFLIGHT: "success",
+      HOSTED: "failure",
+      WRITER: "skipped",
+    };
+    execFileSync(process.execPath, [cli, "checks"], { env });
+    for (const cleanup of ["confirmed", "unconfirmed"] as const) {
+      const temp = join(directory, cleanup);
+      await mkdir(temp);
+      const cases = [
+        { id: "login", status: "failed" as const, durationMs: 10 },
+      ];
+      const diagnostic = hostedDiagnostic({ cases, cleanup });
+      await writeFile(
+        join(temp, "hosted.json.diagnostic.json"),
+        JSON.stringify({ ...diagnostic, ...expected }),
+      );
+      execFileSync(process.execPath, [cli, "report"], {
+        env: { ...env, RUNNER_TEMP: temp },
+      });
+      const result = JSON.parse(
+        await readFile(join(temp, "rehearsal-result.json"), "utf8"),
+      );
+      expect(result).toMatchObject({
+        outcome: cleanup === "confirmed" ? "failed" : "blocked",
+        cleanup,
+        jobs: {
+          web: "success",
+          "browser-smoke": "success",
+          hosted: "failure",
+          writer: "skipped",
+        },
+        writes: { app: 0, publish: 0 },
+        diagnostics: [{ cases }],
+      });
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

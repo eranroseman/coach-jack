@@ -44,6 +44,7 @@ jobs:
     environment: release-rehearsal
     permissions:
       contents: read
+      actions: read
       deployments: read
     outputs:
       source: ${{ steps.snapshot.outputs.source }}
@@ -58,6 +59,10 @@ jobs:
         with:
           node-version: "24"
           cache: npm
+      - name: Require both reusable checks from this run attempt and SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/rehearsal-evidence.mts checks
       - run: npm ci
       - id: snapshot
         env:
@@ -79,6 +84,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     environment: hosted-acceptance
+    permissions:
+      contents: read
+      actions: read
     concurrency:
       group: hosted-acceptance
       queue: max
@@ -93,6 +101,10 @@ jobs:
         with:
           node-version: "24"
           cache: npm
+      - name: Require both reusable checks from this run attempt and SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/rehearsal-evidence.mts checks
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: rehearsal-prior-${{ github.run_attempt }}
@@ -128,8 +140,16 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: rehearsal-evidence-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/rehearsal/
+          path: |
+            ${{ runner.temp }}/rehearsal/
+            !${{ runner.temp }}/rehearsal/*.diagnostic.json
           if-no-files-found: error
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rehearsal-diagnostics-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rehearsal/*.diagnostic.json
+          if-no-files-found: ignore
 
   writer:
     needs: hosted
@@ -140,6 +160,7 @@ jobs:
     environment: release-rehearsal
     permissions:
       contents: read
+      actions: read
       deployments: write
     steps:
       - uses: actions/checkout@v7
@@ -151,11 +172,20 @@ jobs:
         with:
           node-version: "24"
           cache: npm
+      - name: Require both reusable checks from this run attempt and SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/rehearsal-evidence.mts checks
       - run: npm ci
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: rehearsal-evidence-${{ github.run_attempt }}
           path: ${{ runner.temp }}/rehearsal
+      - if: github.run_attempt != '1' && (inputs.mode == 'postcheck' || inputs.mode == 'publish-mismatch')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rehearsal-details-1
+          path: ${{ runner.temp }}/original-fault
       - name: Recheck main, binding, evidence and verified state under the lock
         id: promote
         env:
@@ -175,7 +205,22 @@ jobs:
     needs: [checks, preflight, hosted, writer]
     if: always() && github.ref == 'refs/heads/main' && github.repository != 'eranroseman/coach-jack'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: rehearsal-diagnostics-${{ github.run_attempt }}
+          path: ${{ runner.temp }}
+          merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: rehearsal-details-${{ github.run_attempt }}
@@ -183,23 +228,12 @@ jobs:
           merge-multiple: true
       - name: Attach attempt outcomes and redacted state
         env:
-          CHECKS: ${{ needs.checks.result }}
+          GH_TOKEN: ${{ github.token }}
           PREFLIGHT: ${{ needs.preflight.result }}
           HOSTED: ${{ needs.hosted.result }}
           WRITER: ${{ needs.writer.result }}
           PROMOTION: ${{ needs.writer.outputs.promotion }}
-        run: |
-          cd "$RUNNER_TEMP"
-          if ! test -f rehearsal-details.json; then
-            jq -n '{outcome:"blocked",cleanup:"unconfirmed",
-              writes:(if env.WRITER=="skipped" or env.PROMOTION=="skipped" then
-                {app:0,stage:0,publish:0,rollback:0,attempt:0,receipt:0,backfill:0}
-                else null end)}' > rehearsal-details.json
-          fi
-          jq '. + {runId:env.GITHUB_RUN_ID,runAttempt:(env.GITHUB_RUN_ATTEMPT | tonumber),
-            appCommit:env.GITHUB_SHA,mode:env.REHEARSAL_MODE,
-            jobs:{checks:env.CHECKS,preflight:env.PREFLIGHT,hosted:env.HOSTED,writer:env.WRITER}}' \
-            rehearsal-details.json > rehearsal-result.json
+        run: node scripts/rehearsal-evidence.mts report
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: rehearsal-result-${{ github.run_attempt }}

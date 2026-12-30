@@ -71,6 +71,7 @@ export function requiredCasesPassed(
 export function assessBrowserCases(
   suites: Suite[],
   required: readonly string[],
+  observeCases?: (rows: readonly HostedCase[]) => void,
 ): {
   passed: boolean;
   retries: number;
@@ -79,7 +80,8 @@ export function assessBrowserCases(
 } {
   const titles = new Set(required);
   const results: { id: string; status: string | undefined }[] = [];
-  let projected: HostedCase[] | null = [];
+  const projected: HostedCase[] = [];
+  let complete = true;
   const lines: string[] = [];
   let retries = 0;
   for (const current of cases(suites)) {
@@ -98,16 +100,18 @@ export function assessBrowserCases(
       !Number.isFinite(durationMs) ||
       durationMs < 0
     ) {
-      projected = null;
+      complete = false;
     } else {
-      projected?.push({ id: spec.title, status, durationMs });
+      projected.push({ id: spec.title, status, durationMs });
     }
   }
+  // An incomplete report can still contain confirmed failures.
+  observeCases?.(projected);
   return {
     passed: requiredCasesPassed(required, results),
     retries,
     lines,
-    cases: projected,
+    cases: complete ? projected : null,
   };
 }
 

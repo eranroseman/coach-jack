@@ -295,7 +295,7 @@ export async function browserSmoke(
   env,
   executable = join(root, "node_modules/.bin/playwright"),
   baseline = [],
-  { workers = 1, collectEvidence } = {},
+  { workers = 1, collectEvidence, observeCases } = {},
 ) {
   if (workers !== 1 && workers !== 2)
     throw new Error("Supply --browser-workers 1 or 2.");
@@ -334,7 +334,11 @@ export async function browserSmoke(
   } catch {
     throw new Error("Invalid Playwright report.");
   }
-  const { passed, retries, lines, cases } = assessBrowserCases(suites, titles);
+  const { passed, retries, lines, cases } = assessBrowserCases(
+    suites,
+    titles,
+    observeCases,
+  );
   for (const line of lines) console.log(line);
   if (retries > 0) console.log(`Required browser retries ${retries}`);
   if (result.status !== 0 || !passed) {
@@ -1456,6 +1460,14 @@ async function runHosted(values, comparison) {
   let browserMs = null;
   let inviteCleanupMs = 0;
   const verifyFixtureCleanup = Boolean(comparison || promptFile || cleanup);
+  const rehearsal = cleanup
+    ? {
+        runId: GITHUB_RUN_ID,
+        runAttempt,
+        appCommit: revision?.appCommit,
+        sourceCommit: revision?.source,
+      }
+    : undefined;
   let cleanupInvoke;
   let fixtureCleanup;
   let scenarioCleanupConfirmed = true;
@@ -1540,6 +1552,7 @@ async function runHosted(values, comparison) {
         scopedEnv,
         true,
       );
+    if (rehearsal) rehearsal.deployment = deployment;
     if (verifyFixtureCleanup) {
       if (comparison) comparison.result.cleanup = "unconfirmed";
       cleanupInvoke = (name, args) => invokeHostedFunction(convex, name, args);
@@ -1557,7 +1570,7 @@ async function runHosted(values, comparison) {
       operator,
       source: revision.source,
       onClosing:
-        comparison || diagnostic
+        comparison || diagnostic || rehearsal
           ? (status) => {
               closing = status;
               if (comparison) comparison.result.closing = status;
@@ -1566,6 +1579,15 @@ async function runHosted(values, comparison) {
       deploy: () => deployHostedFunctions(directory, scopedEnv),
       browser: async (candidate) => {
         revisionId = candidate.revisionId;
+        if (rehearsal)
+          Object.assign(rehearsal, {
+            revisionId,
+            activationId: candidate.activationId,
+            fingerprint: candidate.fingerprint,
+            sourceCommit: candidate.sourceCommit,
+            model: candidate.model,
+            providers: candidate.providers,
+          });
         const hooks = diagnostic?.hooks({
           ...candidate,
           runId: GITHUB_RUN_ID,
@@ -1598,15 +1620,16 @@ async function runHosted(values, comparison) {
         const { rehearseHostedBackfill } = await import(
           "./hosted-backfill.mts"
         );
-        if (comparison) scenarioCleanupConfirmed = false;
+        if (comparison || rehearsal) scenarioCleanupConfirmed = false;
         const fixture = invoke("acceptanceDecisions:seedLegacyDecline", {});
         try {
           backfill = rehearseHostedBackfill(
             (args) => invoke("planDeclines:backfill", args),
             1,
-            comparison
+            comparison || rehearsal
               ? (status) => {
-                  comparison.result.backfill = status;
+                  if (comparison) comparison.result.backfill = status;
+                  if (rehearsal) rehearsal.backfill = status;
                 }
               : undefined,
           );
@@ -1616,7 +1639,7 @@ async function runHosted(values, comparison) {
             clean = invoke("acceptanceDecisions:cleanupLegacyDecline", fixture);
             if (!clean) await delay(1000);
           }
-          if (comparison) scenarioCleanupConfirmed = clean;
+          if (comparison || rehearsal) scenarioCleanupConfirmed = clean;
           if (!clean) {
             // biome-ignore lint/correctness/noUnsafeFinally: Acceptance requires confirmed fixture purge.
             throw new Error("Could not confirm legacy fixture cleanup.");
@@ -1703,6 +1726,11 @@ async function runHosted(values, comparison) {
               requiredTitles,
               {
                 workers,
+                observeCases: rehearsal
+                  ? (cases) => {
+                      rehearsal.cases = cases;
+                    }
+                  : undefined,
                 collectEvidence: collectBrowserEvidence
                   ? (cases, requiredCases) => {
                       browserEvidence = { cases, requiredCases };
@@ -1893,9 +1921,25 @@ async function runHosted(values, comparison) {
       await rm(directory, { recursive: true, force: true });
     } catch (error) {
       if (comparison) comparison.result.cleanup = "unconfirmed";
+      if (rehearsal && fixtureCleanup === "confirmed")
+        fixtureCleanup = "failed";
       // biome-ignore lint/correctness/noUnsafeFinally: Local cleanup is required even when the run also failed.
       throw error;
     } finally {
+      if (rehearsal) {
+        const { hostedDiagnostic } = await import("./rehearsal-evidence.mts");
+        const row = hostedDiagnostic({
+          ...rehearsal,
+          cleanup: fixtureCleanup,
+          closing,
+          complete: Boolean(evidence),
+        });
+        await writeFile(
+          `${evidenceFile}.diagnostic.json`,
+          JSON.stringify({ ...rehearsal, ...row }),
+          { flag: "wx", mode: 0o600 },
+        );
+      }
       if (project) {
         const cleanupMs = Math.round(
           inviteCleanupMs + (performance.now() - directoryCleanupStart),
