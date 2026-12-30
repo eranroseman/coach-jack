@@ -187,15 +187,34 @@ export const continuationRead = internalQuery({
   },
 });
 
+// Only the action reply carries the ID. A receipt arriving first, or a lost
+// reply, must not give older chat context access to a newer review version.
+function reviewSnapshot(
+  current: Doc<"coachTurns">,
+  versions: Record<string, number>,
+) {
+  const previous = current.reviewSnapshot;
+  if (
+    previous &&
+    Object.entries(versions).every(
+      ([week, version]) => previous.versions[week] === version,
+    )
+  )
+    return previous;
+  return {
+    id: crypto.randomUUID(),
+    versions: { ...previous?.versions, ...versions },
+  };
+}
+
 export const rememberContinuedReviews = internalMutation({
   args: { ...continuationFields, versions: reviewVersions },
-  returns: v.null(),
+  returns: v.string(),
   handler: async (ctx, { versions, ...args }) => {
     const { current } = await boundContinuation(ctx, args);
-    await ctx.db.patch("coachTurns", current._id, {
-      reviewVersions: { ...current.reviewVersions, ...versions },
-    });
-    return null;
+    const updated = reviewSnapshot(current, versions);
+    await ctx.db.patch("coachTurns", current._id, { reviewSnapshot: updated });
+    return updated.id;
   },
 });
 
@@ -282,7 +301,12 @@ export const historicalRemovals = query({
 });
 
 export const reserve = internalMutation({
-  args: { ...turnFields, consentVersion: v.number(), sequence: v.number() },
+  args: {
+    ...turnFields,
+    consentVersion: v.number(),
+    sequence: v.number(),
+    reviewSnapshotId: v.optional(v.string()),
+  },
   returns: v.union(
     v.object({
       today: v.string(),
@@ -298,7 +322,10 @@ export const reserve = internalMutation({
     }),
     v.object({ state: turnState, result: v.object(snapshot) }),
   ),
-  handler: async (ctx, { consentVersion, sequence, ...turn }) => {
+  handler: async (
+    ctx,
+    { consentVersion, sequence, reviewSnapshotId, ...turn },
+  ) => {
     const { recordId, conversationId, turnId } = turn;
     const record = await requireActiveRecord(ctx, recordId);
     if (
@@ -332,7 +359,7 @@ export const reserve = internalMutation({
         throw new ConvexError("STALE_TURN");
       await ctx.db.patch("coachTurns", previous._id, {
         current: false,
-        reviewVersions: undefined,
+        reviewSnapshot: undefined,
         continuationDigest: undefined,
         declineReceipts: undefined,
         state: previous.state === "running" ? "failed" : previous.state,
@@ -356,9 +383,15 @@ export const reserve = internalMutation({
       prompt?.revisionId,
     );
     const today = localDateAt(Date.now(), record.timeZone);
+    const acknowledged =
+      previous?.consentVersion === consentVersion &&
+      previous.reviewSnapshot?.id === reviewSnapshotId
+        ? previous.reviewSnapshot
+        : undefined;
     const id = await ctx.db.insert("coachTurns", {
       reservationDate: today,
       ...turn,
+      reviewSnapshot: acknowledged,
       promptRevisionId: prompt?.revisionId,
       consentVersion,
       sequence,
@@ -373,11 +406,7 @@ export const reserve = internalMutation({
       today,
       selection,
       prompt,
-      // Only carry reads that made it into the conversation.
-      reviewVersions:
-        previous?.consentVersion === consentVersion
-          ? previous.reviewVersions
-          : undefined,
+      reviewVersions: acknowledged?.versions,
     };
   },
 });
@@ -410,7 +439,11 @@ export const finish = internalMutation({
     continuation: v.optional(v.object(scope)),
     draftOffered: v.optional(v.literal(true)),
   },
-  returns: v.object({ ...snapshot, interrupted: v.optional(v.literal(true)) }),
+  returns: v.object({
+    ...snapshot,
+    interrupted: v.optional(v.literal(true)),
+    reviewSnapshotId: v.optional(v.string()),
+  }),
   handler: async (
     ctx,
     { failed, draftOffered, continuation, reviewVersions, ...turn },
@@ -423,9 +456,13 @@ export const finish = internalMutation({
         ? draftOffered
         : undefined;
     if (offered && continuation) validateReads(continuation.reads);
+    const updated =
+      state === "complete" && reviewVersions
+        ? reviewSnapshot(current, reviewVersions)
+        : undefined;
     await ctx.db.patch("coachTurns", current._id, {
       state,
-      reviewVersions: state === "complete" ? reviewVersions : undefined,
+      ...(updated ? { reviewSnapshot: updated } : {}),
       draftOffered: offered,
       continuationDigest:
         offered && continuation
@@ -434,7 +471,11 @@ export const finish = internalMutation({
       declineReceipts: undefined,
     });
     const saved = await result(ctx, { ...current, state });
-    return { ...saved, ...(interrupted ? { interrupted: true as const } : {}) };
+    return {
+      ...saved,
+      ...(updated ? { reviewSnapshotId: updated.id } : {}),
+      ...(interrupted ? { interrupted: true as const } : {}),
+    };
   },
 });
 

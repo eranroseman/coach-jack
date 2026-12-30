@@ -74,6 +74,7 @@ type ContextMessage = Request["messages"][number] & {
 type Conversation = {
   transcript: TranscriptTurn[];
   context: ContextMessage[];
+  reviewSnapshotId?: string;
   receipts: (Reply["receipts"][number] & {
     turnId: string;
     detail?: Pick<Draft["activities"][number], "type" | "date" | "minutes">;
@@ -397,6 +398,7 @@ export function useConversation(
       return {
         ...state,
         context: [],
+        reviewSnapshotId: undefined,
         read: undefined,
         review: review && { ...review, draft: { ...review.draft, reads: [] } },
         turn:
@@ -433,6 +435,9 @@ export function useConversation(
         };
         return {
           ...updated,
+          reviewSnapshotId: reply.failed
+            ? state.reviewSnapshotId
+            : reply.reviewSnapshotId,
           review: reply.draft
             ? { request: next, draft: reply.draft }
             : undefined,
@@ -559,12 +564,18 @@ export function useConversation(
         setChat((state) => {
           if (state.read !== pending) return state;
           if (answer.interrupted)
-            return { ...state, read: undefined, context: [] };
+            return {
+              ...state,
+              read: undefined,
+              context: [],
+              reviewSnapshotId: undefined,
+            };
           if (answer.failed)
             return { ...state, read: { ...pending, failed: true } };
           return {
             ...state,
             read: undefined,
+            reviewSnapshotId: answer.reviewSnapshotId ?? state.reviewSnapshotId,
             transcript: state.transcript.map((entry) =>
               entry.id === source.turnId
                 ? { ...entry, reply: answer.text, continued: true }
@@ -586,7 +597,12 @@ export function useConversation(
           if (revoked(code)) return { ...empty, revoked: true };
           if (code === "STALE_TURN") return { ...state, read: undefined };
           if (code === "CONSENT_REQUIRED")
-            return { ...state, read: undefined, context: [] };
+            return {
+              ...state,
+              read: undefined,
+              context: [],
+              reviewSnapshotId: undefined,
+            };
           return { ...state, read: { ...pending, failed: true } };
         });
       }
@@ -646,6 +662,9 @@ export function useConversation(
       recordId,
       conversationId,
       consentVersion,
+      ...(chat.reviewSnapshotId && request?.consentVersion === consentVersion
+        ? { reviewSnapshotId: chat.reviewSnapshotId }
+        : {}),
       turnId: crypto.randomUUID(),
       sequence: (request?.sequence ?? 0) + 1,
       messages: [

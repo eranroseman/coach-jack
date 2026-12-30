@@ -78,10 +78,12 @@ async function setup(model = "", initialPrompt?: string | null) {
     content = "I walked Sunday",
     scope = turn,
     consentVersion = 1,
+    reviewSnapshotId?: string,
   ) =>
     pilot.alice.action(api.coach.sendTurn, {
       ...scope,
       consentVersion,
+      ...(reviewSnapshotId ? { reviewSnapshotId } : {}),
       sequence: scope.turnId === turn.turnId ? 1 : 2,
       messages: [{ role: "user", content }],
     });
@@ -423,7 +425,12 @@ test.for(["readWeek", "readReview"] as const)(
         reads,
         messages: [{ role: "user", content }],
       }),
-    ).resolves.toEqual({ text: "One walk." });
+    ).resolves.toEqual({
+      text: "One walk.",
+      ...(name === "readReview"
+        ? { reviewSnapshotId: expect.any(String) }
+        : {}),
+    });
     const body = JSON.parse(String(fetch.mock.calls[1][1].body));
     const result = JSON.parse(body.messages.at(-1).content);
     expect(name === "readReview" ? result.summary : result).toMatchObject({
@@ -686,12 +693,17 @@ test.each([
         }),
       );
     script(read, "Ready.", read, "Ready.");
-    await send("Resume my check-in.", turn);
-    await send("Resume my check-in.", other);
+    const first = await send("Resume my check-in.", turn);
+    const second = await send("Resume my check-in.", other);
     const saved = { week, answers: { helped: "Company" }, complete };
     const late = { week, answers: { helped: "Music" }, complete: !complete };
     script({ name: "saveReview", args: saved }, "Saved.");
-    await send("Update.", { ...turn, turnId: "second" });
+    await send(
+      "Update.",
+      { ...turn, turnId: "second" },
+      1,
+      first.reviewSnapshotId,
+    );
     const review = () => t.run(({ db }) => db.query("reviews").unique());
     expect(await review()).toMatchObject(saved);
     const preview = () =>
@@ -701,7 +713,7 @@ test.each([
     const before = await preview();
     const stale = { ...other, turnId: "second" };
     const fetch = script({ name: "saveReview", args: late }, "Try again.");
-    await send("Update.", stale);
+    await send("Update.", stale, 1, second.reviewSnapshotId);
     expect(await review()).toMatchObject(saved);
     expect(await preview()).toEqual(before);
     expect(
@@ -722,9 +734,14 @@ test.each([
   },
 );
 
-test.each(["initial", "continuation"] as const)(
-  "a failed %s read cannot authorize a later check-in overwrite",
-  async (phase) => {
+test.each([
+  { phase: "initial", failed: true },
+  { phase: "initial", failed: false },
+  { phase: "continuation", failed: true },
+  { phase: "continuation", failed: false },
+])(
+  "an undelivered $phase reply cannot authorize a later check-in overwrite (failed=$failed)",
+  async ({ phase, failed }) => {
     const pilot = await setup();
     const { send, turn, t } = pilot;
     const read = { name: "readReview" as const, args: summary.args };
@@ -734,17 +751,20 @@ test.each(["initial", "continuation"] as const)(
     };
     script(save, "Done.");
     await send("Finish.", { ...turn, conversationId: "other" });
-    const partial = { content: "Partial", finish: "length" as const };
+    const reply = failed
+      ? { content: "Partial", finish: "length" as const }
+      : "Complete.";
     if (phase === "initial") {
-      script(read, partial);
-      expect((await send("Read my check-in.")).failed).toBe(true);
+      script(read, reply);
+      expect(!!(await send("Read my check-in.")).failed).toBe(failed);
     } else {
       const { resume } = await reviewAndSave(pilot, "Log and check in.", [
         read,
       ]);
-      script(read, partial);
-      expect((await resume()).failed).toBe(true);
+      script(read, reply);
+      expect(!!(await resume()).failed).toBe(failed);
     }
+    // Stop waiting and supersede the reply before it reaches the tab.
     script({ ...save, args: { ...save.args, complete: false } }, "Try again.");
     await send("Pause.", { ...turn, turnId: "second" });
     expect(await t.run(({ db }) => db.query("reviews").unique())).toMatchObject(
@@ -752,6 +772,41 @@ test.each(["initial", "continuation"] as const)(
     );
   },
 );
+
+test("an unrelated failure preserves the last check-in the tab received", async () => {
+  const { alice, send, t, turn } = await setup();
+  const save = {
+    name: "saveReview",
+    args: { ...summary.args, answers: { helped: "Company" }, complete: false },
+  };
+  script(save, "Saved.");
+  const { reviewSnapshotId } = await send("Start.");
+  expect(reviewSnapshotId).toBeTruthy();
+  script({ content: "Partial", finish: "length" });
+  const failed = await send(
+    "Something else.",
+    { ...turn, turnId: "second" },
+    1,
+    reviewSnapshotId,
+  );
+  expect(failed.failed).toBe(true);
+  const fetch = script(
+    { ...save, args: { ...save.args, complete: true } },
+    "Done.",
+  );
+  await alice.action(api.coach.sendTurn, {
+    ...turn,
+    turnId: "third",
+    sequence: 3,
+    consentVersion: 1,
+    reviewSnapshotId,
+    messages: [{ role: "user", content: "Finish." }],
+  });
+  expect(String(fetch.mock.calls[0][1].body)).not.toContain(reviewSnapshotId!);
+  expect(await t.run(({ db }) => db.query("reviews").unique())).toMatchObject({
+    complete: true,
+  });
+});
 
 test("a completed follow-up check-in supports incremental answers in the next message", async () => {
   const pilot = await setup();
@@ -765,13 +820,19 @@ test("a completed follow-up check-in supports incremental answers in the next me
   await send("Start.", { ...turn, conversationId: "other" });
   const { resume } = await reviewAndSave(pilot, "Log and check in.", [read]);
   script(read, "What got in the way?");
-  expect((await resume()).failed).toBeUndefined();
+  const answer = await resume();
+  expect(answer.failed).toBeUndefined();
   script(
     { ...save, args: { ...save.args, answers: { barriers: "Rain" } } },
     { ...save, args: { ...save.args, answers: {}, complete: true } },
     "Done.",
   );
-  await send("Save my answer and finish.", { ...turn, turnId: "second" });
+  await send(
+    "Save my answer and finish.",
+    { ...turn, turnId: "second" },
+    1,
+    answer.reviewSnapshotId,
+  );
   expect(await t.run(({ db }) => db.query("reviews").unique())).toMatchObject({
     complete: true,
     answers: { helped: "Company", barriers: "Rain" },

@@ -348,6 +348,7 @@ function coachTools(
 }
 
 type Reply = {
+  reviewSnapshotId?: string;
   draft?: ActivityLogDraft;
   pending?: true;
   recovered?: true;
@@ -459,6 +460,7 @@ export const verifyLivePrompt = internalAction({
 export const sendTurn = action({
   args: {
     ...turnFields,
+    reviewSnapshotId: v.optional(v.string()),
     sequence: v.number(),
     consentVersion: v.number(),
     messages: v.array(
@@ -469,6 +471,7 @@ export const sendTurn = action({
     ),
   },
   returns: v.object({
+    reviewSnapshotId: v.optional(v.string()),
     draft: v.optional(draftValidator),
     pending: v.optional(v.literal(true)),
     recovered: v.optional(v.literal(true)),
@@ -480,13 +483,14 @@ export const sendTurn = action({
   }),
   handler: async (
     ctx,
-    { messages, sequence, consentVersion, ...turn },
+    { messages, sequence, consentVersion, reviewSnapshotId, ...turn },
   ): Promise<Reply> => {
     const latest = messages.at(-1);
     if (latest?.role !== "user" || !latest.content.trim())
       throw new ConvexError("MESSAGE_REQUIRED");
     const reservation = await ctx.runMutation(internal.coachTurns.reserve, {
       ...turn,
+      reviewSnapshotId,
       sequence,
       consentVersion,
     });
@@ -668,10 +672,16 @@ export type RegisteredCoachTool =
   | keyof ReturnType<typeof coachTools>
   | keyof ReturnType<typeof continuationTools>;
 
-type ContinuationReply = { text: string; interrupted?: true; failed?: true };
+type ContinuationReply = {
+  text: string;
+  interrupted?: true;
+  failed?: true;
+  reviewSnapshotId?: string;
+};
 export const continueAfterSave = action({
   args: continuationFields,
   returns: v.object({
+    reviewSnapshotId: v.optional(v.string()),
     text: v.string(),
     interrupted: v.optional(v.literal(true)),
     failed: v.optional(v.literal(true)),
@@ -711,12 +721,17 @@ export const continueAfterSave = action({
       } catch {
         // SDK errors can include the private request and response.
       }
-      if (answer && Object.keys(versions).length)
-        await ctx.runMutation(internal.coachTurns.rememberContinuedReviews, {
-          ...args,
-          versions,
-        });
-      else await access();
+      if (answer && Object.keys(versions).length) {
+        const reviewSnapshotId = await ctx.runMutation(
+          internal.coachTurns.rememberContinuedReviews,
+          {
+            ...args,
+            versions,
+          },
+        );
+        return { text: answer, reviewSnapshotId };
+      }
+      await access();
       return answer
         ? { text: answer }
         : {

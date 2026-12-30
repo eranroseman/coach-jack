@@ -987,6 +987,32 @@ const draft = {
   activities: [{ type: "Walk", date: "2026-12-20", minutes: 20 }],
   reads: [{ name: "readReview", args: { week: "2026-W51" } }],
 };
+test("only received check-in replies advance the version sent with the conversation", async () => {
+  send
+    .mockResolvedValueOnce({
+      text: "Ready.",
+      receipts: [],
+      reviewSnapshotId: "first",
+    })
+    .mockResolvedValueOnce({ draft, text: "Review.", receipts: [] })
+    .mockResolvedValueOnce({ text: "Done.", receipts: [] });
+  confirm.mockResolvedValueOnce([saved]);
+  resume.mockResolvedValueOnce({
+    text: "Updated.",
+    reviewSnapshotId: "second",
+  });
+  await render();
+  await submit();
+  await submit("Log and check in.");
+  expect(send.mock.calls[1][0].reviewSnapshotId).toBe("first");
+  await click("Save activity");
+  await submit("Finish.");
+  expect(send.mock.calls[2][0].reviewSnapshotId).toBe("second");
+  expect(JSON.stringify(send.mock.calls[2][0].messages)).not.toContain(
+    "second",
+  );
+});
+
 test("save retry freezes edits, then retrying the answer only reads", async () => {
   send.mockResolvedValueOnce({ draft, text: "Review.", receipts: [] });
   confirm

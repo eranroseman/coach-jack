@@ -233,7 +233,9 @@ export default defineSchema({
     sequence: v.optional(v.number()),
     state: v.optional(turnState),
     reservationDate: v.optional(v.string()),
-    reviewVersions: v.optional(reviewVersions),
+    reviewSnapshot: v.optional(
+      v.object({ id: v.string(), versions: reviewVersions }),
+    ),
     continuationDigest: v.optional(v.string()),
     draftOffered: v.optional(v.literal(true)),
     activityIds: v.optional(v.array(v.id("activities"))),
