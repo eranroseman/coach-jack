@@ -134,11 +134,21 @@ const updateToolNames = [
 ] as const;
 const activityDraftTool = "draftActivities";
 const workTool = "beginCoachWork";
+const dateQuestionPrefix = "[activity-date]";
+
+function isBareActivityDate(message: string) {
+  const date = message.trim().replace(/[.!?]+$/, "");
+  return /^(?:on\s+)?(?:today|yesterday|the day before yesterday|\d{4}-\d{2}-\d{2}|(?:(?:last|this)\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day)(?:\s+(?:morning|afternoon|evening|night))?$/i.test(
+    date,
+  );
+}
 
 const workInstructions = `
 The first part of each turn is read-only. Answer an activity log status question in ordinary chat. For a specific identifiable save, use its confirmation in the chat history. For a general question or when the save is unclear, look up the current record with readWeek for the relevant date. If several entries match, report how many and ask which one they mean when it matters.
 
 Use beginCoachWork with kind activityReport only for a separate new activity report with a resolved date or a direct answer to its pending clarification. If another exchange intervened, ask which activity a bare answer such as "Yesterday" refers to. An explicit answer naming the activity can continue the report. A request to log only if the entry is missing calls for a lookup first and, if it is missing, ask before drafting. Never use beginCoachWork just to answer a status or advice question.
+
+When your reply asks for the missing date of a reported activity, start the reply with ${dateQuestionPrefix} followed by the question. This allows a short date answer on the next turn. Use this marker only when asking for an activity's date.
 
 If the message checks a previous save and separately reports a new outing, resolve the status first and supply that answer as statusAnswer when calling beginCoachWork. Then draft only the newly reported activity, even if its details match an earlier entry. For a plan proposal, explicit profile or check-in update, reflection, substitution decision, or reminder change, use beginCoachWork with kind recordUpdate. Read-only tools can be used before or after requesting access. After beginCoachWork succeeds, use the now available tool for the authorized operation.`;
 
@@ -282,7 +292,9 @@ function coachTools(
         activities: z
           .array(
             z.object({
-              plannedId: text.transform((id) => id as PlannedId).optional(),
+              plannedId: optionalDraftText.transform(
+                (id) => id as PlannedId | undefined,
+              ),
               type: text,
               date: text,
               minutes: minutes.nullable(),
@@ -572,6 +584,7 @@ export const sendTurn = action({
     const state: DraftState = {};
     const versions = reservation.reviewVersions ?? {};
     let draft: ActivityLogDraft | undefined;
+    let asksActivityDate = false;
     let failureText =
       "I couldn’t finish this reply. Check This week before reporting an activity again.";
     try {
@@ -589,6 +602,7 @@ export const sendTurn = action({
       const tools = coachTools(ctx, turn, today, state, versions);
       let granted: WorkKind | undefined;
       let statusAnswer: string | undefined;
+      let needsActivity = false;
       const turnTools = {
         ...tools,
         [workTool]: tool({
@@ -601,6 +615,17 @@ export const sendTurn = action({
           execute: async ({ kind, statusAnswer: answer }) => {
             if (granted || state.invalid)
               return { error: "OPERATION_UNAVAILABLE" };
+            if (
+              kind === "activityReport" &&
+              !reservation.answersActivityDate &&
+              isBareActivityDate(latest.content)
+            ) {
+              needsActivity = true;
+              return {
+                error: "AMBIGUOUS_ACTIVITY_DATE",
+                instruction: "Ask which activity the date refers to.",
+              };
+            }
             try {
               await ctx.runMutation(internal.coachTurns.grantWork, turn);
               granted = kind;
@@ -637,7 +662,7 @@ export const sendTurn = action({
         tools: turnTools,
         ...coachToolEvidence.captureOptions?.(ctx, turn),
         stopWhen: ({ steps }) =>
-          steps.length >= COACH_STEP_LIMIT + (granted ? 1 : 0),
+          needsActivity || steps.length >= COACH_STEP_LIMIT + (granted ? 1 : 0),
       });
       const calls = result.steps.flatMap((step) => step.toolCalls);
       const completed = completedText(result);
@@ -657,8 +682,15 @@ export const sendTurn = action({
           toolName,
         ),
       );
-      if (completed && !activityCall && !state.attempted) {
-        reply = completed;
+      const dateQuestion = completed.startsWith(dateQuestionPrefix);
+      const answerText = dateQuestion
+        ? completed.slice(dateQuestionPrefix.length).trim()
+        : completed;
+      if (needsActivity) {
+        reply = "Which activity does that date refer to?";
+      } else if (answerText && !activityCall && !state.attempted) {
+        reply = answerText;
+        asksActivityDate = dateQuestion && !granted && validCalls;
       } else if (completed && validCalls && validDraft) {
         draft = state.draft;
         reply = [
@@ -689,6 +721,7 @@ export const sendTurn = action({
     const saved = await ctx.runMutation(internal.coachTurns.finish, {
       ...turn,
       failed: !reply,
+      ...(asksActivityDate && { asksActivityDate: true as const }),
       reviewVersions: Object.keys(versions).length ? versions : undefined,
       ...(draft
         ? {

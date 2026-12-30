@@ -283,6 +283,65 @@ test("Coach can answer save status and prepare a separate report from one messag
   ).toHaveLength(2);
 });
 
+test("an immediate date answer can complete a clarification without exposing the marker", async () => {
+  const { alice, turn } = await setup();
+  const send = (sequence: number, content: string) =>
+    alice.action(api.coach.sendTurn, {
+      ...turn,
+      turnId: String(sequence),
+      sequence,
+      consentVersion: 1,
+      messages: [{ role: "user", content }],
+    });
+  script("[activity-date] What day was your walk?");
+  expect(await send(1, "I went for a walk.")).toMatchObject({
+    text: "What day was your walk?",
+    receipts: [],
+  });
+  script(log, "Review.");
+  expect((await send(2, "Yesterday.")).draft?.activities).toEqual([walk]);
+});
+
+test("a status exchange interrupts a bare date answer while an explicit report can resume", async () => {
+  const { alice, turn, t } = await setup();
+  const send = (sequence: number, content: string) =>
+    alice.action(api.coach.sendTurn, {
+      ...turn,
+      turnId: String(sequence),
+      sequence,
+      consentVersion: 1,
+      messages: [{ role: "user", content }],
+    });
+  script("[activity-date] What day was your walk?");
+  await send(1, "I went for a walk.");
+  script(
+    summary,
+    "That earlier walk is not recorded. Which outing do you mean?",
+  );
+  await send(2, "Is my earlier walk already in the record?");
+
+  const fetch = scriptGateway(
+    false,
+    { name: "beginCoachWork", args: { kind: "activityReport" } },
+    log,
+    "Review.",
+  );
+  const ambiguous = await send(3, "Yesterday.");
+  expect(ambiguous.draft).toBeUndefined();
+  expect(ambiguous.text).toMatch(/which activity/i);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const { tools = [] } = JSON.parse(String(fetch.mock.calls[0][1].body));
+  expect(
+    tools.map((item: { function: { name: string } }) => item.function.name),
+  ).not.toContain("draftActivities");
+  expect(await t.run(({ db }) => db.query("activities").collect())).toEqual([]);
+
+  script(log, "Review.");
+  expect(
+    (await send(4, "The walk I want to log was yesterday.")).draft?.activities,
+  ).toEqual([walk]);
+});
+
 test("a later status reply prevents an older model step from superseding the open review", async () => {
   const { alice, turn, send } = await setup();
   script(log, "Review.");
@@ -1228,7 +1287,13 @@ test("null optional activity details are absent from the draft and confirmed ent
       name: log.name,
       args: {
         activities: [
-          { ...activity, start: null, intensity: null, notes: null },
+          {
+            ...activity,
+            plannedId: null,
+            start: null,
+            intensity: null,
+            notes: null,
+          },
         ],
       },
     },
@@ -1253,7 +1318,7 @@ test.each([
   ["start", 12],
   ["intensity", false],
   ["notes", "  "],
-  ["plannedId", null],
+  ["plannedId", 42],
   ["minutes", "20"],
 ] as const)(
   "a malformed %s cannot authorize an activity save",

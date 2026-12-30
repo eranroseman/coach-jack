@@ -232,6 +232,7 @@ export default defineSchema({
     consentVersion: v.optional(v.number()),
     sequence: v.optional(v.number()),
     readOnly: v.optional(v.literal(true)),
+    asksActivityDate: v.optional(v.literal(true)),
     state: v.optional(turnState),
     reservationDate: v.optional(v.string()),
     reviewSnapshot: v.optional(

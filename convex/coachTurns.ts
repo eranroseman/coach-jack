@@ -351,6 +351,7 @@ export const reserve = internalMutation({
       today: v.string(),
       selection: modelSelection,
       reviewVersions: v.optional(reviewVersions),
+      answersActivityDate: v.optional(v.literal(true)),
       prompt: v.union(
         v.null(),
         v.object({
@@ -433,6 +434,11 @@ export const reserve = internalMutation({
       today,
       selection,
       prompt,
+      ...(previous?.consentVersion === consentVersion &&
+      previous.sequence === sequence - 1 &&
+      previous.asksActivityDate
+        ? { answersActivityDate: true as const }
+        : {}),
       reviewVersions: acknowledged?.versions,
     };
   },
@@ -479,6 +485,7 @@ export const finish = internalMutation({
   args: {
     ...turnFields,
     failed: v.boolean(),
+    asksActivityDate: v.optional(v.literal(true)),
     reviewVersions: v.optional(reviewVersions),
     continuation: v.optional(v.object(scope)),
     draftOffered: v.optional(v.literal(true)),
@@ -490,7 +497,14 @@ export const finish = internalMutation({
   }),
   handler: async (
     ctx,
-    { failed, draftOffered, continuation, reviewVersions, ...turn },
+    {
+      failed,
+      asksActivityDate,
+      draftOffered,
+      continuation,
+      reviewVersions,
+      ...turn
+    },
   ) => {
     const { record, current } = await requireLatestTurn(ctx, turn);
     const interrupted = acceptedVersion(record) !== current.consentVersion;
@@ -509,6 +523,8 @@ export const finish = internalMutation({
         : undefined;
     await ctx.db.patch("coachTurns", current._id, {
       state,
+      asksActivityDate:
+        state === "complete" && current.readOnly ? asksActivityDate : undefined,
       ...(updated ? { reviewSnapshot: updated } : {}),
       draftOffered: offered,
       continuationDigest:

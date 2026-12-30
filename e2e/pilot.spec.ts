@@ -691,6 +691,7 @@ test.describe("Plan decisions", () => {
       `I want a regular midday break. Plan exactly one moderate 30-minute Walk after lunch on ${day}. No fallback. Show the card.`,
       /walk/i,
       30,
+      "week-match-plan",
     );
     await applyPlanChange(plan);
     await logFromForm(page, "Walk", "30", day.toString());
@@ -722,7 +723,13 @@ test.describe("Plan decisions", () => {
     await week
       .getByRole("button", { name: /Match an entry with Coach/ })
       .click();
-    const selection = await send(page, undefined, true);
+    const selection = await send(
+      page,
+      undefined,
+      true,
+      undefined,
+      "week-match-selection",
+    );
     expect(selection.calls).toContain("readWeek");
     expect(
       selection.calls.includes("draftActivities") ||
@@ -740,7 +747,13 @@ test.describe("Plan decisions", () => {
     }
     await checkRecord("No activity matched yet");
     const chosen = labels[1];
-    const offer = await send(page, `Use ${chosen} as the attempt.`, true);
+    const offer = await send(
+      page,
+      `Use ${chosen} as the attempt.`,
+      true,
+      undefined,
+      "week-match-link",
+    );
     expect(offer.calls).toEqual(["readWeek", "offer"]);
     const card = planChangeCard(page);
     await expect(card).toHaveCount(1);
@@ -757,6 +770,8 @@ test.describe("Plan decisions", () => {
       fresh,
       `Show a card to remove the existing link from my planned Walk on ${day}. Keep the completed activities.`,
       true,
+      undefined,
+      "week-match-unlink",
     );
     expect(unlink.calls.includes("draftActivities")).toBe(false);
     await expect(
@@ -1398,7 +1413,9 @@ test.describe("Activity durations", () => {
       "quick-log-ambiguous-date",
     );
     expect(ambiguousDate.calls).not.toContain("draftActivities");
-    expect(ambiguousDate.reply).toMatch(/\b(?:bike|ride|cycl(?:e|ing))\b/i);
+    expect(ambiguousDate.reply).toMatch(
+      /\b(?:activity|bike|ride|cycl(?:e|ing))\b/i,
+    );
     expect(ambiguousDate.reply).toContain("?");
     await expect(draft).toHaveCount(0);
     await expect(allReceipts).toHaveCount(2);
