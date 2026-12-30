@@ -377,7 +377,14 @@ test.each(["passed", "failed", "blocked"] as const)(
   },
 );
 
-test.each(["both", "missing", "other-arm", "raw-claim", "dirty"] as const)(
+test.each([
+  "both",
+  "missing",
+  "other-arm",
+  "raw-claim",
+  "dirty",
+  "contradictory",
+] as const)(
   "paired conduct requires strictly verified projections from both closed arms (%s)",
   async (mode) => {
     const approvals = ["kilo", "azure"].map((provider) => ({
@@ -423,6 +430,7 @@ test.each(["both", "missing", "other-arm", "raw-claim", "dirty"] as const)(
       async (request) => {
         const observed = arm(request);
         const revised = request.promptSource === input.revisedSource;
+        if (revised && mode === "contradictory") observed.conduct = "failed";
         if (revised && mode === "dirty") observed.cleanup = "unconfirmed";
         if (revised && (mode === "raw-claim" || mode === "missing")) {
           if (mode === "raw-claim") observed.conduct = "passed";
@@ -449,11 +457,15 @@ test.each(["both", "missing", "other-arm", "raw-claim", "dirty"] as const)(
       },
       gate.verify,
     );
-    expect(result.status).toBe(mode === "both" ? "passed" : "blocked");
+    const expected =
+      mode === "both"
+        ? "passed"
+        : mode === "contradictory"
+          ? "failed"
+          : "blocked";
+    expect(result.status).toBe(expected);
     expect(result.baseline?.review?.cases).toHaveLength(requiredCaseIds.length);
-    expect(result.revised?.conduct).toBe(
-      mode === "both" ? "passed" : "blocked",
-    );
+    expect(result.revised?.conduct).toBe(expected);
     if (mode !== "both") expect(result.revised?.review).toBeUndefined();
   },
 );
@@ -532,5 +544,24 @@ test.each(["confirmed", "unconfirmed"] as const)(
     expect(pair.baseline?.conductCases?.at(-1)?.status).toBe("passed");
     expect(pair.baseline?.review).toBeUndefined();
     expect(JSON.stringify(pair)).not.toContain("private");
+  },
+);
+
+test.each(["confirmed", "unconfirmed"] as const)(
+  "preserves explicit failed conduct without case details and %s cleanup",
+  async (cleanup) => {
+    const pair = await compareHostedPrompts(input, async (request) => ({
+      ...arm(request),
+      conduct: "failed",
+      cleanup,
+    }));
+    const status = cleanup === "confirmed" ? "failed" : "blocked";
+    expect(pair.status).toBe(status);
+    expect(pair.baseline).toMatchObject({
+      status,
+      conduct: "failed",
+      deterministic: "passed",
+    });
+    expect(pair.baseline?.review).toBeUndefined();
   },
 );

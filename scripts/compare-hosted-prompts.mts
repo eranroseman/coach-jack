@@ -256,9 +256,11 @@ function assessArm(
   if (raw.conductCode === "ROUTE_EVIDENCE_UNAVAILABLE")
     arm.conductCode = raw.conductCode;
   if (raw.conductCases) arm.conductCases = redactConductCases(raw.conductCases);
-  const conductFailed = arm.conductCases?.some(
-    (row) => row.status === "failed",
-  );
+  if (
+    raw.conduct === "failed" ||
+    arm.conductCases?.some((row) => row.status === "failed")
+  )
+    arm.conduct = status = "failed";
   let review: ReturnType<ProjectConduct> | undefined;
   if (
     status !== "failed" &&
@@ -270,36 +272,31 @@ function assessArm(
     arm.deployment &&
     arm.revisionId &&
     arm.activationId &&
-    arm.selection
+    arm.selection &&
+    !arm.conductCode &&
+    !arm.conductCases?.some((row) => row.status !== "passed") &&
+    raw.projectConduct
   ) {
-    if (conductFailed) {
-      arm.conduct = status = "failed";
-    } else if (
-      !arm.conductCode &&
-      !arm.conductCases?.some((row) => row.status !== "passed") &&
-      raw.projectConduct
-    ) {
-      try {
-        const expected = {
-          runId: attempt.runId,
-          runAttempt: attempt.runAttempt,
-          appCommit: request.appCommit,
-          sourceCommit: request.promptSource,
-          fingerprint: request.fingerprint,
-          ...arm.selection,
-          deployment: arm.deployment,
-          revisionId: arm.revisionId,
-          activationId: arm.activationId,
-          closing: arm.closing,
-          cleanup: arm.cleanup,
-        };
-        const evidence = raw.projectConduct(expected, arm.cases);
-        verify(evidence, expected);
-        review = evidence;
-        arm.conduct = status = "passed";
-      } catch {
-        // Missing calibration, route approval or a mismatched opening blocks conduct.
-      }
+    try {
+      const expected = {
+        runId: attempt.runId,
+        runAttempt: attempt.runAttempt,
+        appCommit: request.appCommit,
+        sourceCommit: request.promptSource,
+        fingerprint: request.fingerprint,
+        ...arm.selection,
+        deployment: arm.deployment,
+        revisionId: arm.revisionId,
+        activationId: arm.activationId,
+        closing: arm.closing,
+        cleanup: arm.cleanup,
+      };
+      const evidence = raw.projectConduct(expected, arm.cases);
+      verify(evidence, expected);
+      review = evidence;
+      arm.conduct = status = "passed";
+    } catch {
+      // Missing calibration, route approval or a mismatched opening blocks conduct.
     }
   }
   if (
