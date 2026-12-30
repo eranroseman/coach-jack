@@ -343,9 +343,9 @@ function scope() {
   return project;
 }
 
-class ReminderProvisionScopeError extends Error {}
+class ProvisionScopeError extends Error {}
 
-function runReminderProvisionCommand(cwd, command, args, env) {
+function runScopedProvisionCommand(cwd, command, args, env) {
   return run(cwd, command, args, env, true, 60_000, ({ status, stderr }) => {
     if (status !== 1) return;
     const diagnostic = stripVTControlCharacters(stderr.toString());
@@ -359,7 +359,7 @@ function runReminderProvisionCommand(cwd, command, args, env) {
         diagnostic,
       )
     ) {
-      return new ReminderProvisionScopeError();
+      return new ProvisionScopeError();
     }
   });
 }
@@ -559,13 +559,12 @@ async function reviewWindow(minutes, baseUrl, accounts) {
   }
 }
 
-export async function evaluateCandidate({
+async function openCandidate({
   appCommit,
   source,
   deployment,
   deploy,
   operator,
-  browser,
 }) {
   const startedAt = new Date().toISOString();
   await deploy();
@@ -597,6 +596,14 @@ export async function evaluateCandidate({
     startedAt,
   };
   console.log("Hosted candidate", JSON.stringify(metadata));
+  return metadata;
+}
+
+export async function evaluateCandidate({ browser, ...setup }) {
+  const metadata = await openCandidate(setup);
+  const { activationId, model, providers } = metadata;
+  const selection = { model, providers };
+  const operator = setup.operator;
   const cases = await browser(metadata);
   const closing = await operator.invoke("coachPrompts:status", {});
   if (
@@ -778,7 +785,7 @@ async function hostedReminder(values) {
       directory,
       scope(),
       randomUUID(),
-      runReminderProvisionCommand,
+      runScopedProvisionCommand,
     );
     target = deployment;
     const scopedEnv = { ...deploymentEnv, CONVEX_DEPLOY_KEY: key };
@@ -865,7 +872,7 @@ async function hostedReminder(values) {
     result = { ...observed, finishedAt: evaluated.finishedAt };
   } catch (error) {
     result =
-      error instanceof ReminderProvisionScopeError
+      error instanceof ProvisionScopeError
         ? {
             status: "blocked",
             reason: "CONVEX_PROVISIONING_SCOPE_UNAVAILABLE",
@@ -918,6 +925,257 @@ async function hostedReminder(values) {
   });
 }
 
+async function hostedConsent(values) {
+  const { runHostedConsent, exerciseHostedConsent, distinctConsentModel } =
+    await import("./hosted-consent.mts");
+  const {
+    GITHUB_SHA,
+    GITHUB_REF,
+    GITHUB_REF_PROTECTED,
+    GITHUB_EVENT_NAME,
+    GITHUB_ACTIONS,
+    GITHUB_RUN_ID,
+    GITHUB_RUN_ATTEMPT,
+    PILOT_CONSENT_MODEL,
+    PILOT_COACH_MODEL,
+  } = process.env;
+  const file = values["consent-evidence-file"];
+  if (!file.trim()) throw new Error("Supply a consent evidence path.");
+  const appCommit = selectHostedRevision(root, {}).appCommit;
+  const identity = {
+    appCommit,
+    testCommit: appCommit,
+    promptSource: appCommit,
+    runId: /^[1-9][0-9]*$/.test(GITHUB_RUN_ID ?? "") ? GITHUB_RUN_ID : null,
+    runAttempt:
+      /^[1-9][0-9]*$/.test(GITHUB_RUN_ATTEMPT ?? "") &&
+      Number.isSafeInteger(Number(GITHUB_RUN_ATTEMPT))
+        ? Number(GITHUB_RUN_ATTEMPT)
+        : null,
+  };
+  async function finish(result) {
+    await writeFile(
+      file,
+      `${JSON.stringify({ version: 1, ...identity, ...result })}\n`,
+      { flag: "wx", mode: 0o600 },
+    );
+    console.log("Hosted consent acceptance", result.status, result.code ?? "");
+    if (result.status !== "passed") process.exitCode = 1;
+  }
+  const block = (code) =>
+    finish({
+      status: "blocked",
+      code,
+      cleanup: "not-needed",
+      restored: false,
+      purged: false,
+    });
+  if (
+    GITHUB_ACTIONS !== "true" ||
+    GITHUB_REF !== "refs/heads/main" ||
+    GITHUB_REF_PROTECTED !== "true" ||
+    GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+    GITHUB_SHA !== appCommit ||
+    !identity.runId ||
+    !identity.runAttempt ||
+    values["browser-workers"] !== "1" ||
+    Object.keys(values).some(
+      (key) =>
+        !["check-config", "consent-evidence-file", "browser-workers"].includes(
+          key,
+        ),
+    )
+  )
+    return block("CONSENT_CONFIGURATION");
+  const baselineModel = PILOT_COACH_MODEL?.trim() || "openai/gpt-6-luna";
+  if (!distinctConsentModel(PILOT_CONSENT_MODEL, baselineModel))
+    return block("CONSENT_MODEL_UNAVAILABLE");
+  let project;
+  try {
+    project = scope();
+  } catch {
+    return block("CONSENT_CONFIGURATION");
+  }
+  if (values["check-config"]) return;
+  const directory = await mkdtemp(join(tmpdir(), "coach-consent-"));
+  const interrupted = new AbortController();
+  const cancel = () => interrupted.abort();
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const signal of signals) process.on(signal, cancel);
+  let fixture, invoke, metadata, deployment, result;
+  let cleanupAttempted = false;
+  async function purge() {
+    cleanupAttempted = true;
+    if (!fixture) return true;
+    const { accountId, username } = fixture;
+    // Try record and evidence purge even when invite revocation returns an error.
+    try {
+      invoke("pilot:setInvite", {
+        email: `${username}@example.test`,
+        enabled: false,
+      });
+    } catch {
+      /* Read back admission in the scoped purge mutation. */
+    }
+    const deadline = Date.now() + 30_000;
+    do {
+      if (
+        invoke("acceptanceEvidence:purgeConsentFixture", { accountId }) === true
+      )
+        return true;
+      await delay(500);
+    } while (Date.now() < deadline);
+    return false;
+  }
+  try {
+    await prepare(directory, appCommit, true);
+    interrupted.signal.throwIfAborted();
+    const target = await provision(
+      directory,
+      project,
+      randomUUID(),
+      runScopedProvisionCommand,
+    );
+    deployment = target.deployment;
+    const { baseUrl, cloudUrl, key } = target;
+    const scopedEnv = { ...deploymentEnv, CONVEX_DEPLOY_KEY: key };
+    const convex = (args) =>
+      run(
+        directory,
+        join(root, "node_modules/.bin/convex"),
+        args,
+        scopedEnv,
+        true,
+        15_000,
+      );
+    invoke = (name, args) => invokeHostedFunction(convex, name, args);
+    await configureHostedDeployment(baseUrl, convex);
+    const operator = await hostedPromptOperator(deployment, key);
+    metadata = await openCandidate({
+      appCommit,
+      deployment,
+      operator,
+      deploy: () => deployHostedFunctions(directory, scopedEnv),
+    });
+    if (metadata.model !== baselineModel)
+      throw new Error("Opening model mismatch.");
+    // Bound every command after rotation so a lost CLI response reaches restoration.
+    const prompt = (name, args) =>
+      invoke(name, { ...args, targetUrl: operator.targetUrl });
+    const status = (activation) => ({
+      activationId: activation.activationId,
+      revisionId: activation.revision.revisionId,
+      fingerprint: activation.revision.fingerprint,
+      selection: activation.selection,
+    });
+    const opening = {
+      activationId: metadata.activationId,
+      revisionId: metadata.revisionId,
+      fingerprint: metadata.fingerprint,
+      selection: { model: metadata.model, providers: metadata.providers },
+    };
+    interrupted.signal.throwIfAborted();
+    uploadHostedApp(directory, scopedEnv);
+    result = await runHostedConsent(
+      {
+        appCommit,
+        revisionId: metadata.revisionId,
+        fingerprint: metadata.fingerprint,
+        baseline: opening,
+        alternateModel: PILOT_CONSENT_MODEL,
+      },
+      {
+        readModelSetting: async () => {
+          const names = convex(["env", "list", "--names-only"])
+            .toString()
+            .split(/\r?\n/);
+          if (!names.includes("COACH_MODEL")) return undefined;
+          return convex(["env", "get", "COACH_MODEL"])
+            .toString()
+            .replace(/\r?\n$/, "");
+        },
+        setModelSetting: async (value) => {
+          convex(
+            value === undefined
+              ? ["env", "remove", "COACH_MODEL"]
+              : ["env", "set", "--force", "COACH_MODEL", value],
+          );
+        },
+        readPromptStatus: async () =>
+          status(prompt("coachPrompts:status", {}).active),
+        activate: async (revisionId, expectedActivationId) =>
+          status(
+            prompt("acceptancePrompt:activateCandidate", {
+              revisionId,
+              expectedActivationId,
+              requestId: randomUUID(),
+              operatorId: "hosted-consent",
+            }),
+          ),
+        exercise: async (switchToAlternate) => {
+          interrupted.signal.throwIfAborted();
+          const accounts = await provisionAccounts(
+            cloudUrl,
+            (accountId, username) => {
+              invoke("acceptanceAuth:setFixtureEmail", {
+                userId: accountId,
+                username,
+              });
+              invoke("acceptanceEvidence:register", { accountId });
+              invoke("pilot:setInvite", {
+                email: `${username}@example.test`,
+                enabled: true,
+              });
+            },
+            { consent: "alice" },
+            undefined,
+            (accountId, username) => {
+              fixture = { accountId, username };
+            },
+          );
+          interrupted.signal.throwIfAborted();
+          return exerciseHostedConsent(
+            {
+              baseUrl,
+              accountId: fixture.accountId,
+              account: accounts.consent,
+              opening,
+              invoke,
+            },
+            switchToAlternate,
+          );
+        },
+        purge,
+      },
+    );
+  } catch (error) {
+    result =
+      error instanceof ProvisionScopeError
+        ? { status: "blocked", code: "CONVEX_PROVISIONING_SCOPE_UNAVAILABLE" }
+        : { status: "failed", code: "CONSENT_SETUP_FAILED" };
+  } finally {
+    if (!cleanupAttempted) result.purged = await purge().catch(() => false);
+    const localClean = await rm(directory, {
+      recursive: true,
+      force: true,
+    }).then(
+      () => true,
+      () => false,
+    );
+    if (!localClean || !result.purged)
+      Object.assign(result, { status: "blocked", code: "CLEANUP_UNCONFIRMED" });
+    else if (interrupted.signal.aborted && result.status === "passed")
+      Object.assign(result, { status: "failed", code: "CONSENT_INTERRUPTED" });
+    for (const signal of signals) process.off(signal, cancel);
+  }
+  return finish({
+    deployment,
+    gateway: "kilo",
+    fingerprint: metadata?.fingerprint,
+    ...result,
+  });
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
@@ -926,6 +1184,7 @@ async function main() {
       "evidence-file": { type: "string" },
       "prompt-evidence-file": { type: "string" },
       "reminder-evidence-file": { type: "string" },
+      "consent-evidence-file": { type: "string" },
       "build-only": { type: "boolean" },
       "verify-staged": { type: "boolean" },
       "prompt-evals": { type: "boolean" },
@@ -936,6 +1195,9 @@ async function main() {
       "review-minutes": { type: "string" },
     },
   });
+  if (values["consent-evidence-file"] !== undefined) {
+    return hostedConsent(values);
+  }
   if (values["reminder-evidence-file"] !== undefined) {
     await hostedReminder(values);
     return;

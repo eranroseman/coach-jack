@@ -1,6 +1,8 @@
+import { getPilotForUser } from "./pilot";
 import { readCoachWeek } from "./weekly";
 
 import { v } from "convex/values";
+import { internal } from "./_generated/api";
 import {
   internalMutation,
   internalQuery,
@@ -10,6 +12,7 @@ import {
 import type { Id } from "./_generated/dataModel";
 import { turnFields } from "./schema";
 import {
+  findTurn,
   requireContinuation,
   requireRunningTurn,
   type Turn,
@@ -183,5 +186,68 @@ export const removed = internalQuery({
         .withIndex("by_record", (q) => q.eq("recordId", recordId))
         .first())
     );
+  },
+});
+
+// A pre-rotation witness. Never return the continuation digest or request.
+export const pendingConsentRead = internalQuery({
+  args: { accountId, ...turnFields },
+  returns: v.boolean(),
+  handler: async (ctx, { accountId, ...turn }) => {
+    if (!(await registered(ctx, accountId))) throw new Error("Unknown fixture");
+    const captured = await ctx.db
+      .query("acceptanceTurns")
+      .withIndex("by_turn", (q) =>
+        q
+          .eq("accountId", accountId)
+          .eq("recordId", turn.recordId)
+          .eq("conversationId", turn.conversationId)
+          .eq("turnId", turn.turnId),
+      )
+      .unique();
+    if (!captured) throw new Error("Unknown fixture turn");
+    const current = await findTurn(ctx, turn);
+    return (
+      !!current?.current &&
+      current.state === "complete" &&
+      !!current.draftOffered &&
+      current.continuationDigest !== undefined &&
+      !current.activityIds?.length
+    );
+  },
+});
+
+// Keep cleanup usable after browser cancellation. The record purge removes its children first.
+export const purgeConsentFixture = internalMutation({
+  args: { accountId },
+  returns: v.boolean(),
+  handler: async (ctx, { accountId }) => {
+    const fixture = await registered(ctx, accountId);
+    const record = await ctx.db
+      .query("records")
+      .withIndex("by_account_state", (q) => q.eq("accountId", accountId))
+      .unique();
+    const rows = await ctx.db
+      .query("acceptanceTurns")
+      .withIndex("by_turn", (q) => q.eq("accountId", accountId))
+      .take(100);
+    if (!fixture)
+      return (
+        !record && !rows.length && !(await getPilotForUser(ctx, accountId))
+      );
+    if (record) {
+      if (record.state === "active") {
+        await ctx.db.patch("records", record._id, { state: "deleting" });
+        await ctx.scheduler.runAfter(0, internal.records.purge, {
+          recordId: record._id,
+        });
+      }
+      return false;
+    }
+    for (const row of rows) await ctx.db.delete("acceptanceTurns", row._id);
+    if (rows.length === 100 || (await getPilotForUser(ctx, accountId)))
+      return false;
+    await ctx.db.delete("acceptanceFixtures", fixture._id);
+    return true;
   },
 });

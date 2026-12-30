@@ -272,3 +272,69 @@ test("a malformed draft call is visible after correction and writes no activity"
     }),
   ).toMatchObject({ summary: { totalActivities: 0 } });
 });
+
+test("consent witness and cleanup are scoped to the registered account and captured draft", async () => {
+  const { t, alice, aliceId, aliceRecord, bobRecord, args, evidence } =
+    await fixture();
+  const read = { name: "readWeek", args: { week: "2026-W51" } };
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(
+        completion(1, {
+          name: "draftActivities",
+          input: {
+            activities: [{ type: "Walk", date: "2026-12-16", minutes: 10 }],
+            reads: [read],
+          },
+        }),
+      )
+      .mockResolvedValueOnce(completion(2)),
+  );
+  const key = {
+    recordId: aliceRecord,
+    conversationId: args.conversationId,
+    turnId: args.turnId,
+  };
+  const bound = { accountId: aliceId, ...key };
+  await expect(t.query(evidence.pendingConsentRead, bound)).rejects.toThrow(
+    "Unknown fixture turn",
+  );
+  const response = await alice.action(api.coach.sendTurn, {
+    ...args,
+    recordId: aliceRecord,
+  });
+  expect(response.draft?.reads).toHaveLength(1);
+  expect(await t.query(evidence.pendingConsentRead, bound)).toBe(true);
+  await expect(
+    t.query(evidence.pendingConsentRead, { ...bound, recordId: bobRecord }),
+  ).rejects.toThrow("Unknown fixture turn");
+  vi.useFakeTimers();
+  try {
+    expect(
+      await t.mutation(evidence.purgeConsentFixture, { accountId: aliceId }),
+    ).toBe(false);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(
+      await t.mutation(evidence.purgeConsentFixture, { accountId: aliceId }),
+    ).toBe(false);
+    await t.mutation(internal.pilot.setInvite, {
+      email: "alice@example.test",
+      enabled: false,
+    });
+    expect(
+      await t.mutation(evidence.purgeConsentFixture, { accountId: aliceId }),
+    ).toBe(true);
+    expect(
+      await t.mutation(evidence.purgeConsentFixture, { accountId: aliceId }),
+    ).toBe(true);
+    expect(await t.query(evidence.read, { accountId: aliceId })).toEqual([]);
+    await expect(t.query(evidence.pendingConsentRead, bound)).rejects.toThrow(
+      "Unknown fixture",
+    );
+    expect(await t.run((ctx) => ctx.db.get("records", bobRecord))).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
