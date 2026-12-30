@@ -10,7 +10,7 @@ type BackfillPage = {
   inserted: number;
 };
 
-class BackfillAssertionError extends Error {}
+export class BackfillAssertionError extends Error {}
 
 function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;

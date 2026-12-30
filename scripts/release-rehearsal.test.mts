@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, vi } from "vitest";
 import { liveConvexTarget } from "./convex-target.mjs";
+import { runBackfill } from "./hosted-backfill.mts";
 import type { HostedEvidence } from "./hosted-release-evidence.mts";
 import type { PromptStatus } from "./promote-prompt.mts";
 import type { ReleaseOperations } from "./promote-release.mts";
@@ -709,6 +710,37 @@ test("publish mismatch recovery requires the recorded activation", async () => {
     await selectFault(binding, "publish-mismatch", input(2), operations, proof),
   ).toBe("none");
 });
+
+test.each(["failed", "blocked"] as const)(
+  "recovery reports a replay insertion as failed and an unavailable page as blocked (%s)",
+  async (outcome) => {
+    const { operations, writes } = fixture();
+    await expect(
+      rehearseRelease(binding, input(), operations, "postcheck"),
+    ).rejects.toThrow("postcheck");
+    let page = 0;
+    operations.runRequiredBackfill = async () =>
+      runBackfill(({ dryRun }) => {
+        if (++page === 3 && outcome === "blocked") return null;
+        return {
+          isDone: true,
+          continueCursor: "",
+          eligible: 1,
+          inserted: dryRun ? 0 : 1,
+        };
+      });
+    const error = await rehearseRelease(
+      binding,
+      input(2),
+      operations,
+      "receipt-response-lost",
+    ).catch((error) => error);
+    expect(page).toBe(3);
+    expect(writerOutcome(error)).toBe(outcome);
+    expect(await operations.readPrior()).toEqual(prior);
+    expect(writes).toEqual(["attempt", "deploy"]);
+  },
+);
 
 test("read-only static assertion failure is failed while absent proof stays blocked", async () => {
   const { operations, writes } = fixture();

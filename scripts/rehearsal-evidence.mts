@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { BackfillAssertionError } from "./hosted-backfill.mts";
 import type { HostedCase } from "./hosted-acceptance-report.mts";
 import type { HostedEvidence } from "./hosted-release-evidence.mts";
 
@@ -81,6 +82,7 @@ export function hostedDiagnostic({
 export class RehearsalAssertion extends Error {}
 export function writerOutcome(error: unknown) {
   return error instanceof RehearsalAssertion ||
+    error instanceof BackfillAssertionError ||
     (error instanceof Error &&
       [
         "Injected postcheck failure",
