@@ -45,9 +45,12 @@ const phaseSchema = z.object({
   browserMs: ms.positive(),
   cleanupMs: ms,
 });
-const trialSchema = z.object({
+const dispatchSchema = z.object({
   runId: z.string().regex(/^[1-9]\d*$/),
   attempt: z.literal(1),
+});
+type Dispatch = z.infer<typeof dispatchSchema>;
+const trialSchema = dispatchSchema.extend({
   row: rowSchema,
   gatewayAccount: slug,
   runnerClass: slug,
@@ -57,7 +60,7 @@ const trialSchema = z.object({
   }),
   timing: z.object({
     queueMs: ms,
-    installMs: ms,
+    installMs: ms.optional(),
     jobSetupMs: ms.optional(),
     setupMs: ms,
     browserMs: ms.positive(),
@@ -89,7 +92,11 @@ export type BenchmarkStatusReader = {
 };
 type Ports = {
   statuses: BenchmarkStatusReader;
-  runTrial(pin: BenchmarkPin, workers: 1 | 2): Promise<BenchmarkTrial>;
+  runTrial(
+    pin: BenchmarkPin,
+    workers: 1 | 2,
+    onDispatch?: (dispatch: Dispatch) => void,
+  ): Promise<BenchmarkTrial>;
 };
 function sameProviders(a: readonly string[], b: readonly string[]) {
   return JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
@@ -105,10 +112,12 @@ function pairsOf(trials: readonly BenchmarkTrial[]) {
 class EvidenceGap extends Error {}
 export async function runWorkerBenchmark(pin: BenchmarkPin, ports: Ports) {
   const trials: BenchmarkTrial[] = [];
+  const dispatches: Dispatch[] = [];
   const result = (status: "passed" | "failed" | "blocked", reason: string) => ({
     status,
     reason,
     trials,
+    dispatches,
   });
   const binding: Binding = {
     repository: pin.repository,
@@ -123,9 +132,19 @@ export async function runWorkerBenchmark(pin: BenchmarkPin, ports: Ports) {
         "Dedicated inference-key binding and complete gateway attempt coverage are unavailable.",
       );
     for (const workers of [1, 2, 2, 1, 1, 2, 2, 1, 1, 2] as const) {
+      let receipt: Dispatch | undefined;
       const trial: BenchmarkTrial = trialSchema.parse(
-        await ports.runTrial(pin, workers),
+        await ports.runTrial(pin, workers, (identity) => {
+          receipt = dispatchSchema.parse(identity);
+          dispatches.push(receipt);
+        }),
       );
+      if (!receipt) dispatches.push(dispatchSchema.parse(trial));
+      else if (
+        receipt.runId !== trial.runId ||
+        receipt.attempt !== trial.attempt
+      )
+        return result("blocked", "Trial does not match the dispatch receipt.");
       const { row, window, timing } = trial;
       const previous = trials.at(-1);
       if (
@@ -211,7 +230,7 @@ function duration(start: string, end: string) {
 }
 export function githubTrials(): Ports["runTrial"] {
   let controller: string | undefined;
-  return async (pin, workers) => {
+  return async (pin, workers, onDispatch) => {
     const root = `repos/${pin.repository}`;
     const main = sha.parse(api(`${root}/branches/main`).commit.sha);
     controller ??= main;
@@ -241,6 +260,7 @@ export function githubTrials(): Ports["runTrial"] {
             candidate_sha: pin.appCommit,
             browser_workers: String(workers),
             prompt_evals: "false",
+            verify_fixture_cleanup: "true",
           },
         },
       ),
@@ -250,6 +270,7 @@ export function githubTrials(): Ports["runTrial"] {
     );
     // A new dispatch creates attempt one. A manual rerun can never replace it.
     const attempt = 1;
+    onDispatch?.({ runId, attempt });
     const endpoint = `${root}/actions/runs/${runId}/attempts/${attempt}`;
     let run = api(endpoint);
     for (;;) {
@@ -328,7 +349,10 @@ export function githubTrials(): Ports["runTrial"] {
     const logs = gh(["api", `${root}/actions/jobs/${jobId}/logs`]);
     verifyHostedCandidate(run, logs, pin.appCommit, pin.fingerprint);
     const evidence = summary(logs, "Hosted evidence");
-    const row = rowSchema.parse(summary(logs, "Hosted worker benchmark"));
+    const hostedRow = summary(logs, "Hosted worker benchmark");
+    if (hostedRow?.fixtureCleanup !== "confirmed")
+      throw new EvidenceGap("Hosted fixture purge is unconfirmed.");
+    const row = rowSchema.parse(hostedRow);
     const phase = phaseSchema.parse(summary(logs, "Hosted phase timing"));
     // Actions step timestamps have second precision. Include the entire closing second.
     const window = {
@@ -397,7 +421,7 @@ if (import.meta.main) {
           result.trials.length === 10
             ? result.trials.reduce((n, t) => n + (t.row.gateway429 ?? 0), 0)
             : null,
-        links: result.trials.map(
+        links: result.dispatches.map(
           (t) =>
             "https://github.com/" +
             pin.repository +

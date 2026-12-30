@@ -1985,7 +1985,15 @@ async function runHosted(values, comparison) {
       });
   }
   if (!comparison)
-    console.log("Hosted worker benchmark", JSON.stringify(benchmark));
+    console.log(
+      "Hosted worker benchmark",
+      JSON.stringify({
+        ...benchmark,
+        ...(cleanup && fixtureCleanup === "confirmed"
+          ? { fixtureCleanup }
+          : {}),
+      }),
+    );
 }
 
 if (import.meta.main) await main();

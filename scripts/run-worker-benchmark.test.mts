@@ -48,7 +48,6 @@ function fixture(
       },
       timing: {
         queueMs: 1000,
-        installMs: 2000,
         setupMs: 100,
         browserMs,
         cleanupMs: 100,
@@ -237,6 +236,7 @@ test("authenticated gh adapter consumes only its dispatch receipt and exact atte
         requiredCasesPassed: true,
         cleanupPassed: true,
         gateway429: null,
+        fixtureCleanup: "confirmed",
         privateFixture: "discard",
       },
     ],
@@ -314,6 +314,7 @@ console.log(typeof value==="string" ? value : JSON.stringify(value));
         candidate_sha: pin.appCommit,
         browser_workers: "1",
         prompt_evals: "false",
+        verify_fixture_cleanup: "true",
       },
     });
     for (const [args, replacement] of [
@@ -328,6 +329,14 @@ console.log(typeof value==="string" ? value : JSON.stringify(value));
         { total_count: 1, jobs: [{ ...job, labels: ["self-hosted"] }] },
       ],
       [logArgs, `${logs}\n${logs}`],
+      [logArgs, logs.replace('"fixtureCleanup":"confirmed",', "")],
+      [
+        logArgs,
+        logs.replace(
+          '"fixtureCleanup":"confirmed"',
+          '"fixtureCleanup":"unconfirmed"',
+        ),
+      ],
       [logArgs, logs.replace(pin.branch, "wrong-branch")],
     ]) {
       writeFileSync(history, "");
@@ -335,7 +344,15 @@ console.log(typeof value==="string" ? value : JSON.stringify(value));
         config,
         JSON.stringify({ ...responses, [JSON.stringify(args)]: replacement }),
       );
-      await expect(githubTrials()(pin, 1)).rejects.toThrow();
+      const { statuses } = fixture();
+      expect(
+        await runWorkerBenchmark(pin, { runTrial: githubTrials(), statuses }),
+      ).toMatchObject({
+        status: "blocked",
+        trials: [],
+        dispatches: args === receipt ? [] : [{ runId: "73", attempt: 1 }],
+      });
+      expect(statuses.count429).not.toHaveBeenCalled();
       expect(calls().filter((c) => c.body)).toHaveLength(1);
     }
     writeFileSync(history, "");
