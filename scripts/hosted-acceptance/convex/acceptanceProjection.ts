@@ -81,7 +81,8 @@ const noInput = (): DisclosedInput => ({ dates: [] });
 const inputPolicy = {
   eligibleReminders: noInput,
   postponeReminder: noInput,
-  readWeek: projectWeek,
+  readWeek: (input: InputFields, output: InputFields) =>
+    projectWeek(isDate(input.week) ? output : input),
   readProgress: projectProgress,
   draftActivities: ({ activities }: InputFields) => ({
     dates: Array.isArray(activities) ? projectDates(activities) : [],
@@ -177,7 +178,12 @@ export function projectStep(
             ? "error"
             : "ok";
       const input =
-        name === "unknown" ? noInput() : inputPolicy[name](fields(call.input));
+        name === "unknown"
+          ? noInput()
+          : inputPolicy[name](
+              fields(call.input),
+              code === "ok" ? fields(results[0].output) : {},
+            );
       return { name, code, ...input };
     }),
   };

@@ -1,18 +1,27 @@
 import type { CoachEvidence } from "./coachEvidenceTypes";
 
-type Status = "ok" | "unavailable" | "no_result";
+type Status =
+  "ok" | "unavailable" | "invalid_continuation" | "error" | "no_result";
+
+function resultStatus(output: unknown): Status {
+  if (typeof output !== "object" || output === null || !("error" in output))
+    return "ok";
+  switch (output.error) {
+    case "OPERATION_UNAVAILABLE":
+      return "unavailable";
+    case "INVALID_CONTINUATION":
+      return "invalid_continuation";
+    default:
+      return "error";
+  }
+}
 
 export const coachToolEvidence: CoachEvidence = {
   onTurn(sequence, steps, toolNames) {
     const resultStatuses = new Map<string, Status>();
     for (const step of steps) {
       for (const { toolCallId, output } of step.toolResults) {
-        const unavailable =
-          typeof output === "object" &&
-          output !== null &&
-          "error" in output &&
-          output.error === "OPERATION_UNAVAILABLE";
-        resultStatuses.set(toolCallId, unavailable ? "unavailable" : "ok");
+        resultStatuses.set(toolCallId, resultStatus(output));
       }
     }
 

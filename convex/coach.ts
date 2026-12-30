@@ -82,6 +82,16 @@ const change = z.discriminatedUnion("kind", [
   }),
 ]);
 const week = z.object({ week: text });
+const readWeekInput = z.object({
+  week: text.describe(
+    "A local YYYY-MM-DD date in the requested week, or its exact ISO week identifier.",
+  ),
+});
+
+function resolveReadWeek(week: string) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(week) ? weekOf(week) : week;
+}
+
 const answer = text.nullable();
 function answerFields<T extends readonly string[]>(topics: T) {
   return z.object(
@@ -163,20 +173,24 @@ function coachTools(
       (input) =>
         ctx.runMutation(internal.reminders.postpone, { ...input, ...turn }),
     ),
-    readWeek: operation(week, async (input) => {
-      const result = await ctx.runQuery(internal.coachTurns.week, {
-        ...input,
-        asOf,
-        ...turn,
-      });
-      for (const pair of result.declinedSubstitutions) {
-        refusals.set(pairKey(pair), {
-          kind: "reconsiderSubstitution",
-          ...pair,
+    readWeek: operation(
+      readWeekInput,
+      async ({ week }) => {
+        const result = await ctx.runQuery(internal.coachTurns.week, {
+          week: resolveReadWeek(week),
+          asOf,
+          ...turn,
         });
-      }
-      return modelWeek(result);
-    }),
+        for (const pair of result.declinedSubstitutions) {
+          refusals.set(pairKey(pair), {
+            kind: "reconsiderSubstitution",
+            ...pair,
+          });
+        }
+        return modelWeek(result);
+      },
+      "Read the plan and entries for the week containing a local date. Returns the canonical ISO week.",
+    ),
     readProgress: operation(
       z.object({
         start: text,
@@ -185,14 +199,14 @@ function coachTools(
       }),
       (input) =>
         ctx.runQuery(internal.coachTurns.progress, { ...input, asOf, ...turn }),
-      "Read aggregate progress for an inclusive date range.",
+      "Read totals and weekly rows for one inclusive date range of up to 84 days, including weeks with no logged activity.",
     ),
     draftActivities: operation(
       z.object({
         reads: z
           .array(
             z.discriminatedUnion("name", [
-              z.object({ name: z.literal("readWeek"), args: week }),
+              z.object({ name: z.literal("readWeek"), args: readWeekInput }),
               z.object({ name: z.literal("readReview"), args: week }),
               z.object({
                 name: z.literal("readProgress"),
@@ -224,7 +238,14 @@ function coachTools(
         if (state.offered) throw new Error("Draft conflicts with proposal");
         state.draft = await ctx.runQuery(internal.coachTurns.prepareDraft, {
           ...input,
-          reads: input.reads ?? [],
+          reads: (input.reads ?? []).map((read) =>
+            read.name === "readWeek"
+              ? {
+                  name: read.name,
+                  args: { week: resolveReadWeek(read.args.week) },
+                }
+              : read,
+          ),
           ...turn,
         });
         return { reviewPending: true };
@@ -519,15 +540,17 @@ function continuationTools(
     name: PendingRead["name"],
     input: Record<string, unknown>,
   ) {
-    const index = args.reads.findIndex(
-      (entry, i) =>
-        entry.name === name &&
-        !claimed.has(i) &&
-        Object.keys(input).length === Object.keys(entry.args).length &&
-        Object.entries(entry.args).every(
-          ([key, value]) => input[key] === value,
-        ),
-    );
+    const index = args.reads.findIndex((entry, i) => {
+      if (entry.name !== name || claimed.has(i)) return false;
+      if (entry.name === "readProgress")
+        return (
+          entry.args.start === input.start &&
+          entry.args.end === input.end &&
+          (entry.args.includePlanAdherence ?? false) ===
+            (input.includePlanAdherence ?? false)
+        );
+      return entry.args.week === input.week;
+    });
     if (index < 0) return { error: "INVALID_CONTINUATION" };
     claimed.add(index);
     try {
@@ -548,7 +571,13 @@ function continuationTools(
     ...(names.has("readWeek") && {
       readWeek: tool({
         inputSchema: weekInput,
-        execute: (input) => read("readWeek", input),
+        async execute({ week }) {
+          try {
+            return await read("readWeek", { week: resolveReadWeek(week) });
+          } catch {
+            return { error: "INVALID_CONTINUATION" };
+          }
+        },
       }),
     }),
     ...(names.has("readReview") && {

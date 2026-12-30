@@ -91,6 +91,18 @@ test("a failed pilot case reports ordered tool statuses and proposal state witho
                       observation({
                         stage: "twelve-week-review",
                         phase: "continuation",
+                        calls: [
+                          {
+                            name: "readProgress",
+                            status: "invalid_continuation",
+                            stepIndex: 0,
+                            reason: "fixture-private mismatch",
+                          },
+                        ],
+                      }),
+                      observation({
+                        stage: "twelve-week-partial",
+                        phase: "initial",
                         calls: "missing",
                       }),
                       observation({ stage, proposal: "substitution" }),
@@ -128,7 +140,8 @@ test("a failed pilot case reports ordered tool statuses and proposal state witho
   expect(lines).toEqual([
     "failed 45-minute week 42ms",
     `  Coach diagnostic ${stage} initial calls=readWeek:ok@0,offer:unavailable@1`,
-    "  Coach diagnostic twelve-week-review continuation calls=missing",
+    "  Coach diagnostic twelve-week-review continuation calls=readProgress:invalid_continuation@0",
+    "  Coach diagnostic twelve-week-partial initial calls=missing",
     `  Coach diagnostic ${stage} proposal=substitution`,
   ]);
   expect(passed).toBe(false);

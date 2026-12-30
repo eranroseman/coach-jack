@@ -344,6 +344,80 @@ test("revocation blocks an in-flight model tool call", async () => {
   ).toHaveLength(0);
 });
 
+test("readWeek resolves a local date across the ISO week-year boundary", async (context) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  context.onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(new Date("2027-01-02T01:00:00Z"));
+  const { alice, turn, send } = await setup();
+  await alice.mutation(api.activities.log, {
+    recordId: turn.recordId,
+    submissionId: "year-boundary",
+    activity: { ...walk, date: "2026-12-30", minutes: 17 },
+  });
+  const fetch = script(
+    { name: "readWeek", args: { week: "2027-01-01" } },
+    { name: "readWeek", args: { week: "2026-W53" } },
+    "The week has 17 minutes.",
+  );
+  await send("Which activities did I record in the week of January 1?");
+  const result = (index: number) =>
+    JSON.parse(
+      JSON.parse(String(fetch.mock.calls[index][1].body)).messages.at(-1)
+        .content,
+    );
+  expect(result(1)).toMatchObject({
+    week: "2026-W53",
+    start: "2026-12-28",
+    end: "2027-01-03",
+    knownMinutes: 17,
+  });
+  expect(result(1)).toEqual(result(2));
+});
+
+test("a date requested in a deferred week read pins the canonical ISO week", async (context) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  context.onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(new Date("2027-01-02T01:00:00Z"));
+  const { alice, turn, send } = await setup();
+  const content = "Log my walk today and list my activities this week.";
+  const date = "2027-01-01";
+  const activities = [{ ...walk, date, minutes: 15 }];
+  script(
+    {
+      name: "draftActivities",
+      args: {
+        activities,
+        reads: [{ name: "readWeek", args: { week: date } }],
+      },
+    },
+    "Review.",
+  );
+  const reads = [{ name: "readWeek" as const, args: { week: "2026-W53" } }];
+  expect((await send(content)).draft?.reads).toEqual(reads);
+  await alice.mutation(api.coachTurns.confirmActivities, {
+    ...turn,
+    activities,
+  });
+  const fetch = script({ name: "readWeek", args: { week: date } }, "One walk.");
+  await expect(
+    alice.action(api.coach.continueAfterSave, {
+      ...turn,
+      reads,
+      messages: [{ role: "user", content }],
+    }),
+  ).resolves.toEqual({ text: "One walk." });
+  const body = JSON.parse(String(fetch.mock.calls[1][1].body));
+  expect(JSON.parse(body.messages.at(-1).content)).toMatchObject({
+    week: "2026-W53",
+    totalActivities: 1,
+    knownMinutes: 15,
+  });
+});
+
 test("a failed summary read retries with the saved untimed activity", async () => {
   const { t, alice, turn, send } = await setup();
   await seedWeek45(t, turn.recordId);
@@ -1924,6 +1998,47 @@ test("continuations bind the indexed reads and retry only unfinished reads in an
   await expect(resume()).rejects.toThrow("STALE_TURN");
   expect((await alice.query(api.coachTurns.receipt, turn))?.receipts).toEqual(
     saved,
+  );
+});
+
+test("reviewed progress resumes when the model makes the default adherence flag explicit", async () => {
+  const { alice, turn } = await setup("", "A {{localDate}} {{isoWeek}}");
+  const reads = [{ ...progress, name: "readProgress" as const }];
+  const messages = [
+    { role: "user" as const, content: "Save my walk and show my progress." },
+  ];
+  const continuation = { reads, messages };
+  await alice.mutation(internal.coachTurns.reserve, {
+    ...turn,
+    sequence: 1,
+    consentVersion: 1,
+  });
+  await alice.mutation(internal.coachTurns.finish, {
+    ...turn,
+    failed: false,
+    draftOffered: true,
+    continuation,
+  });
+  const receipts = await alice.mutation(api.coachTurns.confirmActivities, {
+    ...turn,
+    activities: [{ ...walk, minutes: 20 }],
+  });
+  const resume = () =>
+    alice.action(api.coach.continueAfterSave, { ...turn, ...continuation });
+  script(
+    { ...progress, args: { ...progress.args, includePlanAdherence: true } },
+    "Done.",
+  );
+  await expect(resume()).resolves.toMatchObject({ failed: true });
+  const fetch = script(
+    { ...progress, args: { ...progress.args, includePlanAdherence: false } },
+    "20 minutes.",
+  );
+  await expect(resume()).resolves.toEqual({ text: "20 minutes." });
+  const request = JSON.parse(String(fetch.mock.calls[1][1].body));
+  expect(JSON.parse(request.messages.at(-1).content).knownMinutes).toBe(20);
+  expect((await alice.query(api.coachTurns.receipt, turn))?.receipts).toEqual(
+    receipts,
   );
 });
 

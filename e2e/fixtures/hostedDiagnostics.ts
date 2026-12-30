@@ -18,7 +18,13 @@ const callSchema = z.object({
     "unknown",
   ]),
   stepIndex: z.number().int().min(0).max(5),
-  status: z.enum(["ok", "unavailable", "no_result"]),
+  status: z.enum([
+    "ok",
+    "unavailable",
+    "invalid_continuation",
+    "error",
+    "no_result",
+  ]),
 });
 
 const markerFields = { sequence: z.number().int() };
@@ -36,6 +42,8 @@ const stage = z.enum([
   "plan-decisions-initial",
   "plan-decisions-first-substitution",
   "plan-decisions-second-substitution",
+  "forty-five-minute-plan",
+  "forty-five-minute-batch",
   "forty-five-minute-fallback",
 ]);
 export type DiagnosticStage = z.infer<typeof stage>;

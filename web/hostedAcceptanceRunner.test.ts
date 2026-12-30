@@ -26,6 +26,14 @@ test("only the disposable Coach evidence adapter emits tool order", async () => 
       toolName: "readProgress",
       toolCallId: "private-progress-id",
     };
+    const rejected = {
+      ...progress,
+      toolCallId: "private-rejected-id",
+    };
+    const failed = {
+      ...progress,
+      toolCallId: "private-failed-id",
+    };
     const firstStep = {
       toolCalls: [save, progress],
       toolResults: [
@@ -45,13 +53,26 @@ test("only the disposable Coach evidence adapter emits tool order", async () => 
     };
     const secondStep = {
       toolCalls: [
+        rejected,
+        failed,
         {
           ...save,
           toolName: "private-tool-name",
           toolCallId: "private-missing-id",
         },
       ],
-      toolResults: [],
+      toolResults: [
+        {
+          ...rejected,
+          type: "tool-result" as const,
+          output: { error: "INVALID_CONTINUATION" },
+        },
+        {
+          ...failed,
+          type: "tool-result" as const,
+          output: { error: "private-tool-error" },
+        },
+      ],
     };
     const toolNames = ["draftActivities", "readProgress"];
     disposable.coachToolEvidence.onTurn?.(
@@ -78,6 +99,12 @@ test("only the disposable Coach evidence adapter emits tool order", async () => 
       calls: [
         { stepIndex: 0, name: "draftActivities", status: "ok" },
         { stepIndex: 0, name: "readProgress", status: "unavailable" },
+        {
+          stepIndex: 1,
+          name: "readProgress",
+          status: "invalid_continuation",
+        },
+        { stepIndex: 1, name: "readProgress", status: "error" },
         { stepIndex: 1, name: "unknown", status: "no_result" },
       ],
     });

@@ -1070,18 +1070,25 @@ test.describe("Activity durations", () => {
     await expect(
       emptyWeek.getByText("No activity logged", { exact: true }),
     ).toBeVisible();
-    await send(
-      page,
-      `For the fictional week ${range}, propose a plan for exactly three 30-minute moderate Walk activities on ${monday}, ${wednesday}, and ${friday}. Give each one a fallback of a 10-minute Indoor walk if there is rain. Show the confirmation card.`,
-    );
-    for (const date of [monday, wednesday, friday]) {
-      await expect(
-        card()
-          .getByRole("listitem")
-          .filter({
-            has: page.locator(`time[datetime="${date}"]`),
-          }),
-      ).toContainText("30 min");
+    try {
+      await send(
+        page,
+        `For the fictional week ${range}, propose a plan for exactly three 30-minute moderate Walk activities on ${monday}, ${wednesday}, and ${friday}. Give each one a fallback of a 10-minute Indoor walk if there is rain. Show the confirmation card.`,
+        false,
+        undefined,
+        "forty-five-minute-plan",
+      );
+      for (const date of [monday, wednesday, friday]) {
+        await expect(
+          card()
+            .getByRole("listitem")
+            .filter({
+              has: page.locator(`time[datetime="${date}"]`),
+            }),
+        ).toContainText("30 min");
+      }
+    } finally {
+      await recordProposalDiagnostic("forty-five-minute-plan", card());
     }
     await accept();
 
@@ -1090,6 +1097,7 @@ test.describe("Activity durations", () => {
       `Read my week ${range}. On ${monday} I did the 10-minute Indoor walk fallback because it rained. On ${wednesday} I stopped the planned Walk after 10 minutes in good weather. On ${saturday} I also completed 25 minutes of Dance. Save those three completed activities, linking Wednesday’s attempt. Wait for my next message before proposing a fallback link.`,
       true,
       { count: 3, resume: false },
+      "forty-five-minute-batch",
     );
     expect(batch.calls).toEqual(["readWeek", "draftActivities"]);
     await expect(
