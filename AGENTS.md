@@ -1,6 +1,8 @@
 # Agent instructions
 
-This repository contains the Coach Jack web app and its Convex backend. Use fictional accounts and disposable records for development and evaluation. Keep coaching data, captured model requests and replies, credentials and browser session files out of Git and review artifacts. Save manual captures and exports containing that data in the ignored `.local/` directory.
+This repository contains the Coach Jack web app and its Convex backend. Use fictional accounts and disposable records for development and evaluation. Keep coaching data, captured model requests and replies, credentials and browser session files out of Git and review artifacts.
+
+Reserve `.local/` for files required by a documented workflow and the minimum private captures or exports an active task needs across runs. Remove those files when the dependent check or handoff is complete.
 
 ## Git
 
