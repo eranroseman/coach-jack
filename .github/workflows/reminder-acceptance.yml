@@ -1,0 +1,60 @@
+name: Reminder acceptance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hosted-acceptance
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  acceptance:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: reminder-acceptance
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - name: Check reminder acceptance configuration
+        run: node scripts/run-hosted-acceptance.mjs --check-config --reminder-evidence-file reminder-evidence.json
+        env:
+          PILOT_REMINDERS_ENABLED: ${{ vars.PILOT_REMINDERS_ENABLED }}
+          PILOT_CONVEX_PROJECT: ${{ vars.PILOT_CONVEX_PROJECT }}
+          PILOT_CONVEX_ACCESS_TOKEN: ${{ secrets.PILOT_CONVEX_ACCESS_TOKEN }}
+          PILOT_KILO_API_KEY: ${{ secrets.PILOT_KILO_API_KEY }}
+          PILOT_REMINDER_FROM: ${{ secrets.PILOT_REMINDER_FROM }}
+          PILOT_RESEND_SEND_KEY: ${{ secrets.PILOT_RESEND_SEND_KEY }}
+          PILOT_INBOX_DOMAIN: ${{ vars.PILOT_INBOX_DOMAIN }}
+          PILOT_RESEND_READ_KEY: ${{ secrets.PILOT_RESEND_READ_KEY }}
+      - run: npx playwright install --with-deps chromium
+      - name: Check scheduled delivery and revocation
+        run: node scripts/run-hosted-acceptance.mjs --reminder-evidence-file reminder-evidence.json
+        env:
+          PILOT_REMINDERS_ENABLED: ${{ vars.PILOT_REMINDERS_ENABLED }}
+          PILOT_CONVEX_PROJECT: ${{ vars.PILOT_CONVEX_PROJECT }}
+          PILOT_CONVEX_ACCESS_TOKEN: ${{ secrets.PILOT_CONVEX_ACCESS_TOKEN }}
+          PILOT_KILO_API_KEY: ${{ secrets.PILOT_KILO_API_KEY }}
+          PILOT_COACH_MODEL: ${{ vars.PILOT_COACH_MODEL }}
+          PILOT_REMINDER_FROM: ${{ secrets.PILOT_REMINDER_FROM }}
+          PILOT_RESEND_SEND_KEY: ${{ secrets.PILOT_RESEND_SEND_KEY }}
+          PILOT_INBOX_DOMAIN: ${{ vars.PILOT_INBOX_DOMAIN }}
+          PILOT_RESEND_READ_KEY: ${{ secrets.PILOT_RESEND_READ_KEY }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: reminder-acceptance-${{ github.run_attempt }}
+          path: reminder-evidence.json
+          if-no-files-found: warn

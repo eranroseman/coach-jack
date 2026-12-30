@@ -112,13 +112,27 @@ Local verification passed on `5955bdc`. Hosted verification stopped before provi
 
 Use the final `Hosted evidence` JSON for the run window, deployment, app and prompt commits, staged fingerprint, revision and activation IDs, configured model and allowed providers, visibility result, backfill counts and case timings. A skipped or missing required case, nonzero Playwright exit, changed activation or changed selection leaves the evidence incomplete. A successful run still requires a [release review](evals.md#recommended-release-checks).
 
-Hosted reminder delivery is deferred while reminders are out of use. [Reminder acceptance issue](https://github.com/eranroseman/coach-jack/issues/6)
-
 Treat the Google test as verification of the app's redirect and callback contract. It uses fictional client credentials and stops at the request the browser would send to Google. It also verifies the hosted callback's handling of missing parameters. A successful exchange with Google's identity service is a separate integration diagnostic when exercising that provider directly. [Google OpenID Connect flow](https://developers.google.com/identity/openid-connect/openid-connect)
 
 Include the affected [short cases](evals.md#short-cases) when the coaching guidance, model, tool behavior, or consent changes. An agent can drive those Playwright sessions and apply the [release rubric](evals.md#recommended-release-checks). To test consent to continue coaching chat, use two verified model configurations on a separate disposable development deployment, check both sessions render the new disclosure and require agreement before chatting, then restore the original configuration. Use redacted record and operation evidence to verify any claims that depend on saved facts or tool calls.
 
 Record each required check as passed, failed or blocked, with the tested revision and the cause of any blocker. Include route, timings, counts, and observed results. The shared-week report includes counts for the visible activity log confirmation and matching rows in both sessions, captured before record cleanup. Keep prompts, replies, addresses, session data, credentials and provider payloads out of review artifacts. Use the local checks above when hosted prerequisites are unavailable.
+
+## Hosted reminder acceptance
+
+Hosted reminder delivery is deferred while reminders are out of use. The diagnostic remains blocked until the test resources and credentials are authorized and available. [Reminder acceptance issue](https://github.com/eranroseman/coach-jack/issues/6)
+
+After resource approval, restrict the GitHub `reminder-acceptance` environment to protected `main`. Set `PILOT_CONVEX_PROJECT` and `PILOT_INBOX_DOMAIN` as environment variables. Store `PILOT_CONVEX_ACCESS_TOKEN` and `PILOT_KILO_API_KEY` in the environment's secrets. Set the sender address with `PILOT_REMINDER_FROM` and store its domain-restricted Resend Sending Access key as `PILOT_RESEND_SEND_KEY`. Use a dedicated receiving domain in a separate test-only Resend account and store its inbox reader key as `PILOT_RESEND_READ_KEY`. Use distinct sending and receiving domains. Set `PILOT_REMINDERS_ENABLED=true` in this environment when the diagnostic is authorized.
+
+The workflow compares the checked-out commit with the dispatch SHA and checks inbox access before provisioning the two-hour Convex deployment. Missing settings or unavailable inbox access produce a blocked artifact with setting names. The runner uses the deployed minute cron and watches the inbox through seven minutes after the revoked occurrence. It requires a scheduler recheck on the still-active revoked record as evidence of suppression.
+
+```sh
+gh workflow run reminder-acceptance.yml --ref main
+gh run watch <run-id> --exit-status
+gh run download <run-id> -n reminder-acceptance-<attempt>
+```
+
+Confirm the artifact matches the exact app commit and run attempt, both delivery and revocation passed, and transport removal, record purge and invitation revocation were confirmed. Record the redacted result in the reminder acceptance issue. When preflight blocks, preserve the deferral and record the blocked reason there.
 
 ## Benchmark hosted browser workers
 

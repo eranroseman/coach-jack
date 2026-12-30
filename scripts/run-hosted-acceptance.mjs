@@ -32,11 +32,12 @@ const deploymentEnv = Object.fromEntries(
   ].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])),
 );
 
-function run(cwd, command, args, env = deploymentEnv, quiet = false) {
+function run(cwd, command, args, env = deploymentEnv, quiet = false, timeout) {
   const output = quiet ? "pipe" : "inherit";
   const result = spawnSync(command, args, {
     cwd,
     env,
+    timeout,
     stdio: ["ignore", output, output],
   });
   if (result.error) throw result.error;
@@ -139,7 +140,7 @@ export async function stagePromptCapture(
   }
 }
 
-async function prepare(directory, appCommit, capture) {
+async function prepare(directory, appCommit, capture, reminders = false) {
   const entries = [
     "convex",
     "web",
@@ -180,13 +181,20 @@ async function prepare(directory, appCommit, capture) {
     directory,
     join(appCommit ? directory : root, "scripts/hosted-acceptance"),
     capture,
+    reminders,
   );
 }
 
-export async function stageAcceptance(directory, fixtures, capture) {
+export async function stageAcceptance(
+  directory,
+  fixtures,
+  capture,
+  reminders = false,
+) {
   await cp(fixtures, directory, {
     recursive: true,
     filter: (path) =>
+      (reminders || !path.endsWith("/acceptanceReminders.ts")) &&
       !/\/acceptance(?:Evidence|Projection|ToolEvidence|Tables)(?:\.test)?\.ts$/.test(
         path,
       ),
@@ -398,6 +406,7 @@ async function provisionAccounts(
   bindProfile,
   personas = hostedPersonas,
   request,
+  onRegistered,
 ) {
   const [{ ConvexHttpClient }, { makeFunctionReference }] = await Promise.all([
     import("convex/browser"),
@@ -427,6 +436,7 @@ async function provisionAccounts(
       .catch(() => {
         throw new Error(`Could not create the ${role} fixture account.`);
       });
+    onRegistered?.(userId, account.username, role);
     await client.mutation(signOut, { refreshToken }).catch(() => {
       throw new Error(`Could not close the ${role} setup session.`);
     });
@@ -582,6 +592,285 @@ export function purgePromptEvidence(invoke) {
   throw new Error("Private evidence purge unconfirmed.");
 }
 
+async function configureHostedDeployment(baseUrl, convex, overrides = {}) {
+  const settings = {
+    SITE_URL: baseUrl,
+    AUTH_GOOGLE_CLIENT_ID: "000000000000-acceptance.apps.googleusercontent.com",
+    AUTH_GOOGLE_CLIENT_SECRET: "fictional-acceptance-client",
+    KILO_API_KEY: PILOT_KILO_API_KEY,
+    ...(process.env.PILOT_COACH_MODEL
+      ? { COACH_MODEL: process.env.PILOT_COACH_MODEL }
+      : {}),
+    ...overrides,
+  };
+  const directory = await mkdtemp(join(tmpdir(), "coach-hosted-settings-"));
+  try {
+    const file = join(directory, "convex.env");
+    await writeFile(
+      file,
+      Object.entries(settings)
+        .map(([name, value]) => `${name}=${JSON.stringify(value)}`)
+        .join("\n"),
+      { mode: 0o600 },
+    );
+    convex(["env", "set", "--force", "--from-file", file]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+async function hostedPromptOperator(deployment, key) {
+  const { createPromptOperator } = await import("./coach-prompt-operator.mjs");
+  return createPromptOperator({ root, target: deployment, deployKey: key });
+}
+
+function deployHostedFunctions(directory, scopedEnv) {
+  return run(
+    directory,
+    join(directory, "node_modules/.bin/convex"),
+    ["dev", "--once", "--typecheck", "enable", "--tail-logs", "disable"],
+    scopedEnv,
+    true,
+  );
+}
+
+function uploadHostedApp(directory, scopedEnv) {
+  run(
+    directory,
+    "npx",
+    ["--no-install", "@convex-dev/static-hosting", "upload", "--build"],
+    scopedEnv,
+    true,
+  );
+}
+
+async function writeReminderEvidence(file, identity, result) {
+  const pending = { status: "blocked", reason: "REMINDER_NOT_EXECUTED" };
+  const evidence = {
+    version: 1,
+    ...identity,
+    cases: { delivery: pending, revoked: pending },
+    cleanup: "not-needed",
+    ...result,
+  };
+  await writeFile(file, `${JSON.stringify(evidence)}\n`, {
+    flag: "wx",
+    mode: 0o600,
+  });
+  console.log(
+    "Hosted reminder acceptance",
+    JSON.stringify({
+      status: result.status,
+      ...(result.reason ? { reason: result.reason } : {}),
+      ...(result.settings ? { settings: result.settings } : {}),
+    }),
+  );
+  if (result.status !== "passed") process.exitCode = 1;
+}
+
+async function hostedReminder(values) {
+  const file = values["reminder-evidence-file"];
+  if (!file.trim()) throw new Error("Supply a reminder evidence file path.");
+  const appCommit = selectHostedRevision(root, {}).appCommit;
+  const identity = {
+    appCommit,
+    runId: /^[1-9][0-9]*$/.test(process.env.GITHUB_RUN_ID ?? "")
+      ? process.env.GITHUB_RUN_ID
+      : null,
+    runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT) || null,
+  };
+  const {
+    checkReminderConfig,
+    cleanupReminderFixtures,
+    createReminderInbox,
+    runReminderDeliveryCheck,
+  } = await import("./reminder-acceptance.mts");
+  const settings = checkReminderConfig(process.env, appCommit);
+  if (
+    Object.keys(values).some(
+      (key) =>
+        !["check-config", "reminder-evidence-file", "browser-workers"].includes(
+          key,
+        ),
+    ) ||
+    values["browser-workers"] !== "1"
+  ) {
+    settings.push("RUNNER_OPTIONS");
+  }
+  if (settings.length) {
+    await writeReminderEvidence(file, identity, {
+      status: "blocked",
+      reason: "CONFIGURATION",
+      settings,
+    });
+    return;
+  }
+  const inbox = createReminderInbox(process.env.PILOT_RESEND_READ_KEY);
+  const domain = process.env.PILOT_INBOX_DOMAIN;
+  const sendKey = process.env.PILOT_RESEND_SEND_KEY;
+  const sender = process.env.PILOT_REMINDER_FROM;
+  delete process.env.PILOT_RESEND_READ_KEY;
+  delete process.env.PILOT_RESEND_SEND_KEY;
+  delete process.env.PILOT_REMINDER_FROM;
+  try {
+    await inbox.probe(domain);
+  } catch {
+    await writeReminderEvidence(file, identity, {
+      status: "blocked",
+      reason: "REMINDER_INBOX_UNAVAILABLE",
+      settings: ["PILOT_RESEND_READ_KEY", "PILOT_INBOX_DOMAIN"],
+    });
+    return;
+  }
+  if (values["check-config"]) return;
+
+  const directory = await mkdtemp(
+    join(tmpdir(), "coach-jack-reminder-acceptance-"),
+  );
+  const fixtures = {};
+  const originalProfilesPending = new Set();
+  let invoke;
+  let observed;
+  let clean = true;
+  let result;
+  let candidate;
+  let target;
+  try {
+    await prepare(directory, appCommit, false, true);
+    const { baseUrl, cloudUrl, key, deployment } = await provision(
+      directory,
+      scope(),
+      randomUUID(),
+    );
+    target = deployment;
+    const scopedEnv = { ...deploymentEnv, CONVEX_DEPLOY_KEY: key };
+    const convex = (args) =>
+      run(
+        directory,
+        join(root, "node_modules/.bin/convex"),
+        args,
+        scopedEnv,
+        true,
+        15_000,
+      );
+    const setFixtureEmail = ({ accountId, username }) =>
+      invokeHostedFunction(convex, "acceptanceAuth:setFixtureEmail", {
+        userId: accountId,
+        username,
+      });
+    invoke = (name, args) => {
+      if (name === "disableTransport") {
+        // Remove both settings even when one removal fails.
+        for (const setting of ["RESEND_API_KEY", "REMINDER_FROM"]) {
+          try {
+            convex(["env", "remove", setting]);
+          } catch {
+            // The scoped read below confirms the outcome.
+          }
+        }
+        const remaining = convex(["env", "list", "--names-only"]).toString();
+        if (/\b(?:RESEND_API_KEY|REMINDER_FROM)\b/.test(remaining))
+          throw new Error("Reminder transport is still configured.");
+        return null;
+      }
+      return invokeHostedFunction(convex, name, args);
+    };
+    await configureHostedDeployment(baseUrl, convex, {
+      RESEND_API_KEY: sendKey,
+      REMINDER_FROM: sender,
+    });
+    const operator = await hostedPromptOperator(deployment, key);
+    const evaluated = await evaluateCandidate({
+      appCommit,
+      deployment,
+      operator,
+      deploy: () => deployHostedFunctions(directory, scopedEnv),
+      browser: async (metadata) => {
+        candidate = metadata;
+        uploadHostedApp(directory, scopedEnv);
+        const accounts = await provisionAccounts(
+          cloudUrl,
+          (_accountId, username, role) => {
+            const fixture = fixtures[role];
+            setFixtureEmail(fixture);
+            originalProfilesPending.delete(fixture);
+            const bound = invoke("acceptanceReminders:bindMailbox", fixture);
+            if (bound !== `${username}@${domain}`)
+              throw new Error("Reminder fixture binding mismatch.");
+          },
+          { delivery: "alice", revoked: "bob" },
+          undefined,
+          (accountId, username, role) => {
+            const fixture = { accountId, username, domain };
+            fixtures[role] = fixture;
+            originalProfilesPending.add(fixture);
+          },
+        );
+        for (const { username } of Object.values(fixtures)) {
+          invoke("pilot:setInvite", {
+            email: `${username}@${domain}`,
+            enabled: true,
+          });
+        }
+        observed = await runReminderDeliveryCheck({
+          baseUrl,
+          accounts,
+          fixtures,
+          invoke,
+          readInbox: inbox.read,
+          now: Date.now,
+          sleep: delay,
+        });
+        return observed.cases;
+      },
+    });
+    result = { ...observed, finishedAt: evaluated.finishedAt };
+  } catch {
+    result = {
+      ...observed,
+      status: "failed",
+      reason: observed ? "REMINDER_CANDIDATE_CHANGED" : "REMINDER_SETUP_FAILED",
+    };
+  } finally {
+    if (invoke && !observed) {
+      for (const { accountId, username } of originalProfilesPending) {
+        try {
+          invoke("acceptanceAuth:setFixtureEmail", {
+            userId: accountId,
+            username,
+          });
+        } catch {
+          clean = false;
+        }
+      }
+      clean =
+        (await cleanupReminderFixtures({
+          invoke,
+          fixtures,
+          sleep: delay,
+        }).catch(() => false)) && clean;
+    }
+    clean = await rm(directory, { recursive: true, force: true }).then(
+      () => clean,
+      () => false,
+    );
+  }
+  if (!clean || observed?.cleanup === "unconfirmed") {
+    result = {
+      ...result,
+      status: "blocked",
+      reason: "CLEANUP_UNCONFIRMED",
+      cleanup: "unconfirmed",
+    };
+  }
+  await writeReminderEvidence(file, identity, {
+    ...(target ? { deployment: target } : {}),
+    ...candidate,
+    ...(observed ? {} : { cleanup: clean ? "confirmed" : "unconfirmed" }),
+    ...result,
+  });
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
@@ -589,6 +878,7 @@ async function main() {
       "browser-workers": { type: "string", default: "1" },
       "evidence-file": { type: "string" },
       "prompt-evidence-file": { type: "string" },
+      "reminder-evidence-file": { type: "string" },
       "build-only": { type: "boolean" },
       "verify-staged": { type: "boolean" },
       "prompt-evals": { type: "boolean" },
@@ -599,6 +889,10 @@ async function main() {
       "review-minutes": { type: "string" },
     },
   });
+  if (values["reminder-evidence-file"] !== undefined) {
+    await hostedReminder(values);
+    return;
+  }
   const promptFile = values["prompt-evidence-file"];
   if (promptFile !== undefined) {
     if (
@@ -736,54 +1030,15 @@ async function main() {
         scopedEnv,
         true,
       );
-    const settings = {
-      SITE_URL: baseUrl,
-      AUTH_GOOGLE_CLIENT_ID:
-        "000000000000-acceptance.apps.googleusercontent.com",
-      AUTH_GOOGLE_CLIENT_SECRET: "fictional-acceptance-client",
-      KILO_API_KEY: PILOT_KILO_API_KEY,
-      ...(process.env.PILOT_COACH_MODEL
-        ? { COACH_MODEL: process.env.PILOT_COACH_MODEL }
-        : {}),
-    };
-    const settingsDirectory = await mkdtemp(
-      join(tmpdir(), "coach-hosted-settings-"),
-    );
-    try {
-      const settingsFile = join(settingsDirectory, "convex.env");
-      await writeFile(
-        settingsFile,
-        Object.entries(settings)
-          .map(([name, value]) => `${name}=${JSON.stringify(value)}`)
-          .join("\n"),
-        { mode: 0o600 },
-      );
-      convex(["env", "set", "--force", "--from-file", settingsFile]);
-    } finally {
-      await rm(settingsDirectory, { recursive: true, force: true });
-    }
-    const { createPromptOperator } = await import(
-      "./coach-prompt-operator.mjs"
-    );
-    const operator = createPromptOperator({
-      root,
-      target: deployment,
-      deployKey: key,
-    });
+    await configureHostedDeployment(baseUrl, convex);
+    const operator = await hostedPromptOperator(deployment, key);
     let backfill;
     const metadata = await evaluateCandidate({
       appCommit: revision.appCommit,
       deployment,
       operator,
       source: revision.source,
-      deploy: () =>
-        run(
-          directory,
-          join(directory, "node_modules/.bin/convex"),
-          ["dev", "--once", "--typecheck", "enable", "--tail-logs", "disable"],
-          scopedEnv,
-          true,
-        ),
+      deploy: () => deployHostedFunctions(directory, scopedEnv),
       browser: async (candidate) => {
         deployMs = performance.now() - deployStart;
         const backfillStart = performance.now();
@@ -810,13 +1065,7 @@ async function main() {
         }
         console.log("Hosted legacy decline rehearsal and purge passed.");
         const uploadStart = performance.now();
-        run(
-          directory,
-          "npx",
-          ["--no-install", "@convex-dev/static-hosting", "upload", "--build"],
-          scopedEnv,
-          true,
-        );
+        uploadHostedApp(directory, scopedEnv);
 
         const fixtureStart = performance.now();
         deployMs = Math.round(deployMs + fixtureStart - uploadStart);
