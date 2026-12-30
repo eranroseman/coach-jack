@@ -72,6 +72,12 @@ export function ActivityForm(props: ActivityFormProps) {
   const defaultDate =
     initial?.date ?? planned?.date ?? dateRange?.latestDate ?? today;
   const [chosenDate, setChosenDate] = useState<string>();
+  const selectedDate = chosenDate ?? defaultDate;
+  const latestDate =
+    dateRange?.latestDate ??
+    (selectedDate === initial?.date && selectedDate > today
+      ? selectedDate
+      : today);
   const [pending, setPending] = useState(false);
   const [invalidType, setInvalidType] = useState(false);
   const [notice, setNotice] = useState<Notice>();
@@ -242,9 +248,9 @@ export function ActivityForm(props: ActivityFormProps) {
               ref={dateInput}
               name="date"
               type="date"
-              value={chosenDate ?? defaultDate}
+              value={selectedDate}
               min={dateRange?.earliestDate}
-              max={dateRange?.latestDate ?? today}
+              max={latestDate}
               required
               onInput={(event) => {
                 event.currentTarget.setCustomValidity("");

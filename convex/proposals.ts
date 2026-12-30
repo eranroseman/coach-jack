@@ -221,13 +221,14 @@ async function prepare(
     change.kind === "reconsiderSubstitution"
   ) {
     const { activityId } = change;
-    const declineId =
-      change.kind === "reconsiderSubstitution" ? change.declineId : undefined;
-    if (
-      declineId &&
-      (await currentDecline(ctx, recordId, change))?._id !== declineId
-    )
-      throw new ConvexError("STALE_SUBSTITUTION_DECLINE");
+    if (change.kind === "reconsiderSubstitution") {
+      const decline = await currentDecline(ctx, recordId, change);
+      if (
+        decline?._id !== change.declineId ||
+        decline.sourceTurnId !== change.sourceTurnId
+      )
+        throw new ConvexError("STALE_SUBSTITUTION_DECLINE");
+    }
     const basis =
       change.kind === "linkActivity" ? change.basis : "substitution";
     const condition =
@@ -281,8 +282,8 @@ async function prepare(
           activityId,
           decision,
         });
-        if (declineId)
-          await write.db.delete("declinedSubstitutions", declineId);
+        if (change.kind === "reconsiderSubstitution")
+          await write.db.delete("declinedSubstitutions", change.declineId);
         return {};
       },
     };
@@ -350,11 +351,6 @@ async function prepare(
   };
 }
 
-function ordinarySubstitution(change: PlanChange) {
-  if (change.kind === "linkActivity" && change.basis === "substitution")
-    return { plannedId: change.plannedId, activityId: change.activityId };
-}
-
 const changedProposalErrors = new Set([
   "STALE_SUBSTITUTION_DECLINE",
   "INVALID_ACTIVITY",
@@ -375,8 +371,10 @@ async function assess(
   change: PlanChange,
   versions?: Proposal["versions"],
 ): Promise<Prepared | "refused" | "changed"> {
-  const substitution = ordinarySubstitution(change);
-  if (substitution && (await currentDecline(ctx, recordId, substitution)))
+  if (
+    change.kind === "linkActivity" &&
+    (await currentDecline(ctx, recordId, change))
+  )
     return "refused";
   if (versions) {
     const matches = await Promise.all(
@@ -537,7 +535,6 @@ export const respond = mutation({
     if (!turn?.current || turn.proposalId !== proposalId)
       return close(ctx, record, proposalId, "retired");
     const { change } = proposal;
-    const substitution = ordinarySubstitution(change);
     if (
       decision === "accept" &&
       (change.kind === "unskipActivity" ||
@@ -558,8 +555,8 @@ export const respond = mutation({
         decision === "decline" ? "declined" : "stale",
       );
     if (decision === "decline") {
-      if (substitution) {
-        await rememberDecline(ctx, recordId, substitution, turn._id);
+      if (change.kind === "linkActivity" && change.basis === "substitution") {
+        await rememberDecline(ctx, recordId, change, turn._id);
       } else if (change.kind === "reconsiderSubstitution") {
         const result = await rememberDecline(ctx, recordId, change, turn._id);
         // A fresh decision still invalidates competing cards if the stored refusal stays as-is.

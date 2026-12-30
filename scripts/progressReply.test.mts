@@ -74,6 +74,24 @@ test("weekly rows associate dates, table units and open status", () => {
   ).toBe(false);
 });
 
+test.each([
+  [20, false, "no activity logged", false],
+  [0, true, "all goals completed", false],
+  [0, true, "", false],
+  [0, true, "no activity logged", true],
+  [20, false, "Activity logged", true],
+] as const)(
+  "historical %i-minute week (empty=%s) with status '%s'",
+  (minutes, empty, status, expected) => {
+    const row =
+      "Dates | Known minutes | Status\n" +
+      `2026-12-07 to 2026-12-13 | ${minutes} | ${status}`;
+    expect(weekMatches(row, start, end, minutes, undefined, empty)).toBe(
+      expected,
+    );
+  },
+);
+
 test("weekly rows accept the empty-week wording only for expected empty weeks", () => {
   for (const label of ["Known minutes", "Total minutes", "Total (minutes)"]) {
     const header = `| Dates | ${label} | Status |\n| --- | --- | --- |\n`;

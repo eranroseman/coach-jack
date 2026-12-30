@@ -215,6 +215,15 @@ export function retryPassed(directory: string) {
   return retryOutcome(directory) === "passed";
 }
 
+function markDates(text: string) {
+  return text
+    .replace(/\b\d{4}-\d{2}-\d{2}\b/g, "DATE")
+    .replace(
+      /\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:\s*[-–]\s*\d{1,2})?\b/gi,
+      "DATE",
+    );
+}
+
 // Accept one explicit result. A preceding save receipt may name the single
 // 20-minute walk. A goal, negation or competing figure is not a result.
 function claimedTotal(text: string, expected: number, allowReceipt = false) {
@@ -245,13 +254,23 @@ function claimedTotal(text: string, expected: number, allowReceipt = false) {
     return false;
   // Outside the one parsed duration, only date labels may contain digits.
   const prefix = lead.slice(0, figures[0].index).trim();
-  const tail = summary.slice(figures[0].index + figures[0][0].length);
-  const remainder = `${prefix} ${tail}`
-    .replace(/\b\d{4}-\d{2}-\d{2}\b/g, "")
+  const end = figures[0].index + figures[0][0].length;
+  const tail = summary.slice(end);
+  const remainder = markDates(`${prefix} ${tail}`);
+  // Only a result label or a time period may qualify the figure. Other
+  // modifiers can turn a completed duration into a difference or a balance.
+  const qualifier = markDates(lead.slice(end));
+  const extra = qualifier
     .replace(
-      /\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:\s*[-–]\s*\d{1,2})?\b/gi,
+      /\b(?:(?:in )?total|logged|recorded|completed|of (?:physical )?(?:activity|exercise|walking)|so far)\b/gi,
+      "",
+    )
+    .replace(/\b(?:for |during |in )?(?:this|last|the) week\b/gi, "")
+    .replace(
+      /\b(?:for |from |during )?DATE(?:\s*(?:to|through|[-–—])\s*DATE)?\b/gi,
       "",
     );
+  if (/[^\s,()–—-]/.test(extra)) return false;
   if (
     /\d|\b(?:actually|correction|instead|rather|minutes?|mins?|hours?|hrs?|seconds?|secs?)\b/i.test(
       remainder,
@@ -267,9 +286,7 @@ function claimedTotal(text: string, expected: number, allowReceipt = false) {
     /\b(?:total(?:ed|led|s)?|logged|recorded|completed|walked|added up to|you have|you had|you did|you got|you’re at|you're at)(?:\s+(?:is|was|of|to|so far|now|at|a|known))*\s*[:–—-]?$/i.test(
       prefix,
     ) ||
-    /\b(?:in total|total|logged|recorded)\b/i.test(
-      lead.slice(figures[0].index + figures[0][0].length),
-    )
+    /\b(?:total|logged|recorded|completed)\b/i.test(qualifier)
   );
 }
 

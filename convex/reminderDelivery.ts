@@ -17,12 +17,11 @@ export function message(
   return { to, occurrenceKey, appUrl, body };
 }
 
-export async function sendReminder(
-  invitation: Invitation & { body?: string },
-): Promise<{ providerId: string }> {
-  const { occurrenceKey, body } = invitation;
-  if (!env.RESEND_API_KEY || (!body && !env.REMINDER_FROM))
-    throw new Error("Delivery unavailable");
+export async function sendReminder({
+  occurrenceKey,
+  body,
+}: ReturnType<typeof message>): Promise<{ providerId: string }> {
+  if (!env.RESEND_API_KEY) throw new Error("Delivery unavailable");
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: {
@@ -30,7 +29,7 @@ export async function sendReminder(
       "Content-Type": "application/json",
       "Idempotency-Key": occurrenceKey,
     },
-    body: body ?? message(invitation, env.REMINDER_FROM!).body,
+    body,
   });
   if (!response.ok) throw new Error("Delivery unavailable");
   const { id } = await response.json();

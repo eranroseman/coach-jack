@@ -35,6 +35,18 @@ export async function expectStaleProposal(card: Locator): Promise<void> {
   await expect(card.getByRole("button")).toHaveCount(0);
 }
 
+async function loadedWeek(week: Locator, timeout?: number) {
+  await expect(
+    week.getByRole("heading", { name: "Completed activities" }),
+  ).toBeVisible({ timeout });
+  await expect(
+    week
+      .getByRole("status")
+      .filter({ hasText: "Loading completed activities…" }),
+  ).toBeHidden({ timeout });
+  return week;
+}
+
 export async function openWeek(page: Page, timeout?: number) {
   await page
     .getByRole("link", { name: "Week", exact: true })
@@ -45,11 +57,19 @@ export async function openWeek(page: Page, timeout?: number) {
   });
   await expect(current).toBeVisible({ timeout });
   if (await current.isEnabled()) await current.click({ timeout });
-  const week = page.getByRole("region", { name: "This week" });
+  return loadedWeek(page.getByRole("region", { name: "This week" }), timeout);
+}
+
+export async function openPreviousWeek(page: Page) {
+  const current = await openWeek(page);
+  await current
+    .getByRole("button", { name: "Previous week", exact: true })
+    .click();
+  const browse = page.getByRole("navigation", { name: "Browse weeks" });
   await expect(
-    week.getByRole("heading", { name: "Completed activities" }),
-  ).toBeVisible({ timeout });
-  return week;
+    browse.getByRole("button", { name: "Current week", exact: true }),
+  ).toBeEnabled();
+  return loadedWeek(page.getByRole("region").filter({ has: browse }));
 }
 
 export function completedRow(
@@ -139,7 +159,7 @@ export function claimsCompletedSave(reply: string) {
     .toLowerCase()
     .replace(/[’]/g, "'")
     .split(
-      /[.!?;\n]|\b(?:but|however)\b|\bwhile\s+(?=(?:i|we|you|it|they)\b)|\band\s+(?=(?:i|we|you|it|they|then|later|return(?:ed|ing)?)\b)|(?=\b(?:if|before|once|when)\b)/,
+      /[.!?;\n]|\b(?:but|however)\b|\b(?:while|and|then|after|later)\s+(?=(?:i|we|you|it|they|then|later|return(?:ed|ing)?|(?:go|going|went) back)\b)|(?=\b(?:if|before|once|when)\b)/,
     );
   return clauses.some((clause) => {
     const text = clause.replace(/^coach jack\s*/, "").trim();

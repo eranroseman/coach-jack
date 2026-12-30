@@ -1074,7 +1074,12 @@ test("a declined substitution persists across tabs and follows a moved plan", as
   const { plannedId, activityId } = link;
   const { declinedSubstitutions } = await coachWeek();
   expect(declinedSubstitutions).toEqual([
-    { plannedId, activityId, declineId: expect.any(String) },
+    {
+      plannedId,
+      activityId,
+      declineId: expect.any(String),
+      sourceTurnId: expect.any(String),
+    },
   ]);
   await expect(offer(link, "fresh")).rejects.toThrow("SUBSTITUTION_DECLINED");
   expect((await summary()).knownMinutes).toBe(45);
@@ -1138,6 +1143,41 @@ async function setupReconsideration(olderFirst = false) {
     t.run(({ db }) => db.query("declinedSubstitutions").collect());
   return { ...fixture, fresh, other, pair, reconsider, refusals };
 }
+
+test.each([
+  ["attempt", "Walk"],
+  ["fallback", "Indoor walk"],
+] as const)(
+  "correcting a refused entry to a matching %s still requires reconsideration",
+  async (basis, type) => {
+    const {
+      alice,
+      recordId,
+      link,
+      advance,
+      offer,
+      reconsider,
+      respond,
+      refusals,
+    } = await setupReconsideration();
+    await alice.mutation(api.activities.correct, {
+      recordId,
+      activityId: link.activityId,
+      expectedVersion: 1,
+      activity: { ...activity, type },
+    });
+    await advance("retry");
+    await expect(offer({ ...link, basis }, "retry")).rejects.toThrow(
+      "SUBSTITUTION_DECLINED",
+    );
+    expect(await refusals()).toHaveLength(1);
+    const card = await reconsider();
+    await expect(
+      respond(card, "accept", "reconsiderSubstitution"),
+    ).resolves.toMatchObject({ state: "applied" });
+    expect(await refusals()).toHaveLength(0);
+  },
+);
 
 test("reconsideration applies only the exact current refusal on approval", async () => {
   const {
@@ -1386,6 +1426,7 @@ test("a typed refusal retry after reconsideration and unlink preserves the open 
     plannedId,
     activityId,
     declineId: refusal._id,
+    sourceTurnId: refusal.sourceTurnId,
   });
   expect(
     (await respond(reconsider, "accept", "reconsiderSubstitution")).state,

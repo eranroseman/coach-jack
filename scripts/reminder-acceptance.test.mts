@@ -223,6 +223,7 @@ const baseUrl = "https://fictional.convex.site";
 const expectedMail = {
   subject: "A reminder from Coach Jack",
   text: `Open Coach Jack when you're ready: ${baseUrl}`,
+  createdAt: deliveryDue,
 };
 const delivery = {
   accountId: "delivery-id",
@@ -236,16 +237,31 @@ const revoked = {
 };
 
 function setup({
-  nextDue = revokedDue + 62 * minute,
-  mail = [expectedMail],
+  scheduledDelivery = deliveryDue,
+  scheduledRevocation = revokedDue,
+  nextDue = scheduledRevocation + 62 * minute,
+  mail = [{ ...expectedMail, createdAt: scheduledDelivery }],
   cleanup = true,
-  suppressed = [] as typeof mail,
+  suppressed = [],
   initialTime = start,
-  closeAt = null as number | null,
-  revokeAt = null as number | null,
+  closeAt,
+  revokeAt,
   keepInvite = false,
-  deliverAt = deliveryDue,
+  deliverAt = scheduledDelivery,
   sentOnFirstObservation = false,
+}: {
+  scheduledDelivery?: number;
+  scheduledRevocation?: number;
+  nextDue?: number;
+  mail?: (typeof expectedMail)[];
+  cleanup?: boolean;
+  suppressed?: (typeof expectedMail)[];
+  initialTime?: number;
+  closeAt?: number;
+  revokeAt?: number;
+  keepInvite?: boolean;
+  deliverAt?: number;
+  sentOnFirstObservation?: boolean;
 } = {}) {
   let clock = initialTime;
   let firstDeliveryObservation = true;
@@ -275,7 +291,7 @@ function setup({
         readInbox: async (recipient) => {
           pollTimes.push(clock);
           return recipient === "bob@inbox.test"
-            ? clock >= revokedDue
+            ? clock >= scheduledRevocation
               ? suppressed
               : []
             : clock >= deliverAt
@@ -297,10 +313,10 @@ function setup({
                 active: true,
                 admitted: isDelivery || admitted,
                 nextDue: isDelivery
-                  ? deliveryDue
-                  : clock >= revokedDue + 2 * minute
+                  ? scheduledDelivery
+                  : clock >= scheduledRevocation + 2 * minute
                     ? nextDue
-                    : revokedDue,
+                    : scheduledRevocation,
                 deliveryRows: sent ? 1 : 0,
                 acceptedRows: sent ? 1 : 0,
               };
@@ -351,6 +367,30 @@ test("requires a cron recheck after revocation and polls through the full window
   expect(passing.pollTimes.at(-1)).toBeGreaterThanOrEqual(
     revokedDue + 7 * minute,
   );
+});
+
+test("accepts a Sunday recheck capped at midnight without treating a five-minute lease as proof", async () => {
+  const nextDue = Date.parse("2026-12-21T00:00:00Z");
+  const capped = setup({
+    initialTime: Date.parse("2026-12-20T23:10:01Z"),
+    scheduledDelivery: Date.parse("2026-12-20T23:14:00Z"),
+    scheduledRevocation: Date.parse("2026-12-20T23:15:00Z"),
+    nextDue,
+  });
+  await expect(capped.run()).resolves.toMatchObject({
+    status: "passed",
+    revocationRecheckAt: Date.parse("2026-12-20T23:17:01Z"),
+  });
+  const lease = setup({
+    initialTime: Date.parse("2026-12-20T23:48:01Z"),
+    scheduledDelivery: Date.parse("2026-12-20T23:52:00Z"),
+    scheduledRevocation: Date.parse("2026-12-20T23:53:00Z"),
+    nextDue,
+  });
+  await expect(lease.run()).resolves.toMatchObject({
+    status: "failed",
+    reason: "REVOCATION_RECHECK_MISSING",
+  });
 });
 
 test("rejects a wrong message, a duplicate, or an unconfirmed purge", async () => {
@@ -406,6 +446,24 @@ test("rejects a matching mail and sent row seen before the due time", async () =
   expect(early.pollTimes.at(-1)).toBeGreaterThanOrEqual(
     revokedDue + 7 * minute,
   );
+});
+
+test("rejects mail created before its due time even when the next poll is late", async () => {
+  const createdAt = deliveryDue - 1_000;
+  const early = setup({
+    deliverAt: createdAt,
+    mail: [{ ...expectedMail, createdAt }],
+  });
+  const result = await early.run();
+  expect(early.pollTimes.find((at) => at >= createdAt)).toBe(
+    deliveryDue + 1_000,
+  );
+  expect(result).toMatchObject({
+    status: "failed",
+    reason: "PREMATURE_DELIVERY",
+    cases: { delivery: { status: "failed" }, revoked: { status: "passed" } },
+  });
+  expect(JSON.stringify(result)).not.toContain(String(createdAt));
 });
 
 test("keeps checking revocation after seeing a premature send while confirming the schedule", async () => {
@@ -507,7 +565,8 @@ test("the inbox reader validates exact recipients and still detects duplicate li
     id: "a027b962-87c4-4595-97ef-567a20bd2eab",
     to: ["alice@inbox.test"],
     created_at: new Date(deliveryDue).toISOString(),
-    ...expectedMail,
+    subject: expectedMail.subject,
+    text: expectedMail.text,
   };
   let lists = 0;
   let reads = 0;

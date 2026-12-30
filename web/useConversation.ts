@@ -57,6 +57,7 @@ type Receipt = FunctionReturnType<typeof api.coachTurns.receipt>;
 type RemovedActivityIds = FunctionReturnType<
   typeof api.coachTurns.historicalRemovals
 >;
+const noQueries: RequestForQueries = {};
 const MAX_CONTEXT_MESSAGES = 24;
 const CONTEXT_CHARACTER_BUDGET = 24_000;
 type TranscriptTurn = {
@@ -97,6 +98,15 @@ type Conversation = {
   };
 };
 const empty: Conversation = { transcript: [], context: [], receipts: [] };
+
+function paused(turn: Conversation["turn"]) {
+  // A completed receipt can precede the reply. Once both arrive, keep
+  // watching for removals and proposal changes even if waiting was paused.
+  return (
+    turn?.stopped &&
+    (turn.reservation !== "finished" || turn.delivery === "sending")
+  );
+}
 
 function recentContext<Message extends Request["messages"][number]>(
   messages: Message[],
@@ -232,14 +242,16 @@ export function useConversation(
   const [chat, setChat] = useState(empty);
   const { turn } = chat;
   const request = turn?.request;
+  const stopped = paused(turn);
   const currentId = request?.turnId;
   const review = chat.review;
   const save = chat.save;
   const savingRequest = save?.request;
   const proposalTurnId = chat.proposal?.turnId;
+  const [recheck, setRecheck] = useState<"resubscribe" | "pending">();
   const queries = useMemo(() => {
     const queries: RequestForQueries = {};
-    if (currentId && !turn?.stopped) {
+    if (currentId && !stopped) {
       queries.current = {
         query: api.coachTurns.receipt,
         args: { recordId, conversationId, turnId: currentId },
@@ -251,7 +263,7 @@ export function useConversation(
         args: { recordId, conversationId, turnId: proposalTurnId },
       };
     }
-    if (savingRequest && (savingRequest !== request || turn?.stopped)) {
+    if (savingRequest && (savingRequest !== request || stopped)) {
       queries.save = {
         query: api.coachTurns.receipt,
         args: turnFields(savingRequest),
@@ -279,6 +291,13 @@ export function useConversation(
         };
       }
     }
+    if (recheck && request && Object.keys(queries).length === 0) {
+      // A save may have settled while the current turn was paused.
+      queries.verify = {
+        query: api.coachTurns.receipt,
+        args: turnFields(request),
+      };
+    }
     return queries;
   }, [
     recordId,
@@ -287,17 +306,35 @@ export function useConversation(
     proposalTurnId,
     request,
     savingRequest,
-    turn?.stopped,
+    stopped,
     chat.receipts,
     active,
+    recheck,
   ]);
   const observed: Record<
     string,
     Receipt | RemovedActivityIds | Error | undefined
-  > = useQueries(queries);
-  const accessLost = Object.values(observed).some(
-    (result) => result instanceof Error,
+  > = useQueries(recheck === "resubscribe" ? noQueries : queries);
+  const results = Object.values(observed);
+  const accessLost = results.some(
+    (result) => result instanceof ConvexError && revoked(result.data),
   );
+  const failed = results.some((result) => result instanceof Error);
+  const pending = results.includes(undefined) || results.length === 0;
+  const checkingAccess = failed || !!recheck;
+
+  useEffect(() => {
+    if (!request || accessLost) return;
+    if (failed) {
+      // A live query may recover on its own. If nothing changes on the
+      // server, drop and restart the subscriptions to force a fresh check.
+      setRecheck("pending");
+      const timer = setTimeout(() => setRecheck("resubscribe"), 5_000);
+      return () => clearTimeout(timer);
+    }
+    if (recheck === "resubscribe") setRecheck("pending");
+    else if (!pending) setRecheck(undefined);
+  }, [request, accessLost, failed, pending, recheck]);
 
   useEffect(() => {
     if (!request) return;
@@ -310,7 +347,7 @@ export function useConversation(
         current &&
         !(current instanceof Error) &&
         !Array.isArray(current) &&
-        !state.turn.stopped
+        !paused(state.turn)
           ? mergeResult(state, current, current.state !== "running", true)
           : state;
       const previous = observed.proposal;
@@ -560,26 +597,25 @@ export function useConversation(
     if (
       read &&
       !read.failed &&
-      !accessLost &&
+      !checkingAccess &&
       read.request.consentVersion === consentVersion
     )
       void finishRead(read);
-  }, [read, accessLost, consentVersion, finishRead]);
+  }, [read, checkingAccess, consentVersion, finishRead]);
 
   const finished = turn?.reservation === "finished";
   const waiting =
-    !!turn &&
-    !finished &&
-    (turn.reservation === "running" || turn.delivery === "sending");
+    turn?.reservation === "running" || turn?.delivery === "sending";
   const blocked = consentVersion === null || chat.revoked;
   const busy =
+    checkingAccess ||
     savingDraft ||
-    (waiting && !turn.stopped && request?.consentVersion === consentVersion);
+    (waiting && !stopped && request?.consentVersion === consentVersion);
   const canRetry =
     !blocked &&
     !savingDraft &&
     turn?.delivery === "lost" &&
-    !turn.stopped &&
+    !stopped &&
     !turn.reservation &&
     request?.consentVersion === consentVersion;
 
@@ -646,9 +682,7 @@ export function useConversation(
 
   function setStopped(stopped: boolean) {
     setChat((state) =>
-      state.turn &&
-      state.turn.request === request &&
-      state.turn.reservation !== "finished"
+      state.turn && state.turn.request === request
         ? { ...state, turn: { ...state.turn, stopped } }
         : state,
     );
@@ -672,11 +706,12 @@ export function useConversation(
     receipts: chat.receipts,
     proposal: chat.proposal?.card,
     revoked: chat.revoked || accessLost,
+    checkingAccess,
     busy,
     send,
     retry: canRetry ? retry : undefined,
-    stop: waiting && !turn.stopped ? () => setStopped(true) : undefined,
-    resume: !finished && turn?.stopped ? () => setStopped(false) : undefined,
+    stop: waiting && !stopped ? () => setStopped(true) : undefined,
+    resume: stopped ? () => setStopped(false) : undefined,
     recovered:
       finished &&
       (turn.delivery === "lost" ||

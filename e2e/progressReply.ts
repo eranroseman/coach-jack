@@ -114,9 +114,17 @@ export function weekMatches(
       ["no activity logged", "0 minutes (no activity logged)"].includes(
         cells[known],
       );
-    if (
-      (!numberMatches(cells[known], minutes, true) && !reportsNoActivity) ||
-      (today && cells[status] !== "so far")
+    if (!numberMatches(cells[known], minutes, true) && !reportsNoActivity)
+      return false;
+    const label = cells[status];
+    if (today) {
+      if (label !== "so far") return false;
+    } else if (empty) {
+      if (label !== "no activity logged" && !(reportsNoActivity && !label))
+        return false;
+    } else if (
+      label === undefined ||
+      /\b(no activity logged|so far)\b/.test(label)
     )
       return false;
     matches++;

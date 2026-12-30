@@ -10,12 +10,12 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import {
+  activityReceipt,
   normalizeActivity,
   receiptValidator,
   REVIEW_SUBMISSION_PREFIX,
   saveCompleted,
   type ActivityDraft,
-  type ActivityId,
   type ActivityReceipt,
 } from "./activities";
 import { currentPromptActivation } from "./coachPrompts";
@@ -37,12 +37,14 @@ import {
   acceptedVersion,
   requireActiveRecord,
   requireConsent,
+  sameSelection,
   type RecordId,
 } from "./records";
 import { recomputeDue } from "./reminderSchedule";
 import {
   activityFields,
   modelSelection,
+  reviewVersions,
   turnFields,
   turnState,
 } from "./schema";
@@ -79,7 +81,12 @@ const pendingRead = v.union(
   }),
 );
 export type PendingRead = Infer<typeof pendingRead>;
+export const COACH_STEP_LIMIT = 6;
+
 function validateReads(reads: PendingRead[]) {
+  // One step per lookup, plus a final step for the answer.
+  if (reads.length >= COACH_STEP_LIMIT)
+    throw new ConvexError("INVALID_CONTINUATION");
   for (const read of reads) {
     if (read.name === "readProgress")
       splitProgressDates(read.args.start, read.args.end);
@@ -180,6 +187,18 @@ export const continuationRead = internalQuery({
   },
 });
 
+export const rememberContinuedReviews = internalMutation({
+  args: { ...continuationFields, versions: reviewVersions },
+  returns: v.null(),
+  handler: async (ctx, { versions, ...args }) => {
+    const { current } = await boundContinuation(ctx, args);
+    await ctx.db.patch("coachTurns", current._id, {
+      reviewVersions: { ...current.reviewVersions, ...versions },
+    });
+    return null;
+  },
+});
+
 export type ReviewedItem = ActivityDraft & {
   match?: { plannedId: PlannedId; version: number };
 };
@@ -207,19 +226,6 @@ export type ActivityLogDraft = {
 
 const receipts = v.array(receiptValidator);
 const snapshot = { receipts, proposal: v.optional(proposalValidator) };
-
-function activityReceipt(
-  ctx: QueryCtx,
-  recordId: RecordId,
-  activityId: ActivityId,
-) {
-  return ctx.db
-    .query("activityReceipts")
-    .withIndex("by_record_activity", (q) =>
-      q.eq("recordId", recordId).eq("activityId", activityId),
-    )
-    .unique();
-}
 
 async function recover(
   ctx: QueryCtx,
@@ -281,6 +287,7 @@ export const reserve = internalMutation({
     v.object({
       today: v.string(),
       selection: modelSelection,
+      reviewVersions: v.optional(reviewVersions),
       prompt: v.union(
         v.null(),
         v.object({
@@ -325,6 +332,7 @@ export const reserve = internalMutation({
         throw new ConvexError("STALE_TURN");
       await ctx.db.patch("coachTurns", previous._id, {
         current: false,
+        reviewVersions: undefined,
         continuationDigest: undefined,
         declineReceipts: undefined,
         state: previous.state === "running" ? "failed" : previous.state,
@@ -332,12 +340,15 @@ export const reserve = internalMutation({
       await retire(ctx, record, previous);
     }
     const activation = await currentPromptActivation(ctx);
-    const prompt = activation && {
-      revisionId: activation.revisionId,
-      storageId:
-        (await ctx.db.get("coachPromptRevisions", activation.revisionId))
-          ?.storageId ?? null,
-    };
+    const prompt =
+      activation && sameSelection(activation.selection, selection)
+        ? {
+            revisionId: activation.revisionId,
+            storageId:
+              (await ctx.db.get("coachPromptRevisions", activation.revisionId))
+                ?.storageId ?? null,
+          }
+        : null;
     await coachToolEvidence.onReserve?.(
       ctx,
       record.accountId,
@@ -362,6 +373,11 @@ export const reserve = internalMutation({
       today,
       selection,
       prompt,
+      // Only carry reads that made it into the conversation.
+      reviewVersions:
+        previous?.consentVersion === consentVersion
+          ? previous.reviewVersions
+          : undefined,
     };
   },
 });
@@ -390,11 +406,15 @@ export const finish = internalMutation({
   args: {
     ...turnFields,
     failed: v.boolean(),
+    reviewVersions: v.optional(reviewVersions),
     continuation: v.optional(v.object(scope)),
     draftOffered: v.optional(v.literal(true)),
   },
   returns: v.object({ ...snapshot, interrupted: v.optional(v.literal(true)) }),
-  handler: async (ctx, { failed, draftOffered, continuation, ...turn }) => {
+  handler: async (
+    ctx,
+    { failed, draftOffered, continuation, reviewVersions, ...turn },
+  ) => {
     const { record, current } = await requireRunningTurn(ctx, turn);
     const interrupted = acceptedVersion(record) !== current.consentVersion;
     const state = failed || interrupted ? "failed" : "complete";
@@ -405,6 +425,7 @@ export const finish = internalMutation({
     if (offered && continuation) validateReads(continuation.reads);
     await ctx.db.patch("coachTurns", current._id, {
       state,
+      reviewVersions: state === "complete" ? reviewVersions : undefined,
       draftOffered: offered,
       continuationDigest:
         offered && continuation

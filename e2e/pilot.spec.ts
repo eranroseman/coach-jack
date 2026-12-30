@@ -26,6 +26,7 @@ import {
   completedRow,
   expectStaleProposal,
   logFromForm,
+  openPreviousWeek,
   openWeek,
   signIn,
 } from "./fixtures/record";
@@ -1041,33 +1042,7 @@ test.describe("Activity durations", () => {
     const saturday = monday.add({ days: 5 });
     const sunday = monday.add({ days: 6 });
     const range = `${monday} to ${sunday}`;
-    const card = () =>
-      page.getByRole("article", { name: "Proposed plan change" });
-
-    async function readWeek() {
-      const current = await openWeek(page);
-      await current.getByRole("button", { name: "Previous week" }).click();
-      const browse = page.getByRole("navigation", { name: "Browse weeks" });
-      await expect(
-        browse.getByRole("button", { name: "Current week" }),
-      ).toBeEnabled();
-      const week = page.getByRole("region").filter({ has: browse });
-      await expect(
-        week.getByRole("heading", { name: "Completed activities" }),
-      ).toBeVisible();
-      return week;
-    }
-
-    async function accept() {
-      await card().getByRole("button", { name: "Accept", exact: true }).click();
-      await expect(card().getByRole("status")).toHaveText("Plan updated.");
-    }
-
-    async function reopenChat() {
-      const fresh = await page.context().newPage();
-      await fresh.goto(pilotUrl.href);
-      page = fresh;
-    }
+    const card = () => planChangeCard(page);
 
     async function checkTotals(
       fulfilled: number,
@@ -1075,7 +1050,7 @@ test.describe("Activity durations", () => {
       completed: number,
       missing: number,
     ) {
-      const week = await readWeek();
+      const week = await openPreviousWeek(page);
       const statuses = [`${fulfilled} matched`, "1 partial"];
       if (unknown > 0) statuses.push(`${unknown} unconfirmed`);
       await expect(
@@ -1099,7 +1074,7 @@ test.describe("Activity durations", () => {
       return week;
     }
 
-    const emptyWeek = await readWeek();
+    const emptyWeek = await openPreviousWeek(page);
     await expect(
       emptyWeek.getByText("No activities planned", { exact: true }),
     ).toBeVisible();
@@ -1126,7 +1101,7 @@ test.describe("Activity durations", () => {
     } finally {
       await recordProposalDiagnostic("forty-five-minute-plan", card());
     }
-    await accept();
+    await applyPlanChange(card());
 
     const batch = await send(
       page,
@@ -1154,18 +1129,16 @@ test.describe("Activity durations", () => {
     } finally {
       await recordProposalDiagnostic(fallbackStage, card());
     }
-    await accept();
+    await applyPlanChange(card());
     const week = await checkTotals(1, 1, 3, 0);
     const dance = completedRow(week, saturday.toString(), /danc(?:e|ing)/i, 25);
-    await expect(dance).toHaveCount(1);
-    const entry = (await dance.innerText()).match(/Entry #\d+/)?.[0];
-    if (!entry) throw new Error("Could not identify the original dance entry.");
+    const entry = await savedEntry(dance);
 
     await send(
       page,
       `Please record my decision to keep my saved ${saturday} Dance (${entry}) separate from my planned ${friday} Walk. Do not count that Dance toward that Walk. I don't remember what happened on ${friday}.`,
     );
-    await reopenChat();
+    page = await freshChat(page);
     const firstSummary = await send(
       page,
       `How did my fictional week ${range} go? ${periodFormat}`,
@@ -1209,8 +1182,7 @@ test.describe("Activity durations", () => {
       .filter({ has: page.locator(`time[datetime="${friday}"]`) });
     await expect(fridayWalk).toContainText("No activity matched yet");
     await page.getByRole("link", { name: "Coach", exact: true }).click();
-    await reconsider.click();
-    await expect(card().getByRole("status")).toHaveText("Plan updated.");
+    await applyPlanChange(card(), "Reconsider and count");
     await checkTotals(2, 0, 3, 0);
     await expect(fridayWalk).toContainText("Matched the plan");
 
@@ -1221,7 +1193,7 @@ test.describe("Activity durations", () => {
       { count: 1, resume: false },
     );
     expect(untimed.calls).toEqual(["draftActivities"]);
-    await reopenChat();
+    page = await freshChat(page);
     const full = await send(
       page,
       `Summarize my fictional week ${range}, including unknown durations. ${periodFormat} ${durationFormat}`,
@@ -1289,7 +1261,10 @@ test.describe("Activity durations", () => {
     await expect(draft.getByLabel("Minutes (optional)")).toHaveValue("20");
     await saveReviewedActivities(page, 1);
     async function checkWalk() {
-      const week = await weekForYesterday(page, yesterday);
+      const week =
+        yesterday.dayOfWeek === 7
+          ? await openPreviousWeek(page)
+          : await openWeek(page);
       await expect(activityRows(week)).toHaveCount(1);
       await expect(
         completedRow(week, yesterday.toString(), /walk/i, 20),
@@ -1319,17 +1294,4 @@ function activityRows(week: Locator) {
   return week
     .getByRole("region", { name: "Completed activities" })
     .getByRole("listitem");
-}
-
-async function weekForYesterday(page: Page, yesterday: Temporal.PlainDate) {
-  const week = await openWeek(page);
-  if (yesterday.dayOfWeek !== 7) return week;
-  await week.getByRole("button", { name: "Previous week" }).click();
-  const previous = page
-    .getByRole("region")
-    .filter({ has: page.getByRole("navigation", { name: "Browse weeks" }) });
-  await expect(
-    previous.getByRole("button", { name: "Current week" }),
-  ).toBeEnabled();
-  return previous;
 }

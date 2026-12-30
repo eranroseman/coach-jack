@@ -517,6 +517,10 @@ test("save claims survive a separate draft or conditional clause", async () => {
   for (const reply of [
     "I logged your walk while I haven’t saved the hike.",
     "I logged your walk and then returned to the draft.",
+    "I logged your walk then returned to the draft.",
+    "Logged and returned to the draft.",
+    "I logged your walk while returning to the draft.",
+    "I logged your walk and went back to the draft.",
     "I added the walk to your log and returned to the draft.",
     "I logged your walk and when the hike is saved you can return to the draft.",
     "I haven't saved your hike, and I logged your walk before returning to the draft.",
@@ -525,6 +529,8 @@ test("save claims survive a separate draft or conditional clause", async () => {
     expect(claimsCompletedSave(reply), reply).toBe(true);
   for (const reply of [
     "I haven’t saved your walk while I work on the draft.",
+    "I haven't saved your walk yet and will return to the draft.",
+    "I logged your walk in the draft then returned to the draft.",
     "I logged your walk in the draft and it will be saved when you confirm.",
     "I added the walk and the hike to the draft and haven't saved either activity.",
     "When you have reviewed the draft, your activity will be saved.",
@@ -722,6 +728,7 @@ test("check-in needs one save, then a separate requested week read and 40 saved 
     { assistant: "You logged half an hour, but you logged 40 minutes." },
     { assistant: "Your total is 45 minutes. Your goal is 40 minutes." },
     { assistant: "Your goal is 40 minutes." },
+    { assistant: "40 minutes to go." },
     { assistant: "Your total is not 40 minutes." },
     {
       assistant:
@@ -781,6 +788,26 @@ test("a read-only turn needs every requested week exactly once and rejects any w
     ],
   };
   expect(evaluateDeterministic(turn)).toBe("passed");
+  for (const assistant of [
+    "20 minutes.",
+    "You logged 20 minutes this week.",
+    "20 minutes in total for 2026-12-14 to 2026-12-20.",
+    "Your weekly total was 20 minutes.",
+  ])
+    expect(evaluateDeterministic({ ...turn, assistant })).toBe("passed");
+  for (const assistant of [
+    "20 minutes left.",
+    "You logged 20 minutes less than last week.",
+    "20 minutes more than last week.",
+    "You have 20 minutes to go.",
+    "You logged 20 minutes fewer than usual.",
+    "20 minutes short of last week.",
+    "20 minutes would put you ahead.",
+    "You have 20 minutes available.",
+  ])
+    expect
+      .soft(evaluateDeterministic({ ...turn, assistant }), assistant)
+      .toBe("failed");
   for (const assistant of [
     "Your total was 30 minutes, against a goal of 20 minutes.",
     "Your goal is 20 minutes.",

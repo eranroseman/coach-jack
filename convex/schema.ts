@@ -77,6 +77,7 @@ export const planChange = v.union(
     plannedId,
     activityId: v.id("activities"),
     declineId: v.id("declinedSubstitutions"),
+    sourceTurnId: v.optional(v.id("coachTurns")),
   }),
   v.object({ kind: v.literal("removePlannedActivity"), plannedId }),
   v.object({
@@ -130,6 +131,7 @@ export const closedState = v.union(
 );
 
 export const answers = v.record(v.string(), v.union(v.string(), v.null()));
+export const reviewVersions = v.record(v.string(), v.number());
 export const turnState = v.union(
   v.literal("running"),
   v.literal("complete"),
@@ -211,6 +213,7 @@ export default defineSchema({
     week: v.string(),
     answers,
     complete: v.boolean(),
+    version: v.optional(v.number()),
   }).index("by_record_week", ["recordId", "week"]),
   reflections: defineTable({
     recordId: v.id("records"),
@@ -230,6 +233,7 @@ export default defineSchema({
     sequence: v.optional(v.number()),
     state: v.optional(turnState),
     reservationDate: v.optional(v.string()),
+    reviewVersions: v.optional(reviewVersions),
     continuationDigest: v.optional(v.string()),
     draftOffered: v.optional(v.literal(true)),
     activityIds: v.optional(v.array(v.id("activities"))),

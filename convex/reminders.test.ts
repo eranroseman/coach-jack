@@ -250,13 +250,86 @@ test.each(["disable", "revoke", "delete"])(
     await finish();
     expect(mail).not.toHaveBeenCalled();
     if (change === "delete") expect(await deliveries()).toEqual([]);
+    if (change === "revoke") {
+      const nextDue = (await t.run(({ db }) => db.get("records", recordId)))
+        ?.nextDue;
+      expect(nextDue).toBeGreaterThanOrEqual(Date.parse("2026-12-18T15:00Z"));
+      expect(nextDue).toBeLessThan(Date.parse("2026-12-18T15:01Z"));
+    }
   },
 );
+
+test("reinstating an invitation before a late activity reminder still delivers it that day", async () => {
+  const { t, update, settings, tick, deliveries, fridayId, recordId } =
+    await setup("2026-12-19T05:00Z");
+  await update({
+    ...settings,
+    weekly: { enabled: true, weekday: 5, time: "23:15" },
+    daily: { enabled: true, fallbackTime: "23:45" },
+  });
+  const invite = (enabled: boolean) =>
+    t.mutation(internal.pilot.setInvite, {
+      email: "alice@example.test",
+      enabled,
+    });
+  await invite(false);
+  await tick("2026-12-19T05:15Z");
+  expect(await deliveries()).toEqual([]);
+  expect((await t.run(({ db }) => db.get("records", recordId)))?.nextDue).toBe(
+    Date.parse("2026-12-19T05:45Z"),
+  );
+  vi.setSystemTime(new Date("2026-12-19T05:20Z"));
+  await invite(true);
+  await tick("2026-12-19T05:45Z");
+  expect(await deliveries()).toMatchObject([
+    {
+      status: "sent",
+      slots: [`daily:${fridayId}:2026-12-18`, "weekly:2026-W51"],
+    },
+  ]);
+});
+
+test("Sunday's chat can postpone Monday's activity reminder before the weekly rollover", async () => {
+  const { alice, recordId, turn, fridayId, tick, mail } =
+    await setup("2026-12-21T05:59Z");
+  const { id } = await alice.mutation(internal.proposals.offer, {
+    ...turn,
+    reason: "Move to Monday",
+    change: {
+      kind: "reviseActivity",
+      plannedId: fridayId,
+      patch: { date: "2026-12-21", localTime: "09:00" },
+    },
+  });
+  await alice.mutation(api.proposals.respond, {
+    recordId,
+    proposalId: id,
+    decision: "accept",
+  });
+  await alice.mutation(api.reminders.update, {
+    recordId,
+    daily: { enabled: true },
+  });
+  const occurrenceId = `daily:${fridayId}:2026-12-21`;
+  expect(await alice.query(internal.reminders.eligible, turn)).toMatchObject([
+    { occurrenceId, localTime: "2026-12-21T09:00" },
+  ]);
+  await alice.mutation(internal.reminders.postpone, {
+    ...turn,
+    occurrenceId,
+    until: "2026-12-21T10:00",
+  });
+  await tick("2026-12-21T15:00Z");
+  expect(mail).not.toHaveBeenCalled();
+  await tick("2026-12-21T16:00Z");
+  expect(mail).toHaveBeenCalledTimes(1);
+});
 
 test("postponement survives midnight and a finished check-in suppresses weekly", async () => {
   const { alice, turn, recordId, update, tick, mail } = await setup();
   await update();
   await alice.mutation(internal.coachingFacts.saveReview, {
+    expectedVersion: 0,
     ...turn,
     week: "2026-W51",
     answers: {},
@@ -292,6 +365,7 @@ test("an ambiguous retry cannot duplicate a delivery", async () => {
   await update();
   await tick();
   vi.stubEnv("SITE_URL", "https://changed.example.test");
+  vi.stubEnv("REMINDER_FROM", "");
   await tick("2026-12-18T14:10Z");
   expect(mail).toHaveBeenCalledTimes(2);
   const [[, first], [, second]] = mail.mock.calls;
@@ -570,6 +644,7 @@ test("a distant postponement follows current local time and ends at the updated 
     until: "2026-12-21T09:00",
   });
   await alice.mutation(internal.coachingFacts.saveReview, {
+    expectedVersion: 0,
     ...turn,
     week: "2026-W51",
     answers: {},

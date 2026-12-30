@@ -19,6 +19,7 @@ import {
 import type { EvidencePhase } from "./coachEvidenceTypes";
 import { coachToolEvidence } from "./coachToolEvidence";
 import {
+  COACH_STEP_LIMIT,
   continuationFields,
   draftValidator,
   type ActivityLogDraft,
@@ -26,7 +27,7 @@ import {
   type PendingRead,
 } from "./coachTurns";
 import { renderCoachPrompt } from "./domain/coachPrompt";
-import { profileTopics, reviewTopics } from "./coachingFacts";
+import { profileTopics, reviewTopics, type ReviewFacts } from "./coachingFacts";
 import { weekOf, localDateAt } from "./domain/calendar";
 import type { PlannedId } from "./domain/outcomes";
 import {
@@ -118,11 +119,21 @@ function modelWeek(week: Awaited<ReturnType<typeof readCoachWeek>>) {
   };
 }
 
+// The server binds saves to the facts it read. Versions never enter the prompt.
+function modelReview(
+  versions: Record<string, number>,
+  { version, ...facts }: ReviewFacts,
+) {
+  versions[facts.summary.week] = version;
+  return facts;
+}
+
 function coachTools(
   ctx: ActionCtx,
   turn: Turn,
   asOf: string,
   state: DraftState,
+  versions: Record<string, number>,
 ) {
   // Tool errors can contain validator inputs, record data or upstream response bodies.
   function operation<Input, Output>(
@@ -148,6 +159,7 @@ function coachTools(
   }
 
   const facts = internal.coachingFacts;
+  const reflectionCursors = new Map<string, string>();
   // A refusal identifies the decision we read, even if another tab replaces it.
   // Keep that identity inside the turn and let the model select only the pair.
   type Reconsideration = Extract<
@@ -219,6 +231,10 @@ function coachTools(
               }),
             ]),
           )
+          .max(COACH_STEP_LIMIT - 1)
+          .describe(
+            "Combine consecutive weekly totals in one readProgress for up to 84 days.",
+          )
           .optional(),
         activities: z
           .array(
@@ -262,12 +278,15 @@ function coachTools(
     ),
     readReview: operation(
       weekReadInput,
-      ({ week }) =>
-        ctx.runQuery(facts.readReview, {
-          week: resolveReadWeek(week),
-          asOf,
-          ...turn,
-        }),
+      async ({ week }) =>
+        modelReview(
+          versions,
+          await ctx.runQuery(facts.readReview, {
+            week: resolveReadWeek(week),
+            asOf,
+            ...turn,
+          }),
+        ),
       "Read the check-in and totals for the week containing a local date. Returns the canonical ISO week in summary.week.",
     ),
     saveReview: operation(
@@ -275,10 +294,29 @@ function coachTools(
         answers: answerFields(reviewTopics),
         complete: z.boolean(),
       }),
-      (input) => ctx.runMutation(facts.saveReview, { ...input, ...turn }),
+      async (input) => {
+        versions[input.week] = await ctx.runMutation(facts.saveReview, {
+          ...input,
+          ...turn,
+          expectedVersion: versions[input.week] ?? 0,
+        });
+        return "saved";
+      },
     ),
-    readReflections: operation(week, (input) =>
-      ctx.runQuery(facts.readReflections, { ...input, ...turn }),
+    readReflections: operation(
+      week.extend({ more: z.boolean().optional() }),
+      async ({ week, more }) => {
+        const cursor = more ? reflectionCursors.get(week) : null;
+        if (cursor === undefined) throw new Error("No more reflections");
+        const { page, isDone, continueCursor } = await ctx.runQuery(
+          facts.readReflections,
+          { ...turn, week, cursor },
+        );
+        if (isDone) reflectionCursors.delete(week);
+        else reflectionCursors.set(week, continueCursor);
+        return { reflections: page, hasMore: !isDone };
+      },
+      "Read the latest reflections for an ISO week. When hasMore is true, use more: true for the next page before summarizing the whole week.",
     ),
     saveReflection: operation(
       z.object({ date: text, text, activityId: text.optional() }),
@@ -370,6 +408,16 @@ function gatewayOptions(
   };
 }
 
+function completedText(result: {
+  text: string;
+  steps: readonly { finishReason: string; toolCalls: readonly unknown[] }[];
+}) {
+  const final = result.steps.at(-1);
+  return final?.finishReason === "stop" && !final.toolCalls.length
+    ? result.text.trim()
+    : "";
+}
+
 export const verifyLivePrompt = internalAction({
   args: verificationArgs,
   returns: v.object({
@@ -399,7 +447,7 @@ export const verifyLivePrompt = internalAction({
         system: renderCoachPrompt(template, today, weekOf(today)),
         prompt: "Are you available? Reply briefly.",
       });
-      if (!result.text.trim()) throw new Error("Unavailable");
+      if (!completedText(result)) throw new Error("Unavailable");
     } catch {
       throw new ConvexError("PROMPT_VERIFICATION_FAILED");
     }
@@ -458,6 +506,7 @@ export const sendTurn = action({
     }
     let reply = "";
     const state: DraftState = {};
+    const versions = reservation.reviewVersions ?? {};
     let draft: ActivityLogDraft | undefined;
     let failureText =
       "I couldn’t finish this reply. Check This week before reporting an activity again.";
@@ -473,7 +522,7 @@ export const sendTurn = action({
         failureText = "Chat is temporarily unavailable. Try again later.";
         throw new Error("Unavailable");
       }
-      const tools = coachTools(ctx, turn, today, state);
+      const tools = coachTools(ctx, turn, today, state, versions);
       const result = await generateText({
         ...gatewayOptions(
           reservation.selection,
@@ -486,14 +535,10 @@ export const sendTurn = action({
         system,
         tools,
         ...coachToolEvidence.captureOptions?.(ctx, turn),
-        stopWhen: isStepCount(6),
+        stopWhen: isStepCount(COACH_STEP_LIMIT),
       });
       const calls = result.steps.flatMap((step) => step.toolCalls);
-      const final = result.steps.at(-1);
-      const completed =
-        final?.finishReason === "stop" &&
-        !final.toolCalls.length &&
-        result.text.trim();
+      const completed = completedText(result);
       const validCalls =
         !state.invalid &&
         calls.every(
@@ -510,8 +555,8 @@ export const sendTurn = action({
           toolName,
         ),
       );
-      if (!activityCall && !state.attempted) {
-        reply = result.text.trim();
+      if (completed && !activityCall && !state.attempted) {
+        reply = completed;
       } else if (completed && validCalls && validDraft) {
         draft = state.draft;
         reply =
@@ -524,6 +569,7 @@ export const sendTurn = action({
     const saved = await ctx.runMutation(internal.coachTurns.finish, {
       ...turn,
       failed: !reply,
+      reviewVersions: Object.keys(versions).length ? versions : undefined,
       ...(draft
         ? {
             draftOffered: true as const,
@@ -552,6 +598,7 @@ function continuationTools(
   ctx: ActionCtx,
   args: Continuation,
   completed: Set<number>,
+  versions: Record<string, number>,
 ) {
   const claimed = new Set<number>();
   async function read(
@@ -577,6 +624,7 @@ function continuationTools(
         index,
       });
       completed.add(index);
+      if ("summary" in facts) return modelReview(versions, facts);
       return "declinedSubstitutions" in facts ? modelWeek(facts) : facts;
     } catch {
       claimed.delete(index);
@@ -636,7 +684,8 @@ export const continueAfterSave = action({
     try {
       const { selection, storageId, today, sequence } = await access();
       const completed = new Set<number>();
-      const tools = continuationTools(ctx, args, completed);
+      const versions: Record<string, number> = {};
+      const tools = continuationTools(ctx, args, completed, versions);
       let answer = "";
       try {
         const { template } = await readCoachPromptBlob(
@@ -654,19 +703,20 @@ export const continueAfterSave = action({
           messages: args.messages,
           tools,
           ...coachToolEvidence.captureOptions?.(ctx, turn, "continuation"),
-          stopWhen: isStepCount(6),
+          stopWhen: isStepCount(COACH_STEP_LIMIT),
         });
         coachToolEvidence.onTurn?.(sequence, result.steps, Object.keys(tools));
-        if (
-          completed.size === args.reads.length &&
-          result.steps.at(-1)?.finishReason === "stop" &&
-          !result.steps.at(-1)?.toolCalls.length
-        )
-          answer = result.text.trim();
+        if (completed.size === args.reads.length)
+          answer = completedText(result);
       } catch {
         // SDK errors can include the private request and response.
       }
-      await access();
+      if (answer && Object.keys(versions).length)
+        await ctx.runMutation(internal.coachTurns.rememberContinuedReviews, {
+          ...args,
+          versions,
+        });
+      else await access();
       return answer
         ? { text: answer }
         : {

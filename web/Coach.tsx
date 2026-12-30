@@ -60,6 +60,7 @@ function Conversation({
   const restoreRecoveryFocus = useRef(false);
   const earlierMessage = useRef<HTMLParagraphElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const unsent = useRef<{ consentVersion: number; text: string }>(undefined);
   const proposalPosition = useRef<HTMLDivElement>(null);
   const usedStarter = useRef<Props["draftStarter"]>(undefined);
   const useStarterButton = useRef<HTMLButtonElement>(null);
@@ -92,6 +93,19 @@ function Conversation({
       restoreRecoveryFocus.current = document.activeElement === button;
     };
   }, []);
+
+  // Keep the uncontrolled composer in tab memory during an access check.
+  useLayoutEffect(() => {
+    if (chat.revoked || unsent.current?.consentVersion !== consentVersion)
+      unsent.current = undefined;
+    const input = composer.current;
+    if (chat.checkingAccess || !input || consentVersion === null) return;
+    if (unsent.current) input.value = unsent.current.text;
+    unsent.current = undefined;
+    return () => {
+      unsent.current = { consentVersion, text: input.value };
+    };
+  }, [consentVersion, chat.revoked, chat.checkingAccess]);
 
   const offerStarter = useCallback(
     (message: string) => {
@@ -175,6 +189,8 @@ function Conversation({
         This coaching record is no longer available.
       </p>
     );
+  if (chat.checkingAccess)
+    return <p role="status">Checking access to your coaching record…</p>;
 
   function save() {
     const target = reviewResponse.current;

@@ -178,6 +178,7 @@ test("only changes to saved facts or preferences invalidate the preview", async 
     answers: { goal: null, preferences: null },
   });
   await alice.mutation(internal.coachingFacts.saveReview, {
+    expectedVersion: 0,
     ...turn,
     week,
     answers: { helped: null, changes: null },
@@ -190,6 +191,7 @@ test("only changes to saved facts or preferences invalidate the preview", async 
     answers: { goal: null },
   });
   await alice.mutation(internal.coachingFacts.saveReview, {
+    expectedVersion: 1,
     ...turn,
     week,
     answers: { helped: null },
@@ -197,6 +199,7 @@ test("only changes to saved facts or preferences invalidate the preview", async 
   });
   expect(await preview()).toEqual(prior);
   await alice.mutation(internal.coachingFacts.saveReview, {
+    expectedVersion: 1,
     ...turn,
     week,
     answers: {},

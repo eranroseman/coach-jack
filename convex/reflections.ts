@@ -39,6 +39,20 @@ async function sourceIsRunning(ctx: QueryCtx, reflection: Doc<"reflections">) {
   return source?.current === true && source.state === "running";
 }
 
+export function reflectionsForWeek(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  week: string,
+) {
+  const { start, end } = weekBounds(week);
+  return ctx.db
+    .query("reflections")
+    .withIndex("by_record_date", (q) =>
+      q.eq("recordId", recordId).gte("date", start).lte("date", end),
+    )
+    .order("desc");
+}
+
 export const listWeek = query({
   args: {
     recordId: v.id("records"),
@@ -51,14 +65,9 @@ export const listWeek = query({
     { recordId, week, paginationOpts },
   ): Promise<PaginationResult<ReflectionView>> => {
     const record = await requireActiveRecord(ctx, recordId);
-    const { start, end } = weekBounds(week);
-    const result = await ctx.db
-      .query("reflections")
-      .withIndex("by_record_date", (q) =>
-        q.eq("recordId", record._id).gte("date", start).lte("date", end),
-      )
-      .order("desc")
-      .paginate(paginationOpts);
+    const result = await reflectionsForWeek(ctx, record._id, week).paginate(
+      paginationOpts,
+    );
     const page = await Promise.all(
       result.page.map(async (reflection): Promise<ReflectionView> => {
         const [running, activity] = await Promise.all([

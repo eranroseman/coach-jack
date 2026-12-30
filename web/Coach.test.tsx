@@ -525,13 +525,81 @@ test("a dropped response after a committed save recovers without retrying", asyn
   expect(send).toHaveBeenCalledTimes(1);
 });
 
+test("a failed receipt check hides the chat until a retry verifies access, preserving unsaved work", async () => {
+  send.mockResolvedValueOnce(invitation);
+  await render();
+  await submit();
+  const minutes = editor()!.querySelector<HTMLInputElement>("[name=minutes]")!;
+  await updateView(() => {
+    minutes.value = "25";
+    minutes.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const input = () =>
+    container.querySelector<HTMLTextAreaElement>("textarea[name=message]");
+  input()!.value = "Unsent message";
+  vi.useFakeTimers();
+  try {
+    observed = new Error("temporary server error");
+    await act(async () =>
+      root.render(<Coach recordId={"r" as RecordId} consentVersion={1} />),
+    );
+    expect(input()).toBeNull();
+    expect(editor()).toBeNull();
+    expect(container.textContent).not.toMatch(
+      /First message|Review\.|temporary server error|no longer available/,
+    );
+    observed = undefined;
+    watch.mockClear();
+    await act(async () => vi.advanceTimersToNextTimer());
+    expect(watch.mock.calls.at(-1)?.[0].current).toBeDefined();
+    expect(input()).toBeNull();
+    expect(container.textContent).not.toContain("First message");
+  } finally {
+    vi.useRealTimers();
+  }
+  observed = { state: "complete", receipts: [] };
+  await render();
+  expect(container.textContent).toContain("First message");
+  expect(container.textContent).toContain("Review.");
+  expect(input()!.value).toBe("Unsent message");
+  expect(
+    editor()!.querySelector<HTMLInputElement>("[name=minutes]")!.value,
+  ).toBe("25");
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+test("a temporary history error cannot expose a late reply or erase it before verification", async () => {
+  send.mockResolvedValueOnce(reply);
+  await render();
+  await submit();
+  const pending = deferred<typeof invitation>();
+  send.mockReturnValueOnce(pending.promise);
+  await submit("Next");
+  historyError = new ConvexError("TEMPORARY_FAILURE");
+  await render();
+  await updateView(() => pending.resolve(invitation));
+  expect(editor()).toBeNull();
+  expect(container.textContent).not.toMatch(
+    /First message|Original answer|Review\.|TEMPORARY_FAILURE/,
+  );
+  historyError = undefined;
+  observed = undefined;
+  await render();
+  expect(editor()).toBeNull();
+  observed = { state: "complete", receipts: [] };
+  await render();
+  expect(editor()).toBeTruthy();
+  expect(container.textContent).toContain("Original answer");
+  expect(container.textContent).toContain("Review.");
+});
+
 test("revocation clears protected text and results, including late replies", async () => {
   const pending = deferredReply();
   await render();
   await submit();
   observed = completed;
   await render();
-  observed = new Error("private access error");
+  observed = new ConvexError("INVITATION_REQUIRED");
   await render();
   await act(async () => pending.resolve(reply));
   expect(watch).toHaveBeenLastCalledWith({});
@@ -548,7 +616,7 @@ test("revocation clears a draft while another dispatch is pending", async () => 
   expect(editor()).toBeTruthy();
   const pending = deferredReply();
   await submit("Next");
-  observed = new Error("private access error");
+  observed = new ConvexError("ACTIVE_RECORD_REQUIRED");
   await render();
   expect(editor()).toBeNull();
   await act(async () => pending.resolve(reply));
@@ -622,12 +690,38 @@ test("resuming a stopped watch while consent is pending only reads saved results
   expect(send).toHaveBeenCalledTimes(1);
 });
 
-test("a late response from a superseded turn cannot overwrite the latest reply", async () => {
+test("a finished receipt keeps Send blocked until the activity draft arrives", async () => {
+  const pending = deferred<typeof invitation>();
+  send.mockReturnValueOnce(pending.promise);
+  await render();
+  await submit();
+  observed = { state: "complete", receipts: [] };
+  await render();
+  const composer = container.querySelector<HTMLFormElement>(".coach-composer")!;
+  const submitButton = composer.querySelector<HTMLButtonElement>(
+    "button[type=submit]",
+  )!;
+  expect(submitButton.disabled).toBe(true);
+  await click("Stop waiting");
+  expect(submitButton.disabled).toBe(false);
+  await click("Resume waiting");
+  expect(submitButton.disabled).toBe(true);
+  composer.querySelector("textarea")!.value = "Next message";
+  await updateView(() => composer.requestSubmit());
+  await updateView(() => pending.resolve(invitation));
+  expect(container.querySelectorAll(".chat-turn")).toHaveLength(1);
+  expect(editor()).toBeTruthy();
+  expect(container.textContent).toContain("discard the unsaved draft");
+  expect(submitButton.disabled).toBe(false);
+});
+
+test("stopping after a finished receipt lets a new message supersede the late reply", async () => {
   const pending = deferredReply();
   await render();
   await submit();
   observed = completed;
   await render();
+  await click("Stop waiting");
   observed = null;
   send.mockResolvedValueOnce({ text: "Latest answer", receipts: [] });
   await submit("Next message");
@@ -778,7 +872,7 @@ test("losing access on an earlier receipt watch clears chat and cancels all watc
   await render();
   await submit();
   await submit("Next message");
-  historyError = new Error("Access revoked");
+  historyError = new ConvexError("SIGN_IN_REQUIRED");
   await render();
   expect(watch).toHaveBeenLastCalledWith({});
   expect(container.textContent).not.toMatch(
@@ -1353,7 +1447,7 @@ test.each(["send", "revoke"])(
     expect(resume).toHaveBeenCalledTimes(1);
     if (event === "send") await submit("Next");
     else {
-      observed = new Error("lost access");
+      observed = new ConvexError("STALE_RECORD");
       await render();
     }
     await updateView(() => pending.resolve({ text: "Late answer" }));

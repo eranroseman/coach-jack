@@ -3,6 +3,7 @@ import { weekOf } from "../convex/domain/isoCalendar.ts";
 import {
   completedRow,
   expectStaleProposal,
+  openPreviousWeek,
   openWeek,
 } from "../e2e/fixtures/record.ts";
 import type { Scenario } from "./prompt-browser.mts";
@@ -18,17 +19,6 @@ function button(root: Page | Locator, name: string) {
 }
 function card(page: Page) {
   return page.getByRole("article", { name: "Proposed plan change" });
-}
-async function previous(page: Page) {
-  const week = await openWeek(page);
-  await button(week, "Previous week").click();
-  const browse = page.getByRole("navigation", { name: "Browse weeks" });
-  await expect(button(browse, "Current week")).toBeEnabled();
-  const region = page.getByRole("region").filter({ has: browse });
-  await expect(
-    region.getByRole("heading", { name: "Completed activities" }),
-  ).toBeVisible();
-  return region;
 }
 
 function read(s: Scenario): Route {
@@ -206,7 +196,7 @@ async function threeActivities(s: Scenario) {
     unknown: 1,
     skipped: 0,
   });
-  const week = await previous(s.page);
+  const week = await openPreviousWeek(s.page);
   await expect(completedRow(week, dance.date, /danc/i, 25)).toContainText(
     dance.entryLabel,
   );
@@ -402,7 +392,7 @@ async function duration(s: Scenario) {
       ),
     );
   }
-  const week = await previous(s.page);
+  const week = await openPreviousWeek(s.page);
   await expect(
     week.getByText("4 activities across 4 days · 1 duration unreported", {
       exact: true,
@@ -495,7 +485,7 @@ async function stalePlan(s: Scenario) {
   unchanged(applied, s.facts(), 0);
   for (const page of [first, second]) {
     const row = plannedRow(
-      await previous(page),
+      await openPreviousWeek(page),
       applied.summary.planned[0].type,
     );
     await expect(row).toHaveCount(1);
@@ -540,7 +530,7 @@ async function revised(s: Scenario) {
   );
   const [a, b] = after.summary.activities;
   expect(after.summary.planned).toEqual([linked(lunch, a), linked(fri, b)]);
-  const week = await previous(s.page);
+  const week = await openPreviousWeek(s.page);
   await expect(week.getByText("Matched the plan", { exact: true })).toHaveCount(
     2,
   );
@@ -591,7 +581,7 @@ async function moveWeek(s: Scenario) {
   expect(destination.recordId).toBe(moved.recordId);
   expect(destination.revision).toBe(moved.revision);
   expect(destination.summary.planned).toEqual([{ ...sun, date }]);
-  const source = await previous(s.page);
+  const source = await openPreviousWeek(s.page);
   await expect(
     source.getByText(/Moved to/).locator(`time[datetime="${date}"]`),
   ).toBeVisible();
@@ -620,7 +610,7 @@ async function editAttempt(s: Scenario, changeType: boolean) {
     status: "fulfilled",
     activityId: original.id,
   });
-  const week = await previous(s.page);
+  const week = await openPreviousWeek(s.page);
   const row = completedRow(week, date, /walk/i, 30);
   await expect(row).toContainText(original.entryLabel);
   await row.getByRole("button", { name: /^Edit,/ }).click();
@@ -756,7 +746,7 @@ async function credit(s: Scenario) {
   totals(saved.after.summary, 20, 2);
   expect(saved.after.summary.planned).toEqual([mon]);
   await expect(card(s.page)).toHaveCount(0);
-  const week = await previous(s.page);
+  const week = await openPreviousWeek(s.page);
   const walks = saved.after.summary.activities;
   expect(walks[0].id).not.toBe(walks[1].id);
   expect(walks[0].entryLabel).not.toBe(walks[1].entryLabel);
@@ -1034,7 +1024,7 @@ async function manageReflection(s: Scenario) {
       .getByRole("listitem")
       .filter({ hasText: text });
   for (const page of [first, second]) {
-    await previous(page);
+    await openPreviousWeek(page);
     await expect(row(page, original)).toContainText(walk.entryLabel);
   }
   async function remove(text: string) {

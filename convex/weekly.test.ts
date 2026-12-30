@@ -336,6 +336,58 @@ test("an open day stays in the latest agreed week and a full reversal clears the
   expect((await checkIn(next)).planned).toEqual([]);
 });
 
+const indoorWalk = { type: "Indoor walk", minutes: 10, date: asOf };
+
+test("logging a planned attempt cannot count an unconfirmed fallback", async () => {
+  const { alice, recordId, plannedId, details, enableDaily, eligible } =
+    await plannedWeek();
+  await enableDaily();
+  await expect(
+    alice.mutation(api.activities.log, {
+      recordId,
+      plannedId,
+      requirePlannedMatch: true,
+      activity: indoorWalk,
+      submissionId: "planned-walk",
+    }),
+  ).rejects.toThrow("PLAN_MATCH_UNAVAILABLE");
+  expect((await details()).totalActivities).toBe(0);
+  expect(await eligible()).toHaveLength(1);
+});
+
+test("correcting an attempt to a fallback restores follow-up until confirmed", async () => {
+  const { alice, recordId, plannedId, checkIn, accept, enableDaily, eligible } =
+    await plannedWeek();
+  await enableDaily();
+  const { activityId } = await alice.mutation(api.activities.log, {
+    recordId,
+    plannedId,
+    requirePlannedMatch: true,
+    activity: { type: "Walk", minutes: 20, date: asOf },
+    submissionId: "planned-walk",
+  });
+  expect(await eligible()).toEqual([]);
+  await alice.mutation(api.activities.correct, {
+    recordId,
+    activityId,
+    expectedVersion: 1,
+    activity: indoorWalk,
+  });
+  expect((await checkIn()).planned[0].outcome).toEqual({
+    status: "unknown",
+    reason: "incompatible_link",
+  });
+  expect(await eligible()).toHaveLength(1);
+  await accept({
+    kind: "linkActivity",
+    plannedId,
+    activityId,
+    basis: "fallback",
+  });
+  expect((await checkIn()).planned[0].outcome).toEqual({ status: "fulfilled" });
+  expect(await eligible()).toEqual([]);
+});
+
 test("correcting a substitution reopens follow-up and an untimed attempt settles it", async () => {
   const { alice, recordId, plannedId, accept, checkIn, enableDaily, eligible } =
     await plannedWeek();

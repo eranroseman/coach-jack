@@ -1,5 +1,8 @@
 import { recomputeDue } from "./reminderSchedule";
+import { paginationResultValidator } from "convex/server";
+import { reflectionsForWeek } from "./reflections";
 import { ConvexError, v, type Infer } from "convex/values";
+import type { Doc } from "./_generated/dataModel";
 import {
   internalMutation,
   internalQuery,
@@ -105,12 +108,18 @@ export const saveAnswers = internalMutation({
 });
 
 export const reviewFactsValidator = v.object({
+  version: v.number(),
   started: v.boolean(),
   answers,
   complete: v.boolean(),
   summary: checkInValidator,
 });
 export type ReviewFacts = Infer<typeof reviewFactsValidator>;
+
+function reviewVersion(saved: Doc<"reviews"> | null) {
+  return saved ? (saved.version ?? 1) : 0;
+}
+
 export async function readReviewFacts(
   ctx: QueryCtx,
   recordId: RecordId,
@@ -122,6 +131,7 @@ export async function readReviewFacts(
     readCheckIn(ctx, recordId, week, asOf),
   ]);
   return {
+    version: reviewVersion(saved),
     started: saved !== null,
     answers: saved?.answers ?? {},
     complete: saved?.complete ?? false,
@@ -139,24 +149,38 @@ export const readReview = internalQuery({
 });
 
 export const saveReview = internalMutation({
-  args: { ...turnFields, week: v.string(), answers, complete: v.boolean() },
-  returns: v.literal("saved"),
-  handler: async (ctx, { answers, week, complete, ...turn }) => {
+  args: {
+    ...turnFields,
+    week: v.string(),
+    answers,
+    complete: v.boolean(),
+    expectedVersion: v.number(),
+  },
+  returns: v.number(),
+  handler: async (
+    ctx,
+    { answers, week, complete, expectedVersion, ...turn },
+  ) => {
     const { record } = await running(ctx, turn);
     validate(answers, reviewTopics);
     const saved = await review(ctx, record._id, week);
+    if (reviewVersion(saved) !== expectedVersion)
+      throw new ConvexError("STALE_REVIEW");
     if (
       saved?.complete === complete &&
       answersUnchanged(saved.answers, answers)
     )
-      return "saved" as const;
+      return expectedVersion;
+    const version = expectedVersion + 1;
     if (saved)
       await ctx.db.patch("reviews", saved._id, {
+        version,
         complete,
         answers: { ...saved.answers, ...answers },
       });
     else
       await ctx.db.insert("reviews", {
+        version,
         recordId: record._id,
         week,
         answers,
@@ -164,7 +188,7 @@ export const saveReview = internalMutation({
       });
     await recomputeDue(ctx, record._id, Date.now());
     await recordChanged(ctx, record, { kind: "coachingFact", added: !saved });
-    return "saved" as const;
+    return version;
   },
 });
 
@@ -213,28 +237,27 @@ export const saveReflection = internalMutation({
 });
 
 export const readReflections = internalQuery({
-  args: { ...turnFields, week: v.string() },
-  returns: v.array(
+  args: { ...turnFields, week: v.string(), cursor: v.nullable(v.string()) },
+  returns: paginationResultValidator(
     v.object({
       date: v.string(),
       text: v.string(),
       activityId: v.optional(v.id("activities")),
     }),
   ),
-  handler: async (ctx, { week, ...turn }) => {
+  handler: async (ctx, { week, cursor, ...turn }) => {
     await running(ctx, turn);
-    const { start, end } = weekBounds(week);
-    const rows = await ctx.db
-      .query("reflections")
-      .withIndex("by_record_date", (q) =>
-        q.eq("recordId", turn.recordId).gte("date", start).lte("date", end),
-      )
-      .order("desc")
-      .take(20);
-    return rows.map(({ date, text, activityId }) => ({
-      date,
-      text,
-      activityId,
-    }));
+    const result = await reflectionsForWeek(ctx, turn.recordId, week).paginate({
+      numItems: 20,
+      cursor,
+    });
+    return {
+      ...result,
+      page: result.page.map(({ date, text, activityId }) => ({
+        date,
+        text,
+        activityId,
+      })),
+    };
   },
 });

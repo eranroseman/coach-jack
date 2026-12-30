@@ -44,8 +44,9 @@ export async function schedule(
   const today = localDateAt(now, timeZone);
   const date = Temporal.PlainDate.from(today);
   const monday = date.subtract({ days: date.dayOfWeek - 1 });
+  const nextMonday = monday.add({ weeks: 1 });
   // Revisit at the ISO boundary even if this week's plan has no remaining invitations.
-  nextDue = instant(monday.add({ weeks: 1 }), "00:00", timeZone);
+  nextDue = instant(nextMonday, "00:00", timeZone);
   let afterDue = nextDue;
 
   // The next ISO rollover rebuilds the index. Every postponement due before
@@ -58,6 +59,7 @@ export async function schedule(
       return scope === "coach" ? active : active.lte("postponedEnd", horizon);
     });
   const weeks = new Set([weekOf(today)]);
+  if (scope === "coach") weeks.add(weekOf(nextMonday.toString()));
   for await (const slot of postponed) weeks.add(weekOf(slot.date));
 
   async function add(identity: Identity, due: number, end: number) {

@@ -126,6 +126,48 @@ test("today follows midnight and zone changes until a date is chosen, then reset
   }
 });
 
+test("a correction after moving west allows the saved date but no other future date", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-21T06:30:00Z"));
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const correct = vi.fn().mockResolvedValue(undefined);
+  const initial = { type: "Walk", date: "2026-12-21", minutes: 20 };
+  const render = (timeZone: string) =>
+    act(async () =>
+      root.render(
+        <ActivityForm
+          timeZone={timeZone}
+          initial={initial}
+          correct={correct}
+          cancel={vi.fn()}
+        />,
+      ),
+    );
+  try {
+    await render("America/Chicago");
+    await render("America/Denver");
+    const date = container.querySelector<HTMLInputElement>('[name="date"]')!;
+    expect(date.value).toBe(initial.date);
+    expect(date.max).toBe("2026-12-21");
+    container.querySelector<HTMLInputElement>('[name="minutes"]')!.value = "25";
+    await act(async () => container.querySelector("button")!.click());
+    expect(correct).toHaveBeenCalledWith({ ...initial, minutes: 25 });
+    await act(async () => {
+      date.value = "2026-12-22";
+      date.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(date.max).toBe("2026-12-20");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.useRealTimers();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});
+
 test("keeps submit focused and announces an activity save through completion", async () => {
   const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);

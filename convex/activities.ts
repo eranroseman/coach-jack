@@ -1,7 +1,7 @@
 import { recomputeDue } from "./reminderSchedule";
 import { ConvexError, v, type Infer } from "convex/values";
 import type { Id } from "./_generated/dataModel";
-import { mutation, type MutationCtx } from "./_generated/server";
+import { mutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { assessOutcome, type PlannedId } from "./domain/outcomes";
 import { bumpWeeks, completedLink, plannedLink } from "./weekly";
 import { localDateAt, validateLocalDate, weekOf } from "./domain/calendar";
@@ -21,6 +21,19 @@ export const receiptValidator = v.object({
 export type ActivityId = Id<"activities">;
 export type ActivityDraft = Infer<typeof activityValidator>;
 export type ActivityReceipt = Infer<typeof receiptValidator>;
+
+export function activityReceipt(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  activityId: ActivityId,
+) {
+  return ctx.db
+    .query("activityReceipts")
+    .withIndex("by_record_activity", (q) =>
+      q.eq("recordId", recordId).eq("activityId", activityId),
+    )
+    .unique();
+}
 
 export function normalizeActivity(activity: ActivityDraft): ActivityDraft {
   if (
@@ -285,12 +298,7 @@ export const remove = mutation({
       activityId,
       expectedVersion,
     );
-    const receipt = await ctx.db
-      .query("activityReceipts")
-      .withIndex("by_record_activity", (q) =>
-        q.eq("recordId", recordId).eq("activityId", activityId),
-      )
-      .unique();
+    const receipt = await activityReceipt(ctx, recordId, activityId);
     if (!receipt) throw new ConvexError("ACTIVITY_RECEIPT_REQUIRED");
 
     await activityChanged(ctx, recordId, activityId, activity.date);

@@ -288,7 +288,9 @@ export const prepare = internalMutation({
 
     const fresh = due.filter((slot) => !slot.saved?.deliveryId);
     await ctx.db.patch("records", recordId, {
-      nextDue: pilot ? afterDue : now + 60 * minute,
+      nextDue: pilot
+        ? afterDue
+        : Math.min(afterDue ?? Infinity, now + 60 * minute),
     });
     if (!pilot || !fresh.length) return null;
     if (!env.RESEND_API_KEY || !env.SITE_URL || !env.REMINDER_FROM) {

@@ -89,29 +89,22 @@ export function assessOutcome(
       : incompatible;
   }
 
-  const ordinary = sameActivityType(completed.type, planned.type);
-  const fallback = planned.fallback;
-  const alternative =
-    fallback && sameActivityType(completed.type, fallback.type);
+  const target = link.basis === "fallback" ? planned.fallback : planned;
+  if (!target || !sameActivityType(completed.type, target.type))
+    return incompatible;
   if (
     link.basis === "fallback" &&
-    (!alternative || link.condition !== fallback.condition)
+    link.condition !== planned.fallback?.condition
   )
     return incompatible;
-  if (!ordinary && !alternative) return incompatible;
   if (completed.minutes === null)
     return { status: "unknown", reason: "untimed_attempt", activityId };
 
-  const agreedFallback =
-    alternative &&
-    link.basis === "fallback" &&
-    link.condition === fallback.condition;
   const matchingIntensity =
+    link.basis === "fallback" ||
     completed.intensity === undefined ||
     comparisonValue(completed.intensity) === comparisonValue(planned.intensity);
-  const qualifies = agreedFallback
-    ? completed.minutes >= fallback.minutes
-    : ordinary && matchingIntensity && completed.minutes >= planned.minutes;
+  const qualifies = matchingIntensity && completed.minutes >= target.minutes;
   return { status: qualifies ? "fulfilled" : "partial", activityId };
 }
 

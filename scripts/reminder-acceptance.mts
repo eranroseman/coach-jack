@@ -5,7 +5,7 @@ const day = 24 * 60 * minute;
 const roles = ["delivery", "revoked"] as const;
 type Role = (typeof roles)[number];
 type Schedule = { dueAt: number; weekday: number; time: string };
-type Mail = { subject: string; text: string | null };
+type Mail = { subject: string; text: string | null; createdAt: number };
 type Credentials = { username: string; password: string };
 type Observed = z.infer<typeof observation>;
 export type Fixture = { accountId: string; username: string; domain: string };
@@ -68,14 +68,15 @@ export function checkReminderConfig(
     .map(([name]) => name);
 }
 
+const weekday = (ms: number) => new Date(ms).getUTCDay() || 7;
+const weekEnd = (ms: number) => (Math.floor(ms / day) + 8 - weekday(ms)) * day;
+
 export function chooseReminderSchedule(
   nowMs: number,
 ): Record<Role, Schedule> | null {
   const delivery = Math.ceil(nowMs / minute) * minute + 3 * minute;
   const revoked = delivery + minute;
-  const weekday = (ms: number) => new Date(ms).getUTCDay() || 7;
-  const weekEnd = (Math.floor(nowMs / day) + 8 - weekday(nowMs)) * day;
-  if (revoked >= weekEnd) return null;
+  if (revoked >= weekEnd(nowMs)) return null;
 
   const schedule = (dueAt: number) => ({
     dueAt,
@@ -144,7 +145,11 @@ export function createReminderInbox(
         if (item.id !== id || !matches(item) || item.to.length !== 1)
           throw new Error("REMINDER_INBOX_UNAVAILABLE");
         details.set(id, item);
-        mail.push({ subject: item.subject, text: item.text });
+        mail.push({
+          subject: item.subject,
+          text: item.text,
+          createdAt: Date.parse(item.created_at),
+        });
       }
       return mail;
     },
@@ -361,14 +366,23 @@ async function inspectCase(
   const current = state.status === "fulfilled" ? state.value.current : null;
   const received = mail?.length ?? null;
   const revoked = role === "revoked";
-  const processedAt = (current?.nextDue ?? 0) - 60 * minute;
-  const recheckAt =
-    revoked &&
-    state.status === "fulfilled" &&
-    processedAt >= dueAt &&
-    processedAt <= state.value.observedAt
-      ? processedAt
-      : null;
+  let recheckAt: number | null = null;
+  if (revoked && state.status === "fulfilled" && current?.nextDue) {
+    const { observedAt } = state.value;
+    const processedAt = current.nextDue - 60 * minute;
+    if (processedAt >= dueAt && processedAt <= observedAt) {
+      recheckAt = processedAt;
+    } else if (
+      processedAt < dueAt &&
+      observedAt >= dueAt &&
+      current.nextDue === weekEnd(dueAt) &&
+      current.nextDue > observedAt + 5 * minute
+    ) {
+      // The weekly rollover caps the hourly recheck. Record when we saw it
+      // only if the cron's five-minute lease cannot explain this wake-up.
+      recheckAt = observedAt;
+    }
+  }
   const isReminder = ({ subject, text }: Mail) =>
     subject === "A reminder from Coach Jack" &&
     text === `Open Coach Jack when you're ready: ${options.baseUrl}`;
@@ -377,8 +391,11 @@ async function inspectCase(
       state.value.observedAt < dueAt &&
       state.value.current.acceptedRows > 0) ||
     (inbox.status === "fulfilled" &&
-      inbox.value.observedAt < dueAt &&
-      inbox.value.messages.some(isReminder));
+      inbox.value.messages.some(
+        (message) =>
+          isReminder(message) &&
+          (message.createdAt < dueAt || inbox.value.observedAt < dueAt),
+      ));
   let failure: CaseResult | undefined;
   if (current && (!current.active || current.admitted === revoked)) {
     failure = fail(
