@@ -50,6 +50,7 @@ const stage = z.enum([
   "plan-decisions-initial",
   "plan-decisions-first-substitution",
   "plan-decisions-second-substitution",
+  "stale-match-draft",
   "forty-five-minute-plan",
   "forty-five-minute-batch",
   "forty-five-minute-fallback",

@@ -723,21 +723,24 @@ test.describe("Plan decisions", () => {
     browser,
   }) => {
     test.setTimeout(300_000);
-    const first = await openPilot(browser, "decisions", true);
+    const planner = await openPilot(browser, "decisions", true);
     const second = await openPilot(browser, "decisions");
     const today = Temporal.Now.plainDateISO(timeZone).toString();
     const plan = await proposal(
-      first,
+      planner,
       `I want a regular midday break. Plan exactly one moderate 30-minute Walk after lunch on ${today}. No fallback. Show the card.`,
       /walk/i,
       30,
     );
     await applyPlanChange(plan);
+    const first = await freshChat(planner);
 
     const prepared = await send(
       first,
-      `On ${today} I completed 15 minutes of Dance and attempted my planned Walk for 10 minutes. Draft those two activities in that order, matching only the Walk to my plan.`,
+      `Read my current week first. On ${today} I completed 15 minutes of Dance and attempted my planned Walk for 10 minutes. Draft those two activities in that order, matching only the Walk to my plan.`,
       true,
+      undefined,
+      "stale-match-draft",
     );
     expect(prepared.calls).toEqual(["readWeek", "draftActivities"]);
     expect(claimsCompletedSave(prepared.reply)).toBe(false);

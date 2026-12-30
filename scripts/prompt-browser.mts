@@ -141,9 +141,6 @@ export class Scenario {
 
   async log(date: string, duration: number | null, type = "Walk") {
     await logFromForm(this.page, type, String(duration ?? ""), date);
-    await this.page
-      .getByRole("button", { name: "Close form", exact: true })
-      .click();
   }
 
   async send(message: string, route: Route = none, writes = 0, receipts = 0) {
