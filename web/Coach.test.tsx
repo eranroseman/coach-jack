@@ -711,7 +711,9 @@ test("a finished receipt keeps Send blocked until the activity draft arrives", a
   await updateView(() => pending.resolve(invitation));
   expect(container.querySelectorAll(".chat-turn")).toHaveLength(1);
   expect(editor()).toBeTruthy();
-  expect(container.textContent).toContain("discard the unsaved draft");
+  expect(container.textContent).toContain(
+    "A new activity report can replace this unsaved draft.",
+  );
   expect(submitButton.disabled).toBe(false);
 });
 
@@ -1097,14 +1099,16 @@ test("a changed match keeps the edited batch until explicit unlink", async () =>
   ]);
 });
 
-test("the warning precedes send and the next reservation retires the draft", async () => {
+test("the warning precedes send and a write reservation retires the draft", async () => {
   send.mockResolvedValueOnce({ draft, text: "Review.", receipts: [] });
   await render();
   await submit();
   const editor = () =>
     container.querySelector('[aria-label="Activity log draft"]');
   expect(editor()).toBeTruthy();
-  expect(container.textContent).toContain("discard the unsaved draft");
+  expect(container.textContent).toContain(
+    "A new activity report can replace this unsaved draft.",
+  );
   const pending = deferredReply();
   await submit("Another message");
   expect(editor()).toBeTruthy();
@@ -1118,6 +1122,70 @@ test("the warning precedes send and the next reservation retires the draft", asy
 const invitation = { draft, text: "Review.", receipts: [] };
 const editor = () =>
   container.querySelector('[aria-label="Activity log draft"]');
+
+test.each(["action", "subscription"])(
+  "a status turn preserves an edited draft when the %s arrives first",
+  async (first) => {
+    const snapshot = { state: "complete", receipts: [], preservesReview: true };
+    const status = { ...snapshot, text: "One earlier walk is saved." };
+    const pending = deferred<typeof status>();
+    send.mockResolvedValueOnce(invitation).mockReturnValueOnce(pending.promise);
+    confirm.mockResolvedValueOnce([saved]);
+    resume.mockResolvedValueOnce({ text: "Your updated week." });
+    await render();
+    await submit("Please log my most recent walk.");
+    const minutes = editor()!.querySelector<HTMLInputElement>(
+      'input[name="minutes"]',
+    )!;
+    await updateView(() => {
+      minutes.value = "25";
+      minutes.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await submit("Is my earlier walk in the record?");
+    if (first === "subscription") {
+      observed = { ...snapshot, state: "running" };
+      await render();
+      expect(editor()).not.toBeNull();
+      observed = snapshot;
+      await render();
+      expect(editor()).not.toBeNull();
+    }
+    await updateView(() => pending.resolve(status));
+    if (first === "action") {
+      observed = snapshot;
+      await render();
+    }
+
+    expect(container.textContent).toContain(status.text);
+    expect(
+      editor()?.querySelector<HTMLInputElement>('input[name="minutes"]')?.value,
+    ).toBe("25");
+    expect(confirm).not.toHaveBeenCalled();
+    await click("Save activity");
+    const { recordId, conversationId, turnId, messages } =
+      send.mock.calls[0][0];
+    expect(confirm).toHaveBeenCalledExactlyOnceWith({
+      recordId,
+      conversationId,
+      turnId,
+      activities: [{ ...draft.activities[0], minutes: 25 }],
+    });
+    expect(resume).toHaveBeenCalledExactlyOnceWith({
+      recordId,
+      conversationId,
+      turnId,
+      messages,
+      reads: draft.reads,
+    });
+    expect(editor()).toBeNull();
+    const [reviewTurn, statusTurn] = container.querySelectorAll(".chat-turn");
+    expect(reviewTurn.querySelector(".chat-receipt")?.textContent).toContain(
+      "25 minutes",
+    );
+    expect(reviewTurn.textContent).toContain("Your updated week.");
+    expect(statusTurn.querySelector(".chat-receipt")).toBeNull();
+  },
+);
 
 test("draft field errors explain what to correct when Save is disabled", async () => {
   send.mockResolvedValueOnce(invitation);
@@ -1326,6 +1394,37 @@ test("a stopped turn watches a late proposal for stale controls", async () => {
   observed = { ...completed, proposal: { ...proposal, state: "stale" } };
   await render();
   expect(container.textContent).toContain("The facts changed");
+  expect(container.querySelector(".proposal button")).toBeNull();
+});
+
+test("a status reply keeps the earlier proposal available for review", async () => {
+  const snapshot = { state: "complete", receipts: [], preservesReview: true };
+  const status = { ...snapshot, text: "One walk is saved." };
+  const pending = deferred<typeof status>();
+  send
+    .mockResolvedValueOnce({ ...reply, receipts: [] })
+    .mockReturnValueOnce(pending.promise);
+  await render();
+  await submit("Can we skip tomorrow's walk?");
+  await submit("Did my earlier walk get saved?");
+  observed = snapshot;
+  await render();
+  await updateView(() => pending.resolve(status));
+
+  expect(container.textContent).toContain(status.text);
+  expect(container.querySelector(".proposal button")).toBeTruthy();
+  expect(watch.mock.calls.at(-1)![0].proposal.args.turnId).toBe(
+    send.mock.calls[0][0].turnId,
+  );
+  observedProposal = {
+    state: "complete",
+    receipts: [],
+    proposal: { ...proposal, state: "stale" },
+  };
+  await render();
+  expect(
+    container.querySelector(".proposal [role=status]")?.textContent,
+  ).toContain("The facts changed");
   expect(container.querySelector(".proposal button")).toBeNull();
 });
 

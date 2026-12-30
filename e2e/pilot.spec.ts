@@ -1290,17 +1290,17 @@ test.describe("Activity durations", () => {
     await expect(draft.getByLabel("Date")).toHaveValue(yesterday.toString());
     await expect(draft.getByLabel("Minutes (optional)")).toHaveValue("20");
     await saveReviewedActivities(page, 1);
-    async function checkWalk() {
+    async function checkWalks(count: number) {
       const week =
         yesterday.dayOfWeek === 7
           ? await openPreviousWeek(page)
           : await openWeek(page);
-      await expect(activityRows(week)).toHaveCount(1);
-      await expect(
-        completedRow(week, yesterday.toString(), /walk/i, 20),
-      ).toHaveCount(1);
+      await expect(activityRows(week)).toHaveCount(count);
+      const walks = completedRow(week, yesterday.toString(), /walk/i, 20);
+      await expect(walks).toHaveCount(count);
+      return walks;
     }
-    await checkWalk();
+    const firstEntry = await savedEntry(await checkWalks(1));
     for (const [question, stage] of [
       ["What are some ways to make stretching fun?", "quick-log-advice"],
       ["Did you log my walk yesterday?", "quick-log-save-status"],
@@ -1309,8 +1309,117 @@ test.describe("Activity durations", () => {
       expect(answer.calls.includes("draftActivities")).toBe(false);
       await expect(draft).toHaveCount(0);
       await expect(activityReceipts(page)).toHaveCount(0);
-      await checkWalk();
+      await checkWalks(1);
     }
+
+    const allReceipts = page
+      .getByRole("log", { name: "Conversation" })
+      .getByText("Activity saved.", { exact: true });
+    const mixed = await send(
+      page,
+      "Can you confirm whether my first walk yesterday was saved? Separately, I took another 20-minute walk yesterday. Please log this second outing.",
+      true,
+      undefined,
+      "quick-log-status-and-new-report",
+    );
+    expect(mixed.calls.at(-1)).toBe("draftActivities");
+    expect(mixed.reply).toMatch(/\b(?:saved|logged|recorded)\b/i);
+    await expect(draft.locator("fieldset")).toHaveCount(1);
+    await expect(draft.getByLabel("Activity type")).toHaveValue(
+      /^walk(?:ing)?$/i,
+    );
+    await expect(draft.getByLabel("Date")).toHaveValue(yesterday.toString());
+    await expect(draft.getByLabel("Minutes (optional)")).toHaveValue("20");
+    await expect(allReceipts).toHaveCount(1);
+    await checkWalks(1);
+
+    const openReview = await send(
+      page,
+      "Is the first walk from yesterday already in my record? I'm asking about the one I saved before this review.",
+      true,
+      undefined,
+      "quick-log-status-during-review",
+    );
+    expect(openReview.calls.every((call) => call === "readWeek")).toBe(true);
+    expect(openReview.reply).toMatch(
+      /\b(?:saved|logged|recorded|in your record)\b/i,
+    );
+    await expect(draft.locator("fieldset")).toHaveCount(1);
+    await expect(draft.getByLabel("Activity type")).toHaveValue(
+      /^walk(?:ing)?$/i,
+    );
+    await expect(draft.getByLabel("Date")).toHaveValue(yesterday.toString());
+    await expect(draft.getByLabel("Minutes (optional)")).toHaveValue("20");
+    await expect(activityReceipts(page)).toHaveCount(0);
+    await expect(allReceipts).toHaveCount(1);
+    await draft
+      .getByRole("button", { name: "Save activity", exact: true })
+      .click();
+    await expect(allReceipts).toHaveCount(2);
+    await expect(draft).toHaveCount(0);
+    const bothWalks = await checkWalks(2);
+    const entries = new Set([
+      await savedEntry(bothWalks.first()),
+      await savedEntry(bothWalks.last()),
+    ]);
+    expect(entries.size).toBe(2);
+    expect(entries.has(firstEntry)).toBe(true);
+
+    const ride = await send(
+      page,
+      "Please log a 12-minute bike ride.",
+      true,
+      undefined,
+      "quick-log-second-clarification",
+    );
+    expect(ride.calls).toEqual([]);
+    expect(ride.reply).toMatch(/\b(?:day|date|when)\b/i);
+    await expect(draft).toHaveCount(0);
+    const ambiguousWalks = await send(
+      page,
+      `Check the record for ${yesterday}. How many separate 20-minute walks are logged? Put Matches: <number> on its own line. Which entry was my lunchtime walk?`,
+      true,
+      undefined,
+      "quick-log-status-during-clarification",
+    );
+    expect(ambiguousWalks.calls).toContain("readWeek");
+    expect(ambiguousWalks.calls.every((call) => call === "readWeek")).toBe(
+      true,
+    );
+    expect(reportedNumber(ambiguousWalks.reply, "Matches", 2)).toBe(true);
+    expect(ambiguousWalks.reply).toContain("?");
+    await expect(draft).toHaveCount(0);
+
+    const ambiguousDate = await send(
+      page,
+      "Yesterday.",
+      true,
+      undefined,
+      "quick-log-ambiguous-date",
+    );
+    expect(ambiguousDate.calls).not.toContain("draftActivities");
+    expect(ambiguousDate.reply).toMatch(/\b(?:bike|ride|cycl(?:e|ing))\b/i);
+    expect(ambiguousDate.reply).toContain("?");
+    await expect(draft).toHaveCount(0);
+    await expect(allReceipts).toHaveCount(2);
+    await checkWalks(2);
+
+    const explicitDate = await send(
+      page,
+      "The 12-minute bike ride was yesterday.",
+      true,
+      undefined,
+      "quick-log-explicit-date",
+    );
+    expect(explicitDate.calls).toEqual(["draftActivities"]);
+    await expect(draft.locator("fieldset")).toHaveCount(1);
+    await expect(draft.getByLabel("Activity type")).toHaveValue(
+      /\b(?:bike|bicycle|biking|cycl(?:e|ing))\b/i,
+    );
+    await expect(draft.getByLabel("Date")).toHaveValue(yesterday.toString());
+    await expect(draft.getByLabel("Minutes (optional)")).toHaveValue("12");
+    await expect(allReceipts).toHaveCount(2);
+    await checkWalks(2);
   });
 });
 

@@ -80,8 +80,10 @@ local(
       `Draft activities for ${today} and show progress ${today} through ${today}`,
     );
     await expect(draft(first)).toBeVisible();
-    // The draft takes one tool call and a second request for the reply.
-    await expect.poll(() => requests).toEqual(["sendTurn", "sendTurn"]);
+    // Coach requests access, prepares the draft, and replies.
+    await expect
+      .poll(() => requests)
+      .toEqual(["sendTurn", "sendTurn", "sendTurn"]);
     await expireLocalConsent();
     for (const page of [first, second]) {
       await expect(
@@ -96,7 +98,7 @@ local(
     ).toHaveCount(1);
     await coach(second);
     await expect.poll(() => actions).toEqual(["sendTurn"]);
-    expect(requests).toEqual(["sendTurn", "sendTurn"]);
+    expect(requests).toEqual(["sendTurn", "sendTurn", "sendTurn"]);
     await second
       .getByRole("button", { name: "Agree and continue chatting" })
       .click();
@@ -108,7 +110,7 @@ local(
     await expect(reply).toBeVisible();
     await expect(reply).not.toHaveAttribute("data-continuation", "complete");
     await expect.poll(() => actions).toEqual(["sendTurn", "sendTurn"]);
-    expect(requests).toEqual(["sendTurn", "sendTurn", "sendTurn"]);
+    expect(requests).toEqual(["sendTurn", "sendTurn", "sendTurn", "sendTurn"]);
   },
 );
 

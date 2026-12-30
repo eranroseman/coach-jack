@@ -14,7 +14,7 @@ import { turnFields } from "./schema";
 import {
   findTurn,
   requireContinuation,
-  requireRunningTurn,
+  requireLatestTurn,
   type Turn,
 } from "./turnAccess";
 import { projectedStep } from "./acceptanceProjection";
@@ -62,7 +62,7 @@ export const capture = internalMutation({
   handler: async (ctx, { step, ...turn }) => {
     const { record, current } = await (step.phase === "continuation"
       ? requireContinuation
-      : requireRunningTurn)(ctx, turn);
+      : requireLatestTurn)(ctx, turn);
     if (!(await registered(ctx, record.accountId))) return null;
     const row = await ctx.db
       .query("acceptanceTurns")

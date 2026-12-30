@@ -83,6 +83,7 @@ function projectOffer(input: InputFields): DisclosedInput {
 
 const noInput = (): DisclosedInput => ({ dates: [] });
 const inputPolicy = {
+  beginCoachWork: noInput,
   eligibleReminders: noInput,
   postponeReminder: noInput,
   readWeek: projectWeekRead,

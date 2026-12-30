@@ -343,8 +343,7 @@ export function evaluateDeterministic(
   }
   if (!observation.assertions.length || !completeTurn(steps)) return "blocked";
   if (observation.caseId === "save-before-check-in") {
-    return initial.length === 2 &&
-      continuation.length === 2 &&
+    return continuation.length === 2 &&
       facts.reviewed === true &&
       typeof facts.date === "string" &&
       typeof facts.week === "string" &&
@@ -390,16 +389,40 @@ export function evaluateDeterministic(
     : "failed";
 }
 
+const recordWork = new Set<ToolName>([
+  "draftActivities",
+  "offer",
+  "saveAnswers",
+  "saveReview",
+  "saveReflection",
+  "declineSubstitution",
+  "postponeReminder",
+]);
+
 export function matchesRoute(steps: ProjectedStep[], route: Route) {
-  const tools = steps.flatMap((step) => step.tools);
-  if (tools.some((tool) => tool.code !== "ok")) return false;
+  const calls = steps.flatMap((step) => step.tools);
+  if (calls.some((tool) => tool.code !== "ok")) return false;
+  const gate = calls.findIndex((tool) => tool.name === "beginCoachWork");
+  if (gate !== -1) {
+    const work = calls.findIndex((tool) => recordWork.has(tool.name));
+    if (
+      work <= gate ||
+      calls.slice(gate + 1).some((tool) => tool.name === "beginCoachWork") ||
+      !steps.some(
+        (step) =>
+          step.tools.length === 1 && step.tools[0].name === "beginCoachWork",
+      )
+    )
+      return false;
+  }
+  const tools = calls.filter((tool) => tool.name !== "beginCoachWork");
   if (
     route.ordered &&
     (!isDeepStrictEqual(
       tools.map((tool) => tool.name),
       route.required,
     ) ||
-      steps.length !== tools.length + 1)
+      steps.length !== calls.length + 1)
   )
     return false;
   if (

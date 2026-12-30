@@ -60,13 +60,12 @@ const progressRequest = new RegExp(`^Show progress ${dates}$`);
 
 function step({ messages, tools }: z.infer<typeof request>) {
   const last = messages.at(-1);
+  const user = messages.filter((message) => message.role === "user").at(-1);
   if (!last?.content) return;
-  // Each supported turn has at most one tool call, followed by its result.
-  const user = last.role === "tool" ? messages.at(-3) : last;
   if (user?.role !== "user" || !user.content) return;
   if (
     user.content === "Check consent" &&
-    messages.length === 2 &&
+    messages.filter((message) => message.role !== "system").length === 1 &&
     messages[0].role === "system"
   )
     return "Consent check complete.";
@@ -90,8 +89,10 @@ function step({ messages, tools }: z.infer<typeof request>) {
       return "Review the activity.";
     if (read && last.tool_call_id === "readProgress")
       return table(progress.parse(result));
-    return;
+    if (last.tool_call_id !== "beginCoachWork" || result.ready !== true) return;
   }
+  if (draft && names.includes("beginCoachWork"))
+    return { name: "beginCoachWork", args: { kind: "activityReport" } };
   if (draft && names.includes("draftActivities")) {
     return {
       name: "draftActivities",

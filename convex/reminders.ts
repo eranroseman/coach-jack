@@ -8,7 +8,7 @@ import {
   mutation,
   query,
 } from "./_generated/server";
-import { running } from "./turnAccess";
+import { reading, running } from "./turnAccess";
 import { localDateAt, weekOf } from "./domain/calendar";
 import { getPilotForUser } from "./pilot";
 import {
@@ -125,7 +125,7 @@ export const eligible = internalQuery({
     }),
   ),
   handler: async (ctx, turn) => {
-    const { record } = await running(ctx, turn);
+    const { record } = await reading(ctx, turn);
     const { slots } = await schedule(ctx, record, Date.now(), "coach");
     return slots
       .filter((slot) => !slot.saved?.deliveryId)

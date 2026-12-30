@@ -2,6 +2,7 @@ import { z } from "zod";
 
 const callSchema = z.object({
   name: z.enum([
+    "beginCoachWork",
     "readWeek",
     "offer",
     "readProgress",
@@ -84,6 +85,12 @@ const stage = z.enum([
   "quick-log-draft",
   "quick-log-advice",
   "quick-log-save-status",
+  "quick-log-status-and-new-report",
+  "quick-log-status-during-review",
+  "quick-log-second-clarification",
+  "quick-log-status-during-clarification",
+  "quick-log-ambiguous-date",
+  "quick-log-explicit-date",
 ]);
 export type DiagnosticStage = z.infer<typeof stage>;
 

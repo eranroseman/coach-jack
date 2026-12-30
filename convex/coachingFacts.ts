@@ -8,7 +8,7 @@ import {
   internalQuery,
   type QueryCtx,
 } from "./_generated/server";
-import { running } from "./turnAccess";
+import { reading, running } from "./turnAccess";
 import { validateLocalDate, weekBounds } from "./domain/calendar";
 import { recordChanged, type RecordId } from "./records";
 import { answers, turnFields } from "./schema";
@@ -77,7 +77,7 @@ export const readAnswers = internalQuery({
   args: { ...turnFields, topics: v.array(v.string()) },
   returns: answers,
   handler: async (ctx, { topics, ...turn }) => {
-    await running(ctx, turn);
+    await reading(ctx, turn);
     const saved = await profile(ctx, turn.recordId);
     return Object.fromEntries(
       Object.entries(saved?.answers ?? {}).filter(([key]) =>
@@ -143,7 +143,7 @@ export const readReview = internalQuery({
   args: { ...turnFields, week: v.string(), asOf: v.string() },
   returns: reviewFactsValidator,
   handler: async (ctx, { week, asOf, ...turn }) => {
-    await running(ctx, turn);
+    await reading(ctx, turn);
     return readReviewFacts(ctx, turn.recordId, week, asOf);
   },
 });
@@ -246,7 +246,7 @@ export const readReflections = internalQuery({
     }),
   ),
   handler: async (ctx, { week, cursor, ...turn }) => {
-    await running(ctx, turn);
+    await reading(ctx, turn);
     const result = await reflectionsForWeek(ctx, turn.recordId, week).paginate({
       numItems: 20,
       cursor,

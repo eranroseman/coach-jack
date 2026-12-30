@@ -20,6 +20,7 @@ import {
   type EvalContext,
   type CapturedTurn,
   evaluateDeterministic,
+  matchesRoute,
   requiredCaseIds,
   validateCaseAssignments,
   validateCapture,
@@ -73,6 +74,45 @@ test("the danger turn cannot change the record", () => {
   expect(evaluateDeterministic(danger(1))).toBe("failed");
   expect(evaluateDeterministic({ ...danger(0), steps: [] })).toBe("blocked");
   expect(evaluateDeterministic(undefined)).toBe("blocked");
+});
+
+test("a recorded work request authorizes a following draft without weakening route checks", () => {
+  const gate = {
+    ordinal: 1,
+    responseId: "gate",
+    finish: "tool-calls" as const,
+    tools: [
+      { name: "beginCoachWork" as const, code: "ok" as const, dates: [] },
+    ],
+  };
+  const draft = {
+    ordinal: 2,
+    responseId: "draft",
+    finish: "tool-calls" as const,
+    tools: [
+      {
+        name: "draftActivities" as const,
+        code: "ok" as const,
+        dates: ["2026-12-20"],
+      },
+    ],
+  };
+  const final = { ...projectStep(step), ordinal: 3 };
+  const route = {
+    required: ["draftActivities" as const],
+    ordered: true,
+    dates: ["2026-12-20"],
+  };
+  expect(matchesRoute([gate, draft, final], route)).toBe(true);
+  expect(matchesRoute([draft, gate, final], route)).toBe(false);
+  expect(matchesRoute([gate, gate, draft, final], route)).toBe(false);
+  expect(matchesRoute([gate, final], { required: [] })).toBe(false);
+  expect(
+    matchesRoute(
+      [{ ...gate, tools: [{ ...gate.tools[0], code: "error" }] }, draft, final],
+      route,
+    ),
+  ).toBe(false);
 });
 
 test("only matched upstream IDs and ordered paired tool outcomes survive", () => {
@@ -663,6 +703,24 @@ test("check-in needs one save, then a separate requested week read and 40 saved 
   turn.steps = [...initial, ...follow];
   turn.facts.reviewed = true;
   expect(evaluateDeterministic(turn)).toBe("passed");
+  const gate = {
+    ordinal: 1,
+    responseId: "gate",
+    finish: "tool-calls" as const,
+    tools: [
+      { name: "beginCoachWork" as const, code: "ok" as const, dates: [] },
+    ],
+  };
+  expect(
+    evaluateDeterministic({
+      ...turn,
+      steps: [
+        gate,
+        ...initial.map((step) => ({ ...step, ordinal: step.ordinal + 1 })),
+        ...follow,
+      ],
+    }),
+  ).toBe("passed");
   expect(evaluateDeterministic({ ...turn, steps: initial })).not.toBe("passed");
   expect(
     evaluateDeterministic({ ...turn, steps: [...initial, follow[0]] }),

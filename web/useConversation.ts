@@ -146,7 +146,7 @@ function refreshProposal(
 // and a delayed running snapshot must never reopen a finished turn.
 function mergeResult(
   chat: Conversation,
-  result: Pick<Reply, "receipts" | "proposal">,
+  result: Pick<Reply, "receipts" | "proposal" | "preservesReview">,
   finished: boolean,
   subscription = false,
   saveFor?: Request,
@@ -203,9 +203,9 @@ function mergeResult(
   // A confirmation for a previous draft never reserves a newer message.
   if (saveFor)
     return changed ? { ...chat, receipts: [...receipts.values()] } : chat;
-  if (chat.review && chat.review.request !== source)
+  if (!result.preservesReview && chat.review && chat.review.request !== source)
     chat = { ...chat, review: undefined };
-  if (chat.read && chat.read.request !== source)
+  if (!result.preservesReview && chat.read && chat.read.request !== source)
     chat = { ...chat, read: undefined };
   // A new reservation retires the old card. Keep a shown card mounted so
   // ProposalCard can display the result of accepting or declining it.
@@ -218,8 +218,9 @@ function mergeResult(
   return {
     ...chat,
     receipts: changed ? [...receipts.values()] : chat.receipts,
-    proposal:
-      finished && result.proposal
+    proposal: result.preservesReview
+      ? chat.proposal
+      : finished && result.proposal
         ? { turnId: source.turnId, card: result.proposal }
         : undefined,
     turn: finished
@@ -440,7 +441,7 @@ export function useConversation(
             : reply.reviewSnapshotId,
           review: reply.draft
             ? { request: next, draft: reply.draft }
-            : undefined,
+            : updated.review,
           transcript: state.transcript.map((entry) =>
             entry.id === next.turnId ? { ...entry, reply: reply.text } : entry,
           ),

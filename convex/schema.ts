@@ -231,6 +231,7 @@ export default defineSchema({
     current: v.boolean(),
     consentVersion: v.optional(v.number()),
     sequence: v.optional(v.number()),
+    readOnly: v.optional(v.literal(true)),
     state: v.optional(turnState),
     reservationDate: v.optional(v.string()),
     reviewSnapshot: v.optional(
@@ -250,7 +251,8 @@ export default defineSchema({
     proposalId: v.optional(v.id("proposals")),
   })
     .index("by_turn", ["recordId", "conversationId", "turnId"])
-    .index("by_current", ["recordId", "conversationId", "current"]),
+    .index("by_current", ["recordId", "conversationId", "current"])
+    .index("by_sequence", ["recordId", "conversationId", "sequence"]),
   proposals: defineTable({
     ...turnFields,
     change: planChange,

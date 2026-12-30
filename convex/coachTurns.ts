@@ -7,6 +7,7 @@ import {
   internalQuery,
   mutation,
   query,
+  type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
 import {
@@ -50,8 +51,10 @@ import {
 } from "./schema";
 import {
   findTurn,
+  latestTurn,
+  reading,
   requireContinuation,
-  requireRunningTurn,
+  requireLatestTurn,
   running,
   type Turn,
 } from "./turnAccess";
@@ -244,7 +247,38 @@ export type ActivityLogDraft = {
 };
 
 const receipts = v.array(receiptValidator);
-const snapshot = { receipts, proposal: v.optional(proposalValidator) };
+const snapshot = {
+  receipts,
+  proposal: v.optional(proposalValidator),
+  preservesReview: v.optional(v.literal(true)),
+};
+
+function reviewTurn(ctx: QueryCtx, { recordId, conversationId }: Turn) {
+  return ctx.db
+    .query("coachTurns")
+    .withIndex("by_current", (q) =>
+      q
+        .eq("recordId", recordId)
+        .eq("conversationId", conversationId)
+        .eq("current", true),
+    )
+    .unique();
+}
+
+async function retireReview(
+  ctx: MutationCtx,
+  record: Doc<"records">,
+  previous: Doc<"coachTurns">,
+) {
+  await ctx.db.patch("coachTurns", previous._id, {
+    current: false,
+    reviewSnapshot: undefined,
+    continuationDigest: undefined,
+    declineReceipts: undefined,
+    state: previous.state === "running" ? "failed" : previous.state,
+  });
+  await retire(ctx, record, previous);
+}
 
 async function recover(
   ctx: QueryCtx,
@@ -266,9 +300,13 @@ async function result(ctx: QueryCtx, turn: Doc<"coachTurns">) {
   const terminal = turn.state === "complete" || turn.state === "failed";
   const proposal =
     turn.current && terminal && (await pendingProposal(ctx, turn));
+  const existing = turn.readOnly && (await reviewTurn(ctx, turn));
   return {
     receipts: await recover(ctx, turn),
     ...(proposal ? { proposal } : {}),
+    ...(existing && (existing.draftOffered || existing.proposalId)
+      ? { preservesReview: true as const }
+      : {}),
   };
 }
 
@@ -306,6 +344,7 @@ export const reserve = internalMutation({
     consentVersion: v.number(),
     sequence: v.number(),
     reviewSnapshotId: v.optional(v.string()),
+    readOnly: v.optional(v.literal(true)),
   },
   returns: v.union(
     v.object({
@@ -324,7 +363,7 @@ export const reserve = internalMutation({
   ),
   handler: async (
     ctx,
-    { consentVersion, sequence, reviewSnapshotId, ...turn },
+    { consentVersion, sequence, reviewSnapshotId, readOnly, ...turn },
   ) => {
     const { recordId, conversationId, turnId } = turn;
     const record = await requireActiveRecord(ctx, recordId);
@@ -336,36 +375,21 @@ export const reserve = internalMutation({
     ) {
       throw new ConvexError("INVALID_TURN");
     }
+    const previous = await latestTurn(ctx, turn);
     const seen = await findTurn(ctx, turn);
     if (seen) {
-      if (!seen.current) throw new ConvexError("STALE_TURN");
+      if (previous?._id !== seen._id || (!seen.current && !seen.readOnly))
+        throw new ConvexError("STALE_TURN");
       if (!seen.state) throw new ConvexError("TURN_CLOSED");
       return { state: seen.state, result: await result(ctx, seen) };
     }
 
     const selection = requireConsent(record, consentVersion);
-    const previous = await ctx.db
-      .query("coachTurns")
-      .withIndex("by_current", (q) =>
-        q
-          .eq("recordId", recordId)
-          .eq("conversationId", conversationId)
-          .eq("current", true),
-      )
-      .unique();
-    if (previous) {
-      // A stopped request can reach reservation after a later message in the same tab.
-      if (sequence <= (previous.sequence ?? 0))
-        throw new ConvexError("STALE_TURN");
-      await ctx.db.patch("coachTurns", previous._id, {
-        current: false,
-        reviewSnapshot: undefined,
-        continuationDigest: undefined,
-        declineReceipts: undefined,
-        state: previous.state === "running" ? "failed" : previous.state,
-      });
-      await retire(ctx, record, previous);
-    }
+    // A stopped request can reach the server after a later message in the tab.
+    if (sequence <= (previous?.sequence ?? 0))
+      throw new ConvexError("STALE_TURN");
+    const review = previous?.current ? previous : await reviewTurn(ctx, turn);
+    if (!readOnly && review) await retireReview(ctx, record, review);
     const activation = await currentPromptActivation(ctx);
     const prompt =
       activation && sameSelection(activation.selection, selection)
@@ -383,11 +407,13 @@ export const reserve = internalMutation({
       prompt?.revisionId,
     );
     const today = localDateAt(Date.now(), record.timeZone);
-    const acknowledged =
-      previous?.consentVersion === consentVersion &&
-      previous.reviewSnapshot?.id === reviewSnapshotId
-        ? previous.reviewSnapshot
-        : undefined;
+    // A continuation can add facts to the older review after a status reply.
+    const acknowledged = [previous, review].find(
+      (row) =>
+        row?.consentVersion === consentVersion &&
+        row.reviewSnapshot?.id === reviewSnapshotId &&
+        row.reviewSnapshot,
+    )?.reviewSnapshot;
     const id = await ctx.db.insert("coachTurns", {
       reservationDate: today,
       ...turn,
@@ -395,7 +421,8 @@ export const reserve = internalMutation({
       promptRevisionId: prompt?.revisionId,
       consentVersion,
       sequence,
-      current: true,
+      current: !readOnly,
+      readOnly,
       state: "running",
     });
     // Convex runtime actions can execute for up to 30 minutes.
@@ -408,6 +435,23 @@ export const reserve = internalMutation({
       prompt,
       reviewVersions: acknowledged?.versions,
     };
+  },
+});
+
+export const grantWork = internalMutation({
+  args: turnFields,
+  returns: v.null(),
+  handler: async (ctx, turn) => {
+    const { record, current } = await requireLatestTurn(ctx, turn);
+    requireConsent(record, current.consentVersion);
+    const previous = await reviewTurn(ctx, turn);
+    if (!current.readOnly) throw new ConvexError("TURN_CLOSED");
+    if (previous) await retireReview(ctx, record, previous);
+    await ctx.db.patch("coachTurns", current._id, {
+      current: true,
+      readOnly: undefined,
+    });
+    return null;
   },
 });
 
@@ -428,7 +472,7 @@ export const expire = internalMutation({
 export const checkAccess = internalQuery({
   args: turnFields,
   returns: modelSelection,
-  handler: async (ctx, turn) => (await running(ctx, turn)).selection,
+  handler: async (ctx, turn) => (await reading(ctx, turn)).selection,
 });
 
 export const finish = internalMutation({
@@ -448,11 +492,14 @@ export const finish = internalMutation({
     ctx,
     { failed, draftOffered, continuation, reviewVersions, ...turn },
   ) => {
-    const { record, current } = await requireRunningTurn(ctx, turn);
+    const { record, current } = await requireLatestTurn(ctx, turn);
     const interrupted = acceptedVersion(record) !== current.consentVersion;
     const state = failed || interrupted ? "failed" : "complete";
     const offered =
-      state === "complete" && !current.proposalId && !current.activityIds
+      state === "complete" &&
+      current.current &&
+      !current.proposalId &&
+      !current.activityIds
         ? draftOffered
         : undefined;
     if (offered && continuation) validateReads(continuation.reads);
@@ -483,7 +530,7 @@ export const week = internalQuery({
   args: { ...turnFields, week: v.string(), asOf: v.string() },
   returns: coachWeekValidator,
   handler: async (ctx, { week, asOf, ...turn }) => {
-    await running(ctx, turn);
+    await reading(ctx, turn);
     return readCoachWeek(ctx, turn.recordId, week, asOf);
   },
 });
@@ -498,7 +545,7 @@ export const progress = internalQuery({
   },
   returns: coachProgressValidator,
   handler: async (ctx, { start, end, includePlanAdherence, asOf, ...turn }) => {
-    await running(ctx, turn);
+    await reading(ctx, turn);
     return readCoachProgress(
       ctx,
       turn.recordId,

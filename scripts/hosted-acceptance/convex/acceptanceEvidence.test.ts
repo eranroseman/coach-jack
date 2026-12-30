@@ -132,7 +132,7 @@ test("real SDK preserves replies and privately projects registered progress read
         turnId: args.turnId,
         step,
       }),
-    ).rejects.toThrow("TURN_CLOSED");
+    ).rejects.toThrow("STALE_TURN");
     expect(await t.query(evidence.read, { accountId: aliceId })).toEqual(rows);
   }
 
@@ -255,17 +255,23 @@ test("a malformed draft call is visible after correction and writes no activity"
       .fn()
       .mockResolvedValueOnce(
         completion(1, {
-          name: "draftActivities",
-          input: { activities: [{ ...activity, minutes: "10" }] },
+          name: "beginCoachWork",
+          input: { kind: "activityReport" },
         }),
       )
       .mockResolvedValueOnce(
         completion(2, {
           name: "draftActivities",
+          input: { activities: [{ ...activity, minutes: "10" }] },
+        }),
+      )
+      .mockResolvedValueOnce(
+        completion(3, {
+          name: "draftActivities",
           input: { activities: [{ ...activity, minutes: 10 }] },
         }),
       )
-      .mockResolvedValueOnce(completion(3)),
+      .mockResolvedValueOnce(completion(4)),
   );
   const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
   try {
@@ -313,6 +319,15 @@ test("consent witness and cleanup are scoped to the registered account and captu
       .fn()
       .mockResolvedValueOnce(
         completion(1, {
+          name: "beginCoachWork",
+          input: {
+            kind: "activityReport",
+            statusAnswer: "private-fixture-sentinel",
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        completion(2, {
           name: "draftActivities",
           input: {
             activities: [{ type: "Walk", date: "2026-12-16", minutes: 10 }],
@@ -320,7 +335,7 @@ test("consent witness and cleanup are scoped to the registered account and captu
           },
         }),
       )
-      .mockResolvedValueOnce(completion(2)),
+      .mockResolvedValueOnce(completion(3)),
   );
   const key = {
     recordId: aliceRecord,
@@ -336,6 +351,21 @@ test("consent witness and cleanup are scoped to the registered account and captu
     recordId: aliceRecord,
   });
   expect(response.draft?.reads).toHaveLength(1);
+  const [capture] = await t.query(evidence.read, { accountId: aliceId });
+  expect(capture.steps).toMatchObject([
+    {
+      ordinal: 1,
+      responseId: "upstream-1",
+      tools: [{ name: "beginCoachWork", code: "ok", dates: [] }],
+    },
+    {
+      ordinal: 2,
+      responseId: "upstream-2",
+      tools: [{ name: "draftActivities", code: "ok", dates: ["2026-12-16"] }],
+    },
+    { ordinal: 3, responseId: "upstream-3", tools: [] },
+  ]);
+  expect(JSON.stringify(capture)).not.toContain("private-fixture-sentinel");
   expect(await t.query(evidence.pendingConsentRead, bound)).toBe(true);
   await expect(
     t.query(evidence.pendingConsentRead, { ...bound, recordId: bobRecord }),

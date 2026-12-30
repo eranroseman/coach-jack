@@ -25,48 +25,90 @@ type Step =
   | string
   | { content: string; finish: "length" }
   | { name: string; args: object; content?: string };
-function script(...steps: Step[]) {
+function scriptedCompletion(step: Step, id: string) {
+  const message =
+    typeof step === "string" || "finish" in step
+      ? { content: typeof step === "string" ? step : step.content }
+      : {
+          content: step.content ?? null,
+          tool_calls: [
+            {
+              type: "function",
+              id,
+              function: {
+                name: step.name,
+                arguments: JSON.stringify(step.args),
+              },
+            },
+          ],
+        };
+  return Response.json({
+    id: "private-gateway-id",
+    model: "fake",
+    created: 0,
+    object: "chat.completion",
+    choices: [
+      {
+        index: 0,
+        message: { role: "assistant", ...message },
+        finish_reason:
+          typeof step === "string"
+            ? "stop"
+            : "finish" in step
+              ? step.finish
+              : "tool_calls",
+      },
+    ],
+  });
+}
+
+const recordWrites = new Set([
+  "offer",
+  "saveAnswers",
+  "saveReflection",
+  "saveReview",
+  "declineSubstitution",
+  "postponeReminder",
+]);
+
+function scriptGateway(automaticGate: boolean, ...steps: Step[]) {
   vi.stubEnv("KILO_API_KEY", "fictional-key");
   const fetch = vi.fn(async (_url: string, _init: RequestInit) => {
     const step = steps.shift();
     if (!step) throw new Error("private gateway failure");
-    const message =
-      typeof step === "string" || "finish" in step
-        ? { content: typeof step === "string" ? step : step.content }
-        : {
-            content: step.content ?? null,
-            tool_calls: [
-              {
-                type: "function",
-                id: "call-" + steps.length,
-                function: {
-                  name: step.name,
-                  arguments: JSON.stringify(step.args),
-                },
-              },
-            ],
-          };
-    return Response.json({
-      id: "private-gateway-id",
-      model: "fake",
-      created: 0,
-      object: "chat.completion",
-      choices: [
-        {
-          index: 0,
-          message: { role: "assistant", ...message },
-          finish_reason:
-            typeof step === "string"
-              ? "stop"
-              : "finish" in step
-                ? step.finish
-                : "tool_calls",
-        },
-      ],
-    });
+    return scriptedCompletion(step, `call-${steps.length}`);
   });
-  vi.stubGlobal("fetch", fetch);
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    const next = steps[0];
+    if (automaticGate && typeof next === "object" && "name" in next) {
+      const { tools = [] } = JSON.parse(String(init.body));
+      const names = tools.map(
+        (item: { function: { name: string } }) => item.function.name,
+      );
+      const kind =
+        next.name === "draftActivities"
+          ? "activityReport"
+          : recordWrites.has(next.name)
+            ? "recordUpdate"
+            : undefined;
+      if (
+        kind &&
+        names.includes("beginCoachWork") &&
+        !names.includes(next.name)
+      ) {
+        return scriptedCompletion(
+          { name: "beginCoachWork", args: { kind } },
+          `gate-${steps.length}`,
+        );
+      }
+    }
+    return fetch(url, init);
+  });
   return fetch;
+}
+
+function script(...steps: Step[]) {
+  return scriptGateway(true, ...steps);
 }
 
 async function setup(model = "", initialPrompt?: string | null) {
@@ -163,6 +205,148 @@ test("an unanswered draft expires on reservation and an identical later outing i
   const [two] = await alice.mutation(save, { ...other, ...log.args });
   expect(one.activityId).not.toBe(two.activityId);
   expect(await alice.mutation(save, { ...next, ...log.args })).toEqual([one]);
+});
+
+test("a status-only reply leaves the earlier activity draft available to save", async () => {
+  const { alice, send, t, turn } = await setup();
+  const status = { ...turn, turnId: "status" };
+  script(log, "Review.");
+  expect((await send()).draft?.activities).toEqual([walk]);
+
+  script("The walk is still awaiting your review.");
+  expect(await send("Did the Sunday walk get saved?", status)).toMatchObject({
+    text: "The walk is still awaiting your review.",
+    receipts: [],
+  });
+  expect(await t.run(({ db }) => db.query("activities").collect())).toEqual([]);
+  await expect(
+    alice.mutation(api.coachTurns.confirmActivities, { ...turn, ...log.args }),
+  ).resolves.toEqual([{ activityId: expect.any(String), status: "saved" }]);
+});
+
+test("the first step cannot open a draft when the model calls the draft tool on a saved-status question", async () => {
+  const { alice, send, t, turn } = await setup();
+  const status = { ...turn, turnId: "status" };
+  script(log, "Review.");
+  expect((await send()).draft?.activities).toEqual([walk]);
+  const prior = await alice.mutation(api.coachTurns.confirmActivities, {
+    ...turn,
+    ...log.args,
+  });
+
+  const fetch = scriptGateway(false, log, "Review.");
+  const reply = await send("Did the Sunday walk get saved?", status);
+  expect(reply.draft).toBeUndefined();
+  const { tools } = JSON.parse(String(fetch.mock.calls[0][1].body));
+  expect(
+    tools.map((item: { function: { name: string } }) => item.function.name),
+  ).not.toContain("draftActivities");
+  expect(
+    await t.run(({ db }) => db.query("activities").collect()),
+  ).toHaveLength(1);
+  expect((await alice.query(api.coachTurns.receipt, turn))?.receipts).toEqual(
+    prior,
+  );
+});
+
+test("Coach can answer save status and prepare a separate report from one message", async () => {
+  const { alice, t, turn, send } = await setup();
+  const prior = await alice.mutation(api.activities.log, {
+    recordId: turn.recordId,
+    submissionId: "first-outing",
+    activity: walk,
+  });
+  const answer = "Your earlier Sunday walk is saved.";
+  scriptGateway(
+    false,
+    summary,
+    {
+      name: "beginCoachWork",
+      args: { kind: "activityReport", statusAnswer: answer },
+    },
+    log,
+    "Review.",
+  );
+  const reply = await send(
+    "Did my Sunday walk get saved? I took another walk that Sunday.",
+  );
+  expect(reply.text).toContain(answer);
+  expect(reply.draft?.activities).toEqual([walk]);
+  expect(reply.receipts).toEqual([]);
+  const saved = await alice.mutation(api.coachTurns.confirmActivities, {
+    ...turn,
+    ...log.args,
+  });
+  expect(saved[0].activityId).not.toBe(prior.activityId);
+  expect(
+    await t.run(({ db }) => db.query("activities").collect()),
+  ).toHaveLength(2);
+});
+
+test("a later status reply prevents an older model step from superseding the open review", async () => {
+  const { alice, turn, send } = await setup();
+  script(log, "Review.");
+  expect((await send()).draft?.activities).toEqual([walk]);
+  const fetch = scriptGateway(
+    false,
+    { name: "beginCoachWork", args: { kind: "activityReport" } },
+    "Your walk is still in review.",
+    log,
+    "Review.",
+  );
+  const next = fetch.getMockImplementation()!;
+  fetch.mockImplementationOnce(async (...args) => {
+    const older = await next(...args);
+    const status = await alice.action(api.coach.sendTurn, {
+      ...turn,
+      sequence: 3,
+      turnId: "status",
+      consentVersion: 1,
+      messages: [{ role: "user", content: "Did my walk get saved?" }],
+    });
+    expect(status.text).toBe("Your walk is still in review.");
+    return older;
+  });
+  const superseded = send("I also walked Sunday.", {
+    ...turn,
+    turnId: "older",
+  });
+  await expect(superseded).rejects.toThrow("STALE_TURN");
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await expect(
+    alice.mutation(api.coachTurns.confirmActivities, { ...turn, ...log.args }),
+  ).resolves.toEqual([{ activityId: expect.any(String), status: "saved" }]);
+});
+
+test("consent is checked again before granting draft access", async () => {
+  const { alice, aliceId, t, turn, send } = await setup();
+  script(log, "Review.");
+  expect((await send()).draft?.activities).toEqual([walk]);
+  const fetch = scriptGateway(false, {
+    name: "beginCoachWork",
+    args: { kind: "activityReport" },
+  });
+  const next = fetch.getMockImplementation()!;
+  fetch.mockImplementationOnce(async (...args) => {
+    vi.stubEnv("COACH_MODEL", "renewed-model");
+    const other = t.withIdentity({ subject: aliceId });
+    const { selection } = await other.query(api.records.current);
+    await other.mutation(api.records.renewConsent, {
+      recordId: turn.recordId,
+      selection,
+    });
+    return next(...args);
+  });
+  const reply = await send("I also walked Sunday.", {
+    ...turn,
+    turnId: "second",
+  });
+  expect(reply.interrupted).toBe(true);
+  expect(reply.draft).toBeUndefined();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await expect(
+    alice.mutation(api.coachTurns.confirmActivities, { ...turn, ...log.args }),
+  ).resolves.toEqual([{ activityId: expect.any(String), status: "saved" }]);
 });
 
 test("a draft, publish and rollback apply at the next new turn", async () => {
@@ -441,10 +625,10 @@ test.for(["readWeek", "readReview"] as const)(
   },
 );
 
-test("initial tools describe how to defer progress and check-in reads until after review", async () => {
+test("activity reporting tools describe how to defer progress and check-in reads until after review", async () => {
   const { send } = await setup();
-  const fetch = script("Ready.");
-  await send("How does activity review work?");
+  const fetch = script(log, "Review.");
+  await send("I walked Sunday.");
   const { tools } = JSON.parse(String(fetch.mock.calls[0][1].body));
   const definition = (name: string) =>
     tools.find(
@@ -1280,9 +1464,9 @@ test("a route change guards in-flight offers and answers", async () => {
   expect(JSON.parse(String(fresh.mock.calls[0][1].body)).model).toBe(
     "new-model",
   );
-  expect(
-    (await alice.query(api.coachTurns.receipt, turn))?.proposal,
-  ).toBeUndefined();
+  expect((await alice.query(api.coachTurns.receipt, turn))?.proposal).toEqual(
+    result.proposal,
+  );
 });
 
 test("a prompt evaluated with other providers cannot start inference", async () => {
@@ -1643,7 +1827,9 @@ test("the coach postpones a specific invitation with the active turn", async () 
     );
     await send("Postpone my check-in reminder until 10 this morning.");
     expect(
-      JSON.parse(String(fetch.mock.calls[1][1].body)).messages.at(-1).content,
+      JSON.parse(String(fetch.mock.calls[1][1].body)).messages.find(
+        (message: { role: string }) => message.role === "tool",
+      ).content,
     ).toContain(occurrenceId);
     const next = { ...turn, turnId: "next" };
     await alice.mutation(internal.coachTurns.reserve, {
@@ -1762,10 +1948,13 @@ test("a due weekly check-in stays out of quick log and barrier turns and moves o
     );
     expect(reminderToolNames).toEqual([
       "eligibleReminders",
+      "beginCoachWork",
       "postponeReminder",
     ]);
     const eligibleToolResult = JSON.parse(
-      JSON.parse(String(fetch.mock.calls[1][1].body)).messages.at(-1).content,
+      JSON.parse(String(fetch.mock.calls[1][1].body)).messages.find(
+        (message: { role: string }) => message.role === "tool",
+      ).content,
     );
     expect(eligibleToolResult).toContainEqual({
       occurrenceId,
@@ -1937,8 +2126,11 @@ test("an abandoned running turn expires and reveals its proposal after access re
 
 test("the gateway receives explicit profile and review answer names", async () => {
   const { send } = await setup();
-  const fetch = script("Hello");
-  await send();
+  const fetch = script(
+    { name: "saveAnswers", args: { answers: { goal: "Walk regularly" } } },
+    "Updated.",
+  );
+  await send("My goal is to walk regularly.");
   const request = JSON.parse(String(fetch.mock.calls[0][1].body));
   const tools = request.tools as Array<{
     function: {

@@ -21,17 +21,37 @@ export function findTurn(
     .unique();
 }
 
+export function latestTurn(ctx: QueryCtx, { recordId, conversationId }: Turn) {
+  return ctx.db
+    .query("coachTurns")
+    .withIndex("by_sequence", (q) =>
+      q.eq("recordId", recordId).eq("conversationId", conversationId),
+    )
+    .order("desc")
+    .first();
+}
+
 // Finishing remains possible after a consent change. Inference and tools do not.
-export async function requireRunningTurn(ctx: QueryCtx, turn: Turn) {
+export async function requireLatestTurn(ctx: QueryCtx, turn: Turn) {
   const record = await requireActiveRecord(ctx, turn.recordId);
-  const current = await findTurn(ctx, turn);
-  if (!current?.current) throw new ConvexError("STALE_TURN");
+  const current = await latestTurn(ctx, turn);
+  if (
+    current?.turnId !== turn.turnId ||
+    (!current.current && !current.readOnly)
+  )
+    throw new ConvexError("STALE_TURN");
   if (current.state !== "running") throw new ConvexError("TURN_CLOSED");
   return { record, current };
 }
 
+export async function reading(ctx: QueryCtx, turn: Turn) {
+  const { record, current } = await requireLatestTurn(ctx, turn);
+  return { record, selection: requireConsent(record, current.consentVersion) };
+}
+
 export async function running(ctx: QueryCtx, turn: Turn) {
-  const { record, current } = await requireRunningTurn(ctx, turn);
+  const { record, current } = await requireLatestTurn(ctx, turn);
+  if (!current.current) throw new ConvexError("STALE_TURN");
   return {
     record,
     current,

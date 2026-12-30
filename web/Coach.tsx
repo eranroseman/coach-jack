@@ -543,12 +543,12 @@ function Conversation({
           )}
           {pendingProposal && (
             <p id="proposal-warning" className="muted">
-              Sending another message closes this pending proposal.
+              A new request to change the record can close this proposal.
             </p>
           )}
           {chat.draft && (
             <p id="draft-warning" className="muted">
-              Sending another message will discard the unsaved draft.
+              A new activity report can replace this unsaved draft.
             </p>
           )}
           <button type="submit" disabled={chat.busy}>
