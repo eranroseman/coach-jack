@@ -57,6 +57,9 @@ One or more completed activities the person can review, correct or remove before
 A message confirming that a completed activity was logged or removed.
 _Avoid_: Activity receipt
 
+**Activity log status question**:
+A question about whether a completed activity has been logged in the coaching record.
+
 **Ordinary attempt**:
 A completed activity of the planned type that the person identifies as an attempt at that planned activity. For example, a 10-minute walk can be an ordinary attempt at a planned 30-minute walk.
 
