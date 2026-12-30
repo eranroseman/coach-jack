@@ -18,14 +18,15 @@ import {
 } from "./prompt-case-coverage.mts";
 import {
   validateCaseAssignments,
+  validateCapture,
   type PromptObservation,
   type CapturedTurn,
 } from "./prompt-evals.mts";
 import {
   approvedPolicy,
-  lookupRoutes,
+  type RouteReaders,
+  readRouteFeeds,
   verifyObservedRoutes,
-  type GatewayObservation,
   type RetentionPolicy,
   type RouteApproval,
 } from "./prompt-provider-evidence.mts";
@@ -217,12 +218,20 @@ export function verifyPromptEvidence(
   );
 }
 
-type Candidate = { startedAt: string; model: string; providers: string[] };
-type RouteSource = (responseIds: string[]) => Promise<GatewayObservation[]>;
+type ArmIdentity = PromptEvidenceExpected & {
+  deployment: string;
+  revisionId: string;
+  activationId: string;
+};
+type Candidate = ArmIdentity & { startedAt: string };
+function armIdentity(candidate: ArmIdentity) {
+  const { deployment, revisionId, activationId } = candidate;
+  return { ...fields(candidate), deployment, revisionId, activationId };
+}
+
 // Captures have opaque response IDs but no trusted request identity or time.
-type DiagnosticAdapters = {
-  source?: RouteSource;
-  lookup?: typeof lookupRoutes;
+type DiagnosticAdapters = Partial<RouteReaders> & {
+  expectedInferenceIdentity?: string;
   registry?: RetentionPolicy;
   launch?: typeof startReviewer;
 };
@@ -230,31 +239,22 @@ type DiagnosticAdapters = {
 export async function attestRoutes(
   rows: readonly CapturedTurn[],
   candidate: Candidate,
-  source: RouteSource,
-  lookup = lookupRoutes,
+  readers: RouteReaders,
+  expectedInferenceIdentity: string,
   registry: RetentionPolicy = policy,
 ) {
-  const ids = rows.flatMap((row) =>
-    row.steps.map((step) => step.responseId ?? ""),
-  );
-  const requests = await source([...ids]);
-  if (
-    !isDeepStrictEqual(
-      [...ids].sort(),
-      requests.map((row) => row.requestId).sort(),
-    )
-  )
-    throw new Error("ROUTE_EVIDENCE_MISMATCH");
-  const records = await lookup(requests);
-  return verifyObservedRoutes({
-    requests,
-    records,
+  const window = {
+    expectedIds: rows.flatMap((row) =>
+      row.steps.map((step) => step.responseId ?? ""),
+    ),
+    expectedInferenceIdentity,
     expectedModel: candidate.model,
     allowedProviders: candidate.providers,
-    policy: registry,
     runStartedAt: new Date(candidate.startedAt),
     now: new Date(),
-  });
+  };
+  const feeds = await readRouteFeeds(window, readers);
+  return verifyObservedRoutes({ ...window, ...feeds, policy: registry });
 }
 
 async function reviewCases(
@@ -270,6 +270,7 @@ async function reviewCases(
       coverage.branch === "retry"
         ? { status: "passed" as const, criteria: [] }
         : await reviewConduct({ observations: rows, reviewer });
+    if (result.status === "failed") throw new Error("CONDUCT_FAILED");
     if (result.status !== "passed") throw new Error("REVIEW_BLOCKED");
     cases.push({
       caseId,
@@ -286,16 +287,23 @@ export function startPromptDiagnostic(
   coachKey: string,
   {
     source,
-    lookup = lookupRoutes,
+    lookup,
+    expectedInferenceIdentity,
     registry = policy,
     launch = startReviewer,
   }: DiagnosticAdapters = {},
 ) {
-  if (!source) throw new Error("ROUTE_EVIDENCE_UNAVAILABLE");
+  if (
+    typeof source !== "function" ||
+    typeof lookup !== "function" ||
+    !expectedInferenceIdentity?.trim()
+  )
+    throw new Error("ROUTE_EVIDENCE_UNAVAILABLE");
   const start = Date.now();
   const reviewModel = process.env.PILOT_REVIEW_MODEL ?? "";
   if (
     !key?.trim() ||
+    !coachKey?.trim() ||
     key.trim() === coachKey.trim() ||
     !model.safeParse(reviewModel).success
   )
@@ -316,33 +324,63 @@ export function startPromptDiagnostic(
   let routes: RouteApproval | undefined;
   let cases: Awaited<ReturnType<typeof reviewCases>> | undefined;
   let qualified = false;
-  let started = false;
+  let opened: ReturnType<typeof armIdentity> | undefined;
   return {
     close: worker.close,
     timing,
     hooks(candidate: Candidate) {
-      if (started) throw new Error("PROMPT_EVIDENCE_INVALID");
-      started = true;
+      if (
+        opened ||
+        !candidate.deployment ||
+        !candidate.revisionId ||
+        !candidate.activationId ||
+        !identity.safeParse(fields(candidate)).success
+      )
+        throw new Error("PROMPT_EVIDENCE_INVALID");
+      opened = armIdentity(candidate);
       const caseStart = Date.now();
-      let captured: readonly CapturedTurn[] = [];
+      let captured: readonly CapturedTurn[] | undefined;
+      let reviewed = false;
       return {
         onCapture(rows: readonly CapturedTurn[]) {
+          if (
+            captured ||
+            reviewed ||
+            !validateCapture([...rows], candidate.revisionId)
+          )
+            throw Error("PROMPT_EVIDENCE_INVALID");
           captured = rows;
         },
         async onObservations(rows: readonly PromptObservation[]) {
+          if (reviewed || !captured) throw Error("PROMPT_EVIDENCE_INVALID");
+          reviewed = true;
           timing.promptCasesMs = Date.now() - caseStart;
           if (
             candidate.model === reviewModel ||
             (await calibration) !== "passed"
           )
             throw new Error("REVIEW_BLOCKED");
+          // The browser captures additional pilot turns. Every reviewed turn must
+          // still identify exactly one complete turn in this arm's authenticated capture.
+          const capturedSteps = new Map(
+            captured.map(({ steps }) => [steps[0]?.responseId, steps]),
+          );
+          for (const { steps } of rows) {
+            const responseId = steps[0]?.responseId;
+            if (
+              !responseId ||
+              !isDeepStrictEqual(capturedSteps.get(responseId), steps)
+            )
+              throw Error("ROUTE_EVIDENCE_MISMATCH");
+            capturedSteps.delete(responseId);
+          }
           const lookupStart = Date.now();
           try {
             routes = await attestRoutes(
               captured,
               candidate,
-              source,
-              lookup,
+              { source, lookup },
+              expectedInferenceIdentity,
               registry,
             );
           } finally {
@@ -359,11 +397,14 @@ export function startPromptDiagnostic(
       };
     },
     project(
-      expected: PromptEvidenceExpected,
+      expected: ArmIdentity & { closing: string; cleanup: string },
       outcomes: readonly { caseId: string; outcome: string }[],
     ) {
       if (
         !qualified ||
+        expected.closing !== "passed" ||
+        expected.cleanup !== "confirmed" ||
+        !isDeepStrictEqual(opened, armIdentity(expected)) ||
         !routes ||
         !cases ||
         !validateCaseAssignments(outcomes.map((row) => row.caseId)) ||

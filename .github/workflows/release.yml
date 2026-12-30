@@ -90,6 +90,7 @@ jobs:
           PILOT_CONVEX_ACCESS_TOKEN: ${{ secrets.PILOT_CONVEX_ACCESS_TOKEN }}
           PILOT_KILO_API_KEY: ${{ secrets.PILOT_KILO_API_KEY }}
           PILOT_COACH_MODEL: ${{ vars.PILOT_COACH_MODEL }}
+          PILOT_KILO_ROUTE_BINDING: ${{ vars.PILOT_KILO_ROUTE_BINDING }}
           PILOT_REVIEW_MODEL: ${{ vars.PILOT_REVIEW_MODEL }}
           PILOT_REVIEW_API_KEY: ${{ secrets.PILOT_REVIEW_API_KEY }}
       - name: Check candidate app with the previous approved prompt

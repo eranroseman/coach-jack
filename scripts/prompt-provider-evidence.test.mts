@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  createHostedRouteAdapters,
+  probeHostedRoutes,
   lookupRoutes,
   verifyObservedRoutes,
 } from "./prompt-provider-evidence.mts";
@@ -11,7 +13,11 @@ const first = {
   model: "fictional-model",
   requestedAt: "2026-12-28T19:00:00.000Z",
 };
-const second = { ...first, requestId: "fictional-request-two" };
+const second = {
+  ...first,
+  requestId: "fictional-request-two",
+  requestedAt: "2026-12-28T19:00:00.185Z",
+};
 const firstRow = { ...first, provider: "azure", status: "completed" } as const;
 const secondRow = {
   ...second,
@@ -26,6 +32,8 @@ const approvals = ["kilo", "azure", "amazon-bedrock"].map((provider) => ({
   expiresOn: "2026-12-31",
 }));
 const exactTwoRequestFixture = {
+  expectedIds: [first.requestId, second.requestId],
+  expectedInferenceIdentity: first.inferenceIdentity,
   requests: [first, second],
   records: [secondRow, firstRow],
   expectedModel: first.model,
@@ -205,4 +213,118 @@ it("reports unavailable request-level lookup as blocked", async () => {
   await expect(lookupRoutes([first, second])).rejects.toThrow(
     "ROUTE_EVIDENCE_UNAVAILABLE",
   );
+});
+
+const transport = {
+  observations: async () => [second, first],
+  servingRecords: async () => [firstRow, secondRow],
+};
+const probe = (overrides: Partial<typeof transport> = {}) =>
+  probeHostedRoutes({
+    ...exactTwoRequestFixture,
+    ...createHostedRouteAdapters({ ...transport, ...overrides }),
+  });
+
+it("proves the two distinct overlapping requests with no retention decision", async () => {
+  expect(await probe()).toEqual({ status: "passed", matched: 2 });
+});
+
+it.each([
+  {
+    servingRecords: async () => [
+      { ...firstRow, requestedAt: second.requestedAt },
+      { ...secondRow, requestedAt: first.requestedAt },
+    ],
+  },
+  { servingRecords: async () => [firstRow, firstRow] },
+  { servingRecords: async () => [secondRow] },
+  {
+    servingRecords: async () => [
+      firstRow,
+      secondRow,
+      { ...firstRow, requestId: "extra" },
+    ],
+  },
+  {
+    observations: async () => [second, first, { ...first, requestId: "extra" }],
+  },
+  {
+    observations: async () => [
+      { ...first, inferenceIdentity: "other" },
+      second,
+    ],
+    servingRecords: async () => [
+      { ...firstRow, inferenceIdentity: "other" },
+      secondRow,
+    ],
+  },
+  {
+    observations: async () => [{ ...first, model: "other" }, second],
+    servingRecords: async () => [{ ...firstRow, model: "other" }, secondRow],
+  },
+  {
+    servingRecords: async () => [
+      { ...firstRow, provider: "google-vertex" },
+      secondRow,
+    ],
+  },
+  {
+    servingRecords: async () => [{ ...firstRow, status: "failed" }, secondRow],
+  },
+  { observations: async () => ({ raw: "private" }) },
+  {
+    observations: async () => {
+      throw Error("private");
+    },
+  },
+])(
+  "blocks incomplete or mismatched feeds with redacted evidence",
+  async (override) => {
+    const result = await probeHostedRoutes({
+      ...exactTwoRequestFixture,
+      ...createHostedRouteAdapters({ ...transport, ...override }),
+    });
+    expect(result).toMatchObject({ status: "blocked", matched: 0 });
+    expect(JSON.stringify(result)).not.toContain("private");
+  },
+);
+
+it("requires exactly two requested IDs and both readers for the probe", async () => {
+  for (const ids of [[first.requestId], [first.requestId, first.requestId]]) {
+    expect(
+      await probeHostedRoutes({
+        ...exactTwoRequestFixture,
+        expectedIds: ids,
+        ...createHostedRouteAdapters(transport),
+      }),
+    ).toMatchObject({ status: "blocked", matched: 0 });
+  }
+  expect(await probeHostedRoutes({ ...exactTwoRequestFixture })).toEqual({
+    status: "blocked",
+    matched: 0,
+    code: "ROUTE_EVIDENCE_UNAVAILABLE",
+  });
+});
+
+it("checks the authenticated stream before serving lookup and strips private fields", async () => {
+  const servingRecords = vi.fn(transport.servingRecords);
+  const invalid = createHostedRouteAdapters({
+    observations: async () => [
+      { ...first, requestedAt: "2026-02-30T19:00:00Z" },
+      second,
+    ],
+    servingRecords,
+  });
+  expect(
+    await probeHostedRoutes({ ...exactTwoRequestFixture, ...invalid }),
+  ).toMatchObject({ status: "blocked", matched: 0 });
+  expect(servingRecords).not.toHaveBeenCalled();
+  const valid = createHostedRouteAdapters({
+    observations: async () => [{ ...first, payload: "private" }, second],
+    servingRecords,
+  });
+  expect(
+    await probeHostedRoutes({ ...exactTwoRequestFixture, ...valid }),
+  ).toEqual({ status: "passed", matched: 2 });
+  expect(servingRecords).toHaveBeenCalledExactlyOnceWith([first, second]);
 });

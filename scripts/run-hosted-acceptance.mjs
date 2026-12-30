@@ -25,6 +25,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 
 const reviewKey = process.env.PILOT_REVIEW_API_KEY;
 delete process.env.PILOT_REVIEW_API_KEY;
+delete process.env.PILOT_KILO_ROUTE_READ_TOKEN;
 const { PILOT_CONVEX_ACCESS_TOKEN, PILOT_KILO_API_KEY } = process.env;
 const deploymentEnv = Object.fromEntries(
   [
@@ -627,13 +628,20 @@ export async function evaluateCandidate({ browser, onClosing, ...setup }) {
         onClosing &&
         (!closing ||
           !("active" in closing) ||
-          (closing.active !== null && !closing.active?.activationId) ||
+          (closing.active !== null &&
+            (!closing.active?.activationId ||
+              !closing.active.revision?.revisionId ||
+              !closing.active.revision?.sourceCommit ||
+              !closing.active.revision?.fingerprint)) ||
           typeof closing.selection?.model !== "string" ||
           !Array.isArray(closing.selection.providers))
       )
         throw new Error("Closing verification unavailable.");
       if (
         closing.active?.activationId !== activationId ||
+        closing.active?.revision?.revisionId !== metadata.revisionId ||
+        closing.active?.revision?.sourceCommit !== metadata.sourceCommit ||
+        closing.active?.revision?.fingerprint !== metadata.fingerprint ||
         !isDeepStrictEqual(closing.selection, selection)
       )
         throw new CandidateDrift(
@@ -1266,6 +1274,8 @@ async function hostedComparison(values) {
       result = await compareHostedPrompts(
         {
           repo: root,
+          runId,
+          runAttempt,
           appCommit,
           revisedSource: appCommit,
           baselineSource: BASELINE_PROMPT_SHA,
@@ -1418,6 +1428,8 @@ async function runHosted(values, comparison) {
     join(tmpdir(), "coach-jack-hosted-acceptance-"),
   );
   let diagnostic;
+  let closing;
+  let revisionId;
   let promptOutcomes;
   let benchmark;
   let evidence;
@@ -1427,17 +1439,27 @@ async function runHosted(values, comparison) {
   let fixtureProvisionMs = null;
   let browserMs = null;
   let inviteCleanupMs = 0;
-  let comparisonInvoke;
+  const verifyFixtureCleanup = Boolean(comparison || promptFile);
+  let cleanupInvoke;
+  let fixtureCleanup;
   let scenarioCleanupConfirmed = true;
   const registered = new Map();
   try {
-    if (promptFile) {
+    if (promptFile || (comparison && process.env.PILOT_KILO_ROUTE_BINDING)) {
+      const { hostedRouteReaders } = await import(
+        "./prompt-provider-evidence.mts"
+      );
+      const readers = hostedRouteReaders(process.env.PILOT_KILO_ROUTE_BINDING);
       const { startPromptDiagnostic } = await import(
         "./verify-prompt-evidence.mts"
       );
       if (revision.appCommit !== process.env.GITHUB_SHA)
         throw new Error("Prompt candidate mismatch.");
-      diagnostic = startPromptDiagnostic(reviewKey, PILOT_KILO_API_KEY);
+      diagnostic = startPromptDiagnostic(
+        reviewKey,
+        PILOT_KILO_API_KEY,
+        readers,
+      );
     }
     await prepare(
       directory,
@@ -1500,10 +1522,9 @@ async function runHosted(values, comparison) {
         scopedEnv,
         true,
       );
-    if (comparison) {
-      comparison.result.cleanup = "unconfirmed";
-      comparisonInvoke = (name, args) =>
-        invokeHostedFunction(convex, name, args);
+    if (verifyFixtureCleanup) {
+      if (comparison) comparison.result.cleanup = "unconfirmed";
+      cleanupInvoke = (name, args) => invokeHostedFunction(convex, name, args);
     }
     await configureHostedDeployment(
       baseUrl,
@@ -1517,13 +1538,21 @@ async function runHosted(values, comparison) {
       deployment,
       operator,
       source: revision.source,
-      onClosing: comparison
-        ? (status) => {
-            comparison.result.closing = status;
-          }
-        : undefined,
+      onClosing:
+        comparison || diagnostic
+          ? (status) => {
+              closing = status;
+              if (comparison) comparison.result.closing = status;
+            }
+          : undefined,
       deploy: () => deployHostedFunctions(directory, scopedEnv),
       browser: async (candidate) => {
+        revisionId = candidate.revisionId;
+        const hooks = diagnostic?.hooks({
+          ...candidate,
+          runId: GITHUB_RUN_ID,
+          runAttempt,
+        });
         if (comparison) {
           const { request, result } = comparison;
           Object.assign(result, {
@@ -1597,7 +1626,7 @@ async function runHosted(values, comparison) {
           },
           personas,
           undefined,
-          comparison
+          verifyFixtureCleanup
             ? (accountId, username) => registered.set(accountId, username)
             : undefined,
         );
@@ -1670,7 +1699,25 @@ async function runHosted(values, comparison) {
           if (comparison) {
             const { checkDiagnosticSuite, collectPromptObservations } =
               await import("./prompt-evals.mts");
-            const ctx = { candidate, fixtures, accounts, baseUrl, invoke };
+            const captures = [];
+            const observations = [];
+            const ctx = {
+              candidate,
+              fixtures,
+              accounts,
+              baseUrl,
+              invoke,
+              ...(hooks
+                ? {
+                    onCapture: (rows) => {
+                      captures.push(...rows);
+                    },
+                    onObservations: async (rows) => {
+                      observations.push(...rows);
+                    },
+                  }
+                : {}),
+            };
             const outcomes = await checkDiagnosticSuite(ctx, directory);
             comparison.result.cases = outcomes.cases;
             scenarioCleanupConfirmed = outcomes.cleanupConfirmed;
@@ -1681,13 +1728,27 @@ async function runHosted(values, comparison) {
                 ),
               );
               await collectPromptObservations({ ...ctx, fixtures: pilot });
+              if (
+                hooks &&
+                outcomes.cleanupConfirmed &&
+                outcomes.cases.every((row) => row.outcome === "passed")
+              ) {
+                try {
+                  hooks.onCapture(captures);
+                  await hooks.onObservations(observations);
+                  comparison.result.projectConduct = diagnostic.project;
+                } catch (error) {
+                  if (error?.message === "CONDUCT_FAILED")
+                    comparison.result.conduct = "failed";
+                }
+              }
             }
           } else if (capture) {
             const { checkPromptSuite } = await import("./prompt-evals.mts");
             promptOutcomes = await checkPromptSuite(
               {
                 candidate,
-                ...diagnostic?.hooks(candidate),
+                ...hooks,
                 fixtures,
                 baseUrl,
                 accounts,
@@ -1705,14 +1766,14 @@ async function runHosted(values, comparison) {
         } finally {
           const inviteCleanupStart = performance.now();
           let cleanupError;
-          if (capture && !comparison) {
+          if (capture && !verifyFixtureCleanup) {
             try {
               purgePromptEvidence(invoke);
             } catch {
               cleanupError = new Error("Private evidence purge unconfirmed.");
             }
           }
-          for (const email of comparison ? [] : addresses) {
+          for (const email of verifyFixtureCleanup ? [] : addresses) {
             try {
               setInvite(email, false);
             } catch (error) {
@@ -1780,12 +1841,12 @@ async function runHosted(values, comparison) {
       gateway429: null,
     };
   } finally {
-    if (comparison && comparisonInvoke) {
+    if (cleanupInvoke) {
       let clean = true;
       for (const [accountId, username] of registered) {
         try {
           if (
-            !(await purgeHostedFixture(comparisonInvoke, {
+            !(await purgeHostedFixture(cleanupInvoke, {
               accountId,
               username,
             }))
@@ -1796,12 +1857,13 @@ async function runHosted(values, comparison) {
         }
       }
       try {
-        purgePromptEvidence(comparisonInvoke);
+        purgePromptEvidence(cleanupInvoke);
       } catch {
         clean = false;
       }
-      comparison.result.cleanup =
+      fixtureCleanup =
         clean && scenarioCleanupConfirmed ? "confirmed" : "unconfirmed";
+      if (comparison) comparison.result.cleanup = fixtureCleanup;
     }
     diagnostic?.close();
     const directoryCleanupStart = performance.now();
@@ -1840,7 +1902,10 @@ async function runHosted(values, comparison) {
     }
   }
   if (evidenceFile) {
-    const promptEvidence = diagnostic?.project(evidence, promptOutcomes);
+    const promptEvidence = diagnostic?.project(
+      { ...evidence, revisionId, closing, cleanup: fixtureCleanup },
+      promptOutcomes,
+    );
     await writeFile(evidenceFile, `${JSON.stringify(evidence)}\n`, {
       flag: "wx",
       mode: 0o600,

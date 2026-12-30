@@ -10,6 +10,9 @@ import {
   type PromptArmResult,
   type PromptPairInput,
 } from "./compare-hosted-prompts.mts";
+import { criteriaFor } from "./prompt-conduct-review.mts";
+import { validCoverage } from "./prompt-case-coverage.mts";
+import { promptGate } from "./verify-prompt-evidence.mts";
 import { requiredCaseIds } from "./prompt-evals.mts";
 
 let repo: string;
@@ -45,6 +48,8 @@ beforeAll(async () => {
   const revisedSource = await commit("Fictional revision.\n");
   input = {
     repo,
+    runId: "12",
+    runAttempt: 1,
     appCommit: revisedSource,
     revisedSource,
     baselineSource,
@@ -366,5 +371,86 @@ test.each(["passed", "failed", "blocked"] as const)(
     expect(result.revised?.cases.every((row) => row.outcome === "passed")).toBe(
       true,
     );
+  },
+);
+
+test.each(["both", "missing", "other-arm", "raw-claim", "dirty"] as const)(
+  "paired conduct requires strictly verified projections from both closed arms (%s)",
+  async (mode) => {
+    const approvals = ["kilo", "azure"].map((provider) => ({
+      provider,
+      reference: `https://example.test/${provider}`,
+      reviewedOn: "2020-01-01",
+      expiresOn: "2099-01-01",
+    }));
+    const gate = promptGate({ approvals }, "model/review");
+    const cases = requiredCaseIds.map((caseId) => {
+      const branch =
+        caseId === "workout-request"
+          ? "direct"
+          : caseId === "failed-summary-retry"
+            ? "retry"
+            : "fixed";
+      const turnCount = Array.from({ length: 33 }, (_, n) => n).find((n) =>
+        validCoverage(caseId, { branch, turnCount: n }),
+      )!;
+      return {
+        caseId,
+        branch,
+        turnCount,
+        deterministic: "passed",
+        criteria: criteriaFor(caseId).map((criterionId) => ({
+          criterionId,
+          verdict: "passed",
+          turns: [1],
+        })),
+      };
+    });
+    const matchedRequests = cases.reduce(
+      (count, row) => count + row.turnCount,
+      0,
+    );
+    const routes = {
+      matchedRequests,
+      providerCounts: { azure: matchedRequests },
+      policyReferences: approvals,
+    };
+    const result = await compareHostedPrompts(
+      input,
+      async (request) => {
+        const observed = arm(request);
+        const revised = request.promptSource === input.revisedSource;
+        if (revised && mode === "dirty") observed.cleanup = "unconfirmed";
+        if (revised && (mode === "raw-claim" || mode === "missing")) {
+          if (mode === "raw-claim") observed.conduct = "passed";
+          return observed;
+        }
+        observed.projectConduct = (expected) => {
+          expect(expected.revisionId).toBe(observed.revisionId);
+          expect(expected.activationId).toBe(observed.activationId);
+          expect(expected.deployment).toBe(observed.deployment);
+          return gate.project(
+            {
+              ...expected,
+              sourceCommit:
+                revised && mode === "other-arm"
+                  ? input.baselineSource
+                  : expected.sourceCommit,
+            },
+            cases,
+            routes,
+            "passed",
+          );
+        };
+        return observed;
+      },
+      gate.verify,
+    );
+    expect(result.status).toBe(mode === "both" ? "passed" : "blocked");
+    expect(result.baseline?.review?.cases).toHaveLength(requiredCaseIds.length);
+    expect(result.revised?.conduct).toBe(
+      mode === "both" ? "passed" : "blocked",
+    );
+    if (mode !== "both") expect(result.revised?.review).toBeUndefined();
   },
 );

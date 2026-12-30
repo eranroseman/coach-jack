@@ -9,9 +9,17 @@ import {
   type CheckStatus,
 } from "./prompt-evals.mts";
 
+import {
+  verifyPromptEvidence,
+  type startPromptDiagnostic,
+} from "./verify-prompt-evidence.mts";
+
+type ProjectConduct = ReturnType<typeof startPromptDiagnostic>["project"];
 type Selection = { model: string; providers: string[] };
 export type PromptPairInput = {
   repo: string;
+  runId: string;
+  runAttempt: number;
   appCommit: string;
   approvedBaseline: string;
   baselineSource: string;
@@ -37,9 +45,11 @@ export type PromptArmResult = {
   closing: CheckStatus;
   cleanup: "confirmed" | "unconfirmed" | "not-needed";
   cases: CaseOutcome[];
-  conduct: "blocked";
+  conduct: CheckStatus;
+  projectConduct?: ProjectConduct;
 };
-type PromptArmEvidence = PromptArmResult & {
+type PromptArmEvidence = Omit<PromptArmResult, "projectConduct"> & {
+  review?: ReturnType<ProjectConduct>;
   deterministic: CheckStatus;
   status: CheckStatus;
 };
@@ -70,6 +80,9 @@ function resolvePair(input: PromptPairInput) {
   const { repo, appCommit, baselineSource, revisedSource, approvedBaseline } =
     input;
   if (
+    !/^[1-9]\d*$/.test(input.runId) ||
+    !Number.isSafeInteger(input.runAttempt) ||
+    input.runAttempt < 1 ||
     !sha.test(appCommit) ||
     revisedSource !== appCommit ||
     !sha.test(baselineSource) ||
@@ -122,7 +135,12 @@ export function pendingArm(input: PromptArmInput): PromptArmResult {
   };
 }
 
-function assessArm(request: PromptArmInput, raw: PromptArmResult) {
+function assessArm(
+  request: PromptArmInput,
+  raw: PromptArmResult,
+  attempt: Pick<PromptPairInput, "runId" | "runAttempt">,
+  verify: typeof verifyPromptEvidence,
+): PromptArmEvidence {
   const arm = pendingArm(request);
   let status: CheckStatus = "blocked";
   const inventory = validateCaseAssignments(raw.cases.map((row) => row.caseId));
@@ -187,19 +205,58 @@ function assessArm(request: PromptArmInput, raw: PromptArmResult) {
     deterministic === "failed"
   )
     status = "failed";
-  // Qualification also requires authenticated conduct evidence.
+  let review: ReturnType<ProjectConduct> | undefined;
+  if (
+    status !== "failed" &&
+    deterministic === "passed" &&
+    arm.browser === "passed" &&
+    arm.backfill === "passed" &&
+    arm.closing === "passed" &&
+    arm.cleanup === "confirmed" &&
+    arm.deployment &&
+    arm.revisionId &&
+    arm.activationId &&
+    arm.selection
+  ) {
+    if (raw.conduct === "failed") {
+      arm.conduct = status = "failed";
+    } else if (raw.projectConduct) {
+      try {
+        const expected = {
+          runId: attempt.runId,
+          runAttempt: attempt.runAttempt,
+          appCommit: request.appCommit,
+          sourceCommit: request.promptSource,
+          fingerprint: request.fingerprint,
+          ...arm.selection,
+          deployment: arm.deployment,
+          revisionId: arm.revisionId,
+          activationId: arm.activationId,
+          closing: arm.closing,
+          cleanup: arm.cleanup,
+        };
+        const evidence = raw.projectConduct(expected, arm.cases);
+        verify(evidence, expected);
+        review = evidence;
+        arm.conduct = status = "passed";
+      } catch {
+        // Missing calibration, route approval or a mismatched opening blocks conduct.
+      }
+    }
+  }
   if (
     !inventory ||
     arm.cleanup === "unconfirmed" ||
     (arm.activationId && arm.closing === "blocked")
   )
     status = "blocked";
-  return { ...arm, deterministic, status };
+  return { ...arm, deterministic, status, ...(review ? { review } : {}) };
 }
 
 export async function compareHostedPrompts(
   input: PromptPairInput,
   runArm: (input: PromptArmInput) => Promise<PromptArmResult>,
+  verify = verifyPromptEvidence,
 ): Promise<PromptPairResult> {
   let arms: PromptArmInput[] | undefined;
   try {
@@ -217,7 +274,7 @@ export async function compareHostedPrompts(
     } catch {
       raw = { ...pendingArm(request), cleanup: "unconfirmed" as const };
     }
-    results.push(assessArm(request, raw));
+    results.push(assessArm(request, raw, input, verify));
   }
   const [baseline, revised] = results;
   const reused =
@@ -231,6 +288,8 @@ export async function compareHostedPrompts(
     !uncertain &&
     (reused || results.some((result) => result.status === "failed"))
       ? "failed"
-      : "blocked";
+      : results.every((arm) => arm.status === "passed")
+        ? "passed"
+        : "blocked";
   return { status, baseline, revised };
 }

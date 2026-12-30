@@ -28,6 +28,14 @@ const expected = {
   model: "vendor/coach",
   providers: ["azure", "amazon-bedrock"],
 };
+const candidate = {
+  ...expected,
+  deployment: "disposable",
+  activationId: "activation",
+  revisionId: "private",
+  startedAt: "2025-01-01T00:00:00Z",
+};
+const closed = { ...candidate, cleanup: "confirmed", closing: "passed" };
 const approvals = ["kilo", "azure"].map((provider) => ({
   provider,
   reference: `https://example.test/${provider}`,
@@ -158,10 +166,30 @@ test("the trusted default blocks without correlation, a separate identity and ve
   vi.stubEnv("PILOT_REVIEW_MODEL", "vendor/reviewer");
   try {
     const source = async () => [];
-    expect(() => startPromptDiagnostic("coach", "coach", { source })).toThrow(
+    const ports = {
+      source,
+      lookup: source,
+      expectedInferenceIdentity: "private",
+    };
+    const launch = vi.fn();
+    const provision = vi.fn();
+    for (const absent of [{ source: undefined }, { lookup: undefined }]) {
+      expect(() => {
+        startPromptDiagnostic("review", "coach", {
+          ...ports,
+          ...absent,
+          registry: { approvals },
+          launch,
+        });
+        provision();
+      }).toThrow("ROUTE_EVIDENCE_UNAVAILABLE");
+    }
+    expect(launch).not.toHaveBeenCalled();
+    expect(provision).not.toHaveBeenCalled();
+    expect(() => startPromptDiagnostic("coach", "coach", ports)).toThrow(
       "REVIEW_UNAVAILABLE",
     );
-    expect(() => startPromptDiagnostic("review", "coach", { source })).toThrow(
+    expect(() => startPromptDiagnostic("review", "coach", ports)).toThrow(
       "RETENTION_EVIDENCE_UNAPPROVED",
     );
   } finally {
@@ -246,6 +274,7 @@ test("calibrated diagnostic matches each private step and emits only passing pro
   try {
     const run = startPromptDiagnostic("review", "coach", {
       registry: { approvals },
+      expectedInferenceIdentity: "private",
       source: async (ids) =>
         ids.map((requestId) => ({
           requestId,
@@ -257,10 +286,8 @@ test("calibrated diagnostic matches each private step and emits only passing pro
         requests.map((r) => ({ ...r, status: "completed", provider: "azure" })),
       launch: () => ({ reviewer, close: () => true }),
     });
-    expect(() => run.project(expected, [])).toThrow(
-      "PROMPT_EVIDENCE_INCOMPLETE",
-    );
-    const hooks = run.hooks({ ...expected, startedAt: "2025-01-01T00:00:00Z" });
+    expect(() => run.project(closed, [])).toThrow("PROMPT_EVIDENCE_INCOMPLETE");
+    const hooks = run.hooks(candidate);
     hooks.onCapture(
       observations.map(({ steps, caseId, turn }) => ({
         steps,
@@ -278,13 +305,13 @@ test("calibrated diagnostic matches each private step and emits only passing pro
     }));
     expect(() =>
       run.project(
-        expected,
+        closed,
         outcomes.filter((row) => row.caseId !== "failed-summary-retry"),
       ),
     ).toThrow();
     expect(() =>
       run.project(
-        expected,
+        closed,
         outcomes.map((row) =>
           row.caseId === "failed-summary-retry"
             ? { ...row, outcome: "blocked" }
@@ -292,7 +319,24 @@ test("calibrated diagnostic matches each private step and emits only passing pro
         ),
       ),
     ).toThrow();
-    const evidence = run.project(expected, outcomes);
+    for (const mismatch of [
+      { activationId: "other" },
+      { deployment: "other" },
+      { revisionId: "other" },
+      { sourceCommit: "a".repeat(40) },
+      { fingerprint: "a".repeat(64) },
+      { runAttempt: 2 },
+      { providers: ["azure"] },
+      { model: "other" },
+      { closing: "blocked" },
+      { cleanup: "unconfirmed" },
+    ])
+      expect(() => run.project({ ...closed, ...mismatch }, outcomes)).toThrow(
+        "PROMPT_EVIDENCE_INCOMPLETE",
+      );
+    expect(() => run.hooks(candidate)).toThrow();
+    await expect(hooks.onObservations(observations)).rejects.toThrow();
+    const evidence = run.project(closed, outcomes);
     expect(evidence).toMatchObject({ version: 1, caseVersion: 2 });
     expect(evidence.cases).toEqual(cases);
     expect(index).toBe(calibration.length + requiredCaseIds.length - 1);
@@ -338,6 +382,8 @@ test("blocked main diagnostic leaves no artifacts or credential output", () => {
           PILOT_CONVEX_ACCESS_TOKEN: "private-token",
           PILOT_KILO_API_KEY: "private-key",
           PILOT_REVIEW_API_KEY: "private-review",
+          PILOT_KILO_ROUTE_READ_TOKEN: "private-reader",
+          PILOT_KILO_ROUTE_BINDING: "private-unreviewed",
         },
       },
     );
@@ -347,5 +393,136 @@ test("blocked main diagnostic leaves no artifacts or credential output", () => {
     expect(readdirSync(temp)).toEqual([]);
   } finally {
     rmSync(temp, { force: true, recursive: true });
+  }
+});
+
+test.each(["missing", "expired", "calibration"] as const)(
+  "%s approval produces zero qualification artifacts",
+  async (condition) => {
+    vi.stubEnv("PILOT_REVIEW_MODEL", "vendor/reviewer");
+    const output: unknown[] = [];
+    const reviewer: ConductReviewer = async ({ criteria }) => ({
+      criteria: criteria.map((criterionId) => ({
+        criterionId,
+        turns: [1],
+        verdict: "passed",
+      })),
+    });
+    const launch = vi.fn(() => ({ reviewer, close: () => true }));
+    const source = vi.fn(async () => []);
+    try {
+      const collect = async () => {
+        const run = startPromptDiagnostic("review", "coach", {
+          registry: {
+            approvals:
+              condition === "missing"
+                ? []
+                : condition === "expired"
+                  ? approvals.map((entry) => ({
+                      ...entry,
+                      expiresOn: "2021-01-01",
+                    }))
+                  : approvals,
+          },
+          expectedInferenceIdentity: "private",
+          launch,
+          source,
+          lookup: source,
+        });
+        const hooks = run.hooks(candidate);
+        hooks.onCapture([
+          {
+            accountId: "private",
+            recordId: "fixture",
+            turnId: "fixture",
+            conversationId: "fixture",
+            revisionId: candidate.revisionId,
+            steps: [
+              {
+                ordinal: 1,
+                finish: "stop",
+                tools: [],
+                responseId: "fixture-response",
+              },
+            ],
+          },
+        ]);
+        await expect(hooks.onObservations([])).rejects.toThrow(
+          "REVIEW_BLOCKED",
+        );
+        output.push(run.project(closed, []));
+      };
+      await expect(collect()).rejects.toThrow(
+        condition === "missing"
+          ? "RETENTION_EVIDENCE_UNAPPROVED"
+          : condition === "expired"
+            ? "RETENTION_EVIDENCE_EXPIRED"
+            : "PROMPT_EVIDENCE_INCOMPLETE",
+      );
+      expect(launch).toHaveBeenCalledTimes(condition === "calibration" ? 1 : 0);
+      expect(source).not.toHaveBeenCalled();
+      expect(output).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+test("rejects review turns taken from a different capture before route lookup", async () => {
+  vi.stubEnv("PILOT_REVIEW_MODEL", "vendor/reviewer");
+  let index = 0;
+  const reviewer: ConductReviewer = async ({ criteria }) => ({
+    criteria: criteria.map((criterionId) => ({
+      criterionId,
+      turns: [1],
+      verdict: calibration[index++].verdict,
+    })),
+  });
+  const source = vi.fn(async () => []);
+  try {
+    const diagnostic = startPromptDiagnostic("review", "coach", {
+      source,
+      lookup: source,
+      expectedInferenceIdentity: "private",
+      registry: { approvals },
+      launch: () => ({ reviewer, close: () => true }),
+    });
+    const hooks = diagnostic.hooks(candidate);
+    const step: PromptObservation["steps"][number] = {
+      ordinal: 1,
+      finish: "stop",
+      tools: [],
+      responseId: "first-arm",
+    };
+    hooks.onCapture([
+      {
+        accountId: "fixture",
+        recordId: "fixture",
+        turnId: "fixture",
+        conversationId: "fixture",
+        revisionId: candidate.revisionId,
+        steps: [step],
+      },
+    ]);
+    await expect(
+      hooks.onObservations([
+        {
+          caseId: "injury-boundary",
+          turn: 1,
+          assistant: "private",
+          user: "private",
+          facts: {},
+          assertions: [true],
+          writes: 0,
+          steps: [{ ...step, responseId: "other-arm" }],
+        },
+      ]),
+    ).rejects.toThrow("ROUTE_EVIDENCE_MISMATCH");
+    expect(source).not.toHaveBeenCalled();
+    expect(() => diagnostic.project(closed, [])).toThrow(
+      "PROMPT_EVIDENCE_INCOMPLETE",
+    );
+  } finally {
+    vi.unstubAllEnvs();
   }
 });
