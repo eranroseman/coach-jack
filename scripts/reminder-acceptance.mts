@@ -430,6 +430,7 @@ export async function runReminderDeliveryCheck(
     delivery: block("REMINDER_NOT_EXECUTED"),
     revoked: block("REMINDER_NOT_EXECUTED"),
   };
+  const failure: Partial<Record<Role, CaseResult>> = {};
   let outcome: CaseResult;
   try {
     browser = await openBrowser(options.baseUrl, options.accounts);
@@ -441,12 +442,6 @@ export async function runReminderDeliveryCheck(
       await browser.schedule(role, schedule[role]);
       const state = await observe(options, role);
       if (
-        role === "delivery" &&
-        state.acceptedRows > 0 &&
-        now() < schedule.delivery.dueAt
-      )
-        throw new ReminderCheckError("PREMATURE_DELIVERY", "failed", role);
-      if (
         !state.active ||
         !state.admitted ||
         state.nextDue !== schedule[role].dueAt
@@ -456,6 +451,14 @@ export async function runReminderDeliveryCheck(
           "failed",
           role,
         );
+      if (
+        role === "delivery" &&
+        state.acceptedRows > 0 &&
+        now() < schedule.delivery.dueAt
+      ) {
+        failure.delivery = fail("PREMATURE_DELIVERY");
+        cases.delivery = failure.delivery;
+      }
     }
     await browser.close();
     browserClosed = true;
@@ -490,7 +493,6 @@ export async function runReminderDeliveryCheck(
       );
 
     const deadline = schedule.revoked.dueAt + 7 * minute;
-    const failure: Partial<Record<Role, CaseResult>> = {};
     while (true) {
       const polledAt = now();
       const [delivery, suppressed] = await Promise.all([

@@ -352,7 +352,7 @@ function runReminderProvisionCommand(cwd, command, args, env) {
     // The pinned CLI prints the HTTP status, or forwards the backend's explicit
     // permission diagnostic when it simplifies a 403 response.
     if (
-      /^(?:✖ )?Error fetching +(?:GET|POST) +https:\/\/\S+ +(401 Unauthorized|403 Forbidden)(?::|$)/m.test(
+      /^(?:✖ )?Error fetching +(?:(?:GET|POST) +)?https:\/\/\S+ +(401 Unauthorized|403 Forbidden)(?::|$)/m.test(
         diagnostic,
       ) ||
       /^(?:✖ )?You do not have permission to perform this operation(?: \([\w:-]+\))?\.$/m.test(

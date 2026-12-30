@@ -135,7 +135,16 @@ globalThis.fetch = async (input) => {
     const checks = [
       {
         diagnostic:
-          "✖ Error fetching GET https://api.convex.dev/v1/teams/fictional/projects/acceptance 401 Unauthorized: fictional-diagnostic",
+          "✖ Error fetching  https://api.convex.dev/v1/teams/fictional/projects/acceptance 401 Unauthorized: fictional-diagnostic",
+        expected: {
+          status: "blocked",
+          reason: "CONVEX_PROVISIONING_SCOPE_UNAVAILABLE",
+          settings,
+        },
+      },
+      {
+        diagnostic:
+          "✖ Error fetching  https://api.convex.dev/v1/projects/1/create_deployment 403 Forbidden",
         expected: {
           status: "blocked",
           reason: "CONVEX_PROVISIONING_SCOPE_UNAVAILABLE",
@@ -236,8 +245,10 @@ function setup({
   revokeAt = null as number | null,
   keepInvite = false,
   deliverAt = deliveryDue,
+  sentOnFirstObservation = false,
 } = {}) {
   let clock = initialTime;
+  let firstDeliveryObservation = true;
   let admitted = true;
   const cleanupCalls: string[] = [];
   const pollTimes: number[] = [];
@@ -277,6 +288,11 @@ function setup({
           switch (name) {
             case "acceptanceReminders:observe": {
               const isDelivery = fixture.accountId === delivery.accountId;
+              const sent =
+                isDelivery &&
+                (clock >= deliverAt ||
+                  (firstDeliveryObservation && sentOnFirstObservation));
+              if (isDelivery) firstDeliveryObservation = false;
               return {
                 active: true,
                 admitted: isDelivery || admitted,
@@ -285,8 +301,8 @@ function setup({
                   : clock >= revokedDue + 2 * minute
                     ? nextDue
                     : revokedDue,
-                deliveryRows: isDelivery && clock >= deliverAt ? 1 : 0,
-                acceptedRows: isDelivery && clock >= deliverAt ? 1 : 0,
+                deliveryRows: sent ? 1 : 0,
+                acceptedRows: sent ? 1 : 0,
               };
             }
             case "pilot:setInvite":
@@ -386,6 +402,22 @@ test("rejects a matching mail and sent row seen before the due time", async () =
     reason: "PREMATURE_DELIVERY",
     received: 1,
     cases: { delivery: { status: "failed" }, revoked: { status: "passed" } },
+  });
+  expect(early.pollTimes.at(-1)).toBeGreaterThanOrEqual(
+    revokedDue + 7 * minute,
+  );
+});
+
+test("keeps checking revocation after seeing a premature send while confirming the schedule", async () => {
+  const early = setup({ sentOnFirstObservation: true });
+  await expect(early.run()).resolves.toMatchObject({
+    status: "failed",
+    reason: "PREMATURE_DELIVERY",
+    received: 1,
+    cases: {
+      delivery: { status: "failed", reason: "PREMATURE_DELIVERY" },
+      revoked: { status: "passed" },
+    },
   });
   expect(early.pollTimes.at(-1)).toBeGreaterThanOrEqual(
     revokedDue + 7 * minute,
