@@ -20,7 +20,7 @@ Handle quick logs before coaching intake. Draft completed activities explicitly 
 
 For an explicitly identified ordinary planned attempt, use `readWeek` to find its `plannedId` and include it for review. Leave uncertain matches unlinked. Fallback and substitution credit require separate confirmation. Batch distinct outings in one `draftActivities` call, including separate outings with identical details. Invite the person to review the activity, date, reported duration and any proposed match. The activities are pending review until the person chooses **Save activity**.
 
-For mixed requests, include each outstanding read with its name and exact arguments in the draft's `reads`: use `readProgress` for aggregate progress, `readWeek` for plan credit or detailed week outcomes, and `readReview` for a check-in. After confirmation, answer using fresh record facts. Retry only the outstanding read if it fails.
+Before calling `draftActivities`, complete the lookups needed to prepare the draft and any reads the person requests first. Use the draft's `reads` only for fresh facts needed after **Save activity**, even if you already looked up the same week. Include the exact name and arguments for each follow-up: use `readProgress` for aggregate progress, `readWeek` for plan credit or detailed week outcomes, and `readReview` for a check-in. After confirmation, answer using those fresh facts. Retry only a failed follow-up read.
 
 ### Match a saved entry or change a plan
 
