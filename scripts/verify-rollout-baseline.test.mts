@@ -159,6 +159,22 @@ test("unknown baseline or unresolved app attempt blocks", async () => {
   }
 });
 
+test.each([41, null])(
+  "latest app attempt %s cannot prove the receipt resolved attempt 42",
+  async (attemptId) => {
+    const reads = matchingLiveState();
+    reads.readPendingAttempt.mockResolvedValueOnce(
+      attemptId === null ? null : { ...pending, id: attemptId },
+    );
+    await expect(verifyRolloutBaseline(input, reads)).resolves.toEqual({
+      status: "blocked",
+      reason: `APP_ATTEMPT_MISMATCH {"attemptId":${attemptId},"resolvedAppAttemptId":42}`,
+    });
+    expect(reads.verifyApp).not.toHaveBeenCalled();
+    expect(reads.verifyPrompt).not.toHaveBeenCalled();
+  },
+);
+
 test("verified baseline authorizes no production mutation", async () => {
   const productionWrites: string[] = [];
   const reads = {

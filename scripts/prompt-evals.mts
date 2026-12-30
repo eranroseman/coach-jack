@@ -550,6 +550,10 @@ export type CaseOutcome = {
 };
 type DiagnosticRun = { turns: BrowserTurn[]; failed: CaseFailure[] };
 
+export function hasFailedAssertion(turns: readonly BrowserTurn[]) {
+  return turns.some((turn) => turn.assertions.includes(false));
+}
+
 export async function diagnosticCaseOutcomes(
   ctx: EvalContext,
   run: DiagnosticRun,
@@ -578,7 +582,7 @@ export async function diagnosticCaseOutcomes(
     }
     const turns = run.turns.filter((row) => row.caseId === caseId);
     const account = ctx.fixtures.get(caseId);
-    let outcome: CheckStatus = "blocked";
+    let outcome: CheckStatus = hasFailedAssertion(turns) ? "failed" : "blocked";
     const uniqueAccount =
       !!account &&
       accountIds.indexOf(account) === accountIds.lastIndexOf(account);

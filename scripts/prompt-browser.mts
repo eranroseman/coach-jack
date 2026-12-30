@@ -14,6 +14,7 @@ import {
 import { weekOf } from "../convex/domain/isoCalendar.ts";
 import type { readCoachWeek } from "../convex/weekly.ts";
 import {
+  hasFailedAssertion,
   matchesRoute,
   reviewedCapture,
   validateCapture,
@@ -623,9 +624,11 @@ async function executeScenarios(
           console.log(`Prompt browser case stopped: ${caseId}`);
         throw error;
       }
-      if (!signal.aborted) {
+      const observedFailure = scenario && hasFailedAssertion(scenario.turns);
+      if (!signal.aborted || observedFailure) {
         // Playwright assertion errors carry matcherResult. Transport and capture errors do not.
         const assertion =
+          observedFailure ||
           error instanceof ScenarioAssertionError ||
           (error instanceof Error &&
             "matcherResult" in error &&

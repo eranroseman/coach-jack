@@ -154,16 +154,18 @@ export async function verifyRolloutBaseline(
         "VERIFIED_RECEIPT_MISMATCH",
       );
     }
-    const pending = await read(
+    const latest = await read(
       () => reads.readPendingAttempt(),
       new BaselineBlock("APP_ATTEMPT_UNAVAILABLE"),
     );
     const resolvedAppAttemptId = receipt?.resolvedAppAttemptId ?? null;
-    if (pending && pending.id > (resolvedAppAttemptId ?? 0)) {
-      throw new BaselineBlock("UNRESOLVED_APP_ATTEMPT", {
-        attemptId: pending.id,
-        resolvedAppAttemptId,
-      });
+    const attemptId = latest?.id ?? null;
+    if (attemptId !== resolvedAppAttemptId) {
+      const code =
+        attemptId !== null && attemptId > (resolvedAppAttemptId ?? 0)
+          ? "UNRESOLVED_APP_ATTEMPT"
+          : "APP_ATTEMPT_MISMATCH";
+      throw new BaselineBlock(code, { attemptId, resolvedAppAttemptId });
     }
     await read(
       () => reads.verifyApp(appCommit),

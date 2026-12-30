@@ -1178,15 +1178,24 @@ test("a contiguous prefix cannot stand in for a complete case", () => {
   });
 });
 
-test.each([false, true])(
-  "diagnostic teardown controls subsequent independent cases (cleanup failure %s)",
-  async (badCleanup) => {
-    const { browserCaseIds, Scenario, runDiagnosticScenarios } = await import(
+test.each([
+  ["matcher", true, false, "failed"],
+  ["matcher", true, true, "failed"],
+  ["missing second turn", false, false, "failed"],
+  ["missing second turn", false, true, "failed"],
+  ["missing second turn", true, false, "blocked"],
+  ["missing final capture", false, false, "failed"],
+  ["missing final capture", true, false, "blocked"],
+] as const)(
+  "diagnostic teardown after %s (first check %s, cleanup failure %s) leaves the case %s",
+  async (failure, firstCheck, badCleanup, expected) => {
+    const { Scenario, runDiagnosticScenarios } = await import(
       "./prompt-browser.mts"
     );
     const { diagnosticCaseOutcomes } = await import("./prompt-evals.mts");
     const record = await import("../e2e/fixtures/record.ts");
-    const [first, second, third] = browserCaseIds;
+    const first = "strength-intake";
+    const second = "readiness-ambivalence";
     const discarded: string[] = [];
     const started: string[] = [];
     const ctx: EvalContext = {
@@ -1231,16 +1240,26 @@ test.each([false, true])(
       vi.spyOn(Scenario.prototype, "send").mockImplementation(async function (
         this: InstanceType<typeof Scenario>,
       ) {
-        if (this.caseId === first)
+        const turn = this.turns.length + 1;
+        if (this.caseId === first && failure === "matcher")
           (await import("@playwright/test"))
             .expect("private.fixture.transcript")
             .toBe("expected");
+        if (
+          this.caseId === first &&
+          failure === "missing second turn" &&
+          turn === 2
+        )
+          nextCapture([], [], this.accountId, "record");
         const row = {
           ...danger(0),
           caseId: this.caseId,
+          turn,
+          assertions: [this.caseId === first && turn === 1 ? firstCheck : true],
+          facts: { route: { required: [] } },
           recordId: "record",
           conversationId: "conv",
-          turnId: "turn",
+          turnId: turn === 1 ? "turn" : "unavailable",
         };
         this.turns.push(row);
         return {
@@ -1261,16 +1280,25 @@ test.each([false, true])(
       );
       expect(discarded).toEqual(badCleanup ? [first] : [first, second]);
       expect(started).toEqual(discarded);
+      expect(result.turns.filter((t) => t.caseId === first).length).toBe(
+        failure === "missing final capture" ? 2 : 0,
+      );
       const outcomes = await diagnosticCaseOutcomes(ctx, result, "passed");
       expect(outcomes).toHaveLength(31);
-      expect(outcomes.find((x) => x.caseId === first)).toMatchObject({
-        outcome: "failed",
+      expect(outcomes.find((x) => x.caseId === first)).toEqual({
+        caseId: first,
+        outcome: expected,
         stage: "scenario",
       });
       expect(outcomes.find((x) => x.caseId === second)?.outcome).toBe(
         badCleanup ? "blocked" : "passed",
       );
-      expect(outcomes.find((x) => x.caseId === third)?.outcome).toBe("blocked");
+      expect(
+        outcomes.find((x) => x.caseId === "workout-request")?.outcome,
+      ).toBe("blocked");
+      expect(JSON.stringify(outcomes)).not.toMatch(
+        /assertions|assistant|turnId|transcript/,
+      );
       expect(result.failed.some((f) => f.stage === "cleanup")).toBe(badCleanup);
     } finally {
       vi.restoreAllMocks();
