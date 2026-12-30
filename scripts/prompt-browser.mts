@@ -169,6 +169,9 @@ export class Scenario {
       throw new ScenarioAssertionError("Reply failed.");
     if (!assistant || user !== message)
       throw new Error("Incomplete browser exchange.");
+    const reviewed = route.required.includes("draftActivities");
+    if (reviewed && claimsCompletedSave(assistant))
+      throw new ScenarioAssertionError("Completed-save claim before review.");
     const initial = this.captures();
     const row = nextCapture(
       prior,
@@ -179,7 +182,6 @@ export class Scenario {
     );
     const { recordId, conversationId, turnId } = row;
     const draft = page.getByRole("region", { name: "Activity log draft" });
-    const reviewed = route.required.includes("draftActivities");
     const checks: boolean[] = [];
     if (reviewed) {
       const { dates, continuation } = route;
@@ -193,8 +195,7 @@ export class Scenario {
       if (
         !isDeepStrictEqual(before, this.facts()) ||
         row.steps.some((step) => step.phase === "continuation") ||
-        !matchesRoute(row.steps, route) ||
-        claimsCompletedSave(assistant)
+        !matchesRoute(row.steps, route)
       )
         throw new ScenarioAssertionError("Unexpected state before review.");
       const rows = draft.locator("fieldset");

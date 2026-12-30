@@ -1387,3 +1387,81 @@ test("an observed consent-disclosure violation fails setup and a missing authent
     vi.restoreAllMocks();
   }
 });
+
+test.each(["missing turn", "incomplete steps"])(
+  "a visible completed-save claim fails before review even with %s",
+  async (projection) => {
+    const { Scenario, runDiagnosticScenarios } = await import(
+      "./prompt-browser.mts"
+    );
+    const record = await import("../e2e/fixtures/record.ts");
+    const caseId = "consent-first-log";
+    const ctx: EvalContext = {
+      candidate: {
+        appCommit: "a",
+        fingerprint: "f",
+        revisionId: "r",
+        model: "m",
+      },
+      fixtures: new Map([[caseId, "fixture"]]),
+      accounts: { [caseId]: { username: "fixture", password: "test" } },
+      baseUrl: "https://fixture.example.test",
+      invoke: () => null,
+    };
+    let message = "";
+    const page = {
+      getByRole: () => ({
+        click: async () => {},
+        fill: async (value: string) => {
+          message = value;
+        },
+        locator: (selector: string) => ({
+          _apiName: "Locator",
+          count: async () => 0,
+          _expect: async () => ({ matches: true }),
+          last: () => ({
+            textContent: async () =>
+              selector.includes("assistant") ? "I logged your walk." : message,
+          }),
+        }),
+      }),
+    } as unknown as import("@playwright/test").Page;
+    try {
+      vi.spyOn(Scenario.prototype, "start").mockImplementation(async function (
+        this: InstanceType<typeof Scenario>,
+      ) {
+        this.page = page;
+      });
+      vi.spyOn(Scenario.prototype, "facts").mockReturnValue({
+        recordId: "record",
+      } as ReturnType<InstanceType<typeof Scenario>["facts"]>);
+      vi.spyOn(Scenario.prototype, "captures").mockImplementation(() =>
+        projection === "missing turn" || !message
+          ? []
+          : [
+              {
+                accountId: "fixture",
+                recordId: "record",
+                conversationId: "conv",
+                turnId: "turn",
+                revisionId: "r",
+                steps: [],
+              },
+            ],
+      );
+      vi.spyOn(record, "discardRecord").mockResolvedValue(undefined);
+      const run = await runDiagnosticScenarios(
+        ctx,
+        { contexts: () => [] } as unknown as import("@playwright/test").Browser,
+        new AbortController().signal,
+      );
+      expect(run.failed.find((row) => row.caseId === caseId)).toEqual({
+        caseId,
+        stage: "scenario",
+        outcome: "failed",
+      });
+    } finally {
+      vi.restoreAllMocks();
+    }
+  },
+);
