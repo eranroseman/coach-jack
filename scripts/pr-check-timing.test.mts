@@ -1,4 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test, vi } from "vitest";
 import {
   collectPrTiming,
@@ -6,7 +10,10 @@ import {
   reportPrTiming,
 } from "./pr-check-timing.mts";
 
-vi.mock("node:child_process", () => ({ execFileSync: vi.fn() }));
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+  execFileSync: vi.fn(),
+}));
 
 function timingRuns(elapsedTimes: readonly number[]): PrRun[] {
   return elapsedTimes.map((elapsedMs, index) => {
@@ -175,3 +182,71 @@ test("publishes paginated attempt-one data even after a rerun", () => {
     gh.mockReset();
   }
 });
+
+test.each([
+  { name: "transport failure", githubExit: "1", githubResponse: "" },
+  {
+    name: "unexpected response",
+    githubExit: "0",
+    githubResponse: JSON.stringify({ unexpected: "private fixture content" }),
+  },
+  {
+    name: "truncated history",
+    githubExit: "0",
+    githubResponse: JSON.stringify([
+      {
+        workflow_runs: Array.from({ length: 1_000 }, (_, id) => ({
+          id: id + 1,
+        })),
+      },
+    ]),
+  },
+])(
+  "publishes a redacted blocked CLI result for $name",
+  ({ githubExit, githubResponse }) => {
+    const directory = mkdtempSync(join(tmpdir(), "pr-check-timing-"));
+    try {
+      writeFileSync(
+        join(directory, "gh"),
+        [
+          "#!/bin/sh",
+          'printf "%s" "$PR_TIMING_GH_RESPONSE"',
+          'printf "%s" "private fixture content" >&2',
+          'exit "$PR_TIMING_GH_EXIT"',
+        ].join("\n"),
+        { mode: 0o700 },
+      );
+      const cli = fileURLToPath(
+        new URL("./pr-check-timing.mts", import.meta.url),
+      );
+      const result = spawnSync(
+        process.execPath,
+        [cli, "--repo", "owner/repo"],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: directory,
+            PR_TIMING_GH_EXIT: githubExit,
+            PR_TIMING_GH_RESPONSE: githubResponse,
+          },
+        },
+      );
+
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(1);
+      expect(result.stderr).toBe("");
+      expect(JSON.parse(result.stdout)).toEqual({
+        status: "blocked",
+        reason: "github-history-unavailable",
+        samples: [],
+        firstRunId: null,
+        p95Ms: null,
+        disposition: null,
+        thresholdMs: 120_000,
+        runLinks: {},
+      });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);

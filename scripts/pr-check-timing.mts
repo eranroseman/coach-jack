@@ -135,9 +135,6 @@ const publishedStatus = {
 } as const;
 
 export function collectPrTiming(repository: string) {
-  if (!/^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/.test(repository)) {
-    throw new Error("Expected --repo <owner/repo>.");
-  }
   const actions = `repos/${repository}/actions`;
   const pagination = ["--paginate", "--slurp"];
   const pages = ghApi(
@@ -199,14 +196,36 @@ export function collectPrTiming(repository: string) {
 }
 
 if (import.meta.main) {
-  try {
-    const [option, repository, ...extra] = process.argv.slice(2);
-    if (option !== "--repo" || !repository || extra.length) {
-      throw new Error("Expected --repo <owner/repo>.");
-    }
-    console.log(JSON.stringify(collectPrTiming(repository), null, 2));
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+  const [option, repository, ...extra] = process.argv.slice(2);
+  if (
+    option !== "--repo" ||
+    !repository ||
+    !/^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/.test(repository) ||
+    extra.length
+  ) {
+    console.error("Expected --repo <owner/repo>.");
     process.exitCode = 1;
+  } else {
+    try {
+      console.log(JSON.stringify(collectPrTiming(repository), null, 2));
+    } catch {
+      console.log(
+        JSON.stringify(
+          {
+            status: "blocked",
+            reason: "github-history-unavailable",
+            samples: [],
+            firstRunId: null,
+            p95Ms: null,
+            disposition: null,
+            thresholdMs,
+            runLinks: {},
+          },
+          null,
+          2,
+        ),
+      );
+      process.exitCode = 1;
+    }
   }
 }
