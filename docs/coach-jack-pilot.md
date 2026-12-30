@@ -120,6 +120,8 @@ Record each required check as passed, failed or blocked, with the tested revisio
 
 ## Hosted reminder acceptance
 
+The workflow's independent `controlled-clock` job uses a fixed clock and scripted gateway replies to exercise the production Coach tools in the local Convex test harness. It checks that a due weekly check-in stays put through quick log and a barrier-only turn, then moves when explicitly postponed. The job uses disposable in-memory fixtures and needs no hosted credentials. Record its verdict from `controlled-clock-<attempt>` by exact commit, run ID, and attempt, separately from the hosted mail result.
+
 Hosted reminder delivery is deferred while reminders are out of use. The diagnostic remains blocked until the test resources and credentials are authorized and available. [Reminder acceptance issue](https://github.com/eranroseman/coach-jack/issues/6)
 
 After resource approval, restrict the GitHub `reminder-acceptance` environment to protected `main`. Set `PILOT_CONVEX_PROJECT` and `PILOT_INBOX_DOMAIN` as environment variables. Store `PILOT_CONVEX_ACCESS_TOKEN` and `PILOT_KILO_API_KEY` in the environment's secrets. Set the sender address with `PILOT_REMINDER_FROM` and store its domain-restricted Resend Sending Access key as `PILOT_RESEND_SEND_KEY`. Use a dedicated receiving domain in a separate test-only Resend account and store its inbox reader key as `PILOT_RESEND_READ_KEY`. Use distinct sending and receiving domains. Set `PILOT_REMINDERS_ENABLED=true` in this environment when the diagnostic is authorized.

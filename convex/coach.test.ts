@@ -1284,6 +1284,136 @@ test("the coach postpones a specific invitation with the active turn", async () 
   }
 });
 
+test("a due weekly check-in stays out of quick log and barrier turns and moves only on request", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-19T14:00:00Z"));
+  try {
+    const { t, alice, turn, send } = await setup();
+    const { recordId, conversationId } = turn;
+    const timeZone = "America/Chicago";
+    const occurrenceId = "weekly:2026-W51";
+    const until = "2026-12-19T10:00";
+    await seedWeek45(t, recordId);
+    await alice.mutation(api.reminders.update, {
+      recordId,
+      timeZone,
+      weekly: { enabled: true, weekday: 6, time: "08:00" },
+      daily: { enabled: false },
+    });
+
+    const planRows = () =>
+      t.run(async ({ db }) => ({
+        weeklyPlans: await db
+          .query("weeklyPlans")
+          .withIndex("by_record_week", (q) => q.eq("recordId", recordId))
+          .collect(),
+        plannedActivities: await db
+          .query("plannedActivities")
+          .withIndex("by_record_original_week", (q) =>
+            q.eq("recordId", recordId),
+          )
+          .collect(),
+      }));
+    const reminderSlots = () =>
+      t.run(({ db }) =>
+        db
+          .query("reminderSlots")
+          .withIndex("by_record_slot", (q) => q.eq("recordId", recordId))
+          .collect(),
+      );
+    const beforePlanRows = await planRows();
+    expect(
+      (await t.run(({ db }) => db.get("records", recordId)))?.nextDue,
+    ).toBe(Date.now());
+
+    const activities = [{ date: "2026-12-19", type: "Mobility", minutes: 12 }];
+    script({ name: "draftActivities", args: { activities } }, "Review.");
+    const quickLog = await send("Just log 12 minutes of mobility today");
+    expect(quickLog.draft?.activities).toMatchObject(activities);
+    expect(quickLog.receipts).toEqual([]);
+    const confirmed = await alice.mutation(api.coachTurns.confirmActivities, {
+      ...turn,
+      activities,
+    });
+    expect(confirmed).toHaveLength(1);
+    const afterQuickLogSlots = await reminderSlots();
+    expect(afterQuickLogSlots).toEqual([]);
+
+    script("Try putting your shoes by the door.");
+    const barrier = await alice.action(api.coach.sendTurn, {
+      recordId,
+      conversationId,
+      turnId: "barrier",
+      consentVersion: 1,
+      sequence: 2,
+      messages: [
+        { role: "user", content: "I lose motivation when I get home" },
+      ],
+    });
+    expect(barrier).toMatchObject({
+      text: "Try putting your shoes by the door.",
+      receipts: [],
+    });
+    const afterBarrierSlots = await reminderSlots();
+    expect(afterBarrierSlots).toEqual([]);
+
+    const fetch = script(
+      { name: "eligibleReminders", args: {} },
+      { name: "postponeReminder", args: { occurrenceId, until } },
+      "Postponed until 10:00 this morning.",
+    );
+    const postponed = await alice.action(api.coach.sendTurn, {
+      recordId,
+      conversationId,
+      turnId: "postpone",
+      consentVersion: 1,
+      sequence: 3,
+      messages: [
+        {
+          role: "user",
+          content: "Postpone my weekly check-in until 10:00 this morning",
+        },
+      ],
+    });
+    expect(postponed.text).toBe("Postponed until 10:00 this morning.");
+    const afterPostponeSlots = await reminderSlots();
+    expect(afterPostponeSlots).toMatchObject([{ occurrenceId, until }]);
+
+    const { messages } = JSON.parse(String(fetch.mock.calls.at(-1)?.[1].body));
+    const reminderToolNames = messages.flatMap(
+      (message: { tool_calls?: { function: { name: string } }[] }) =>
+        message.tool_calls?.map((call) => call.function.name) ?? [],
+    );
+    expect(reminderToolNames).toEqual([
+      "eligibleReminders",
+      "postponeReminder",
+    ]);
+    const eligibleToolResult = JSON.parse(
+      JSON.parse(String(fetch.mock.calls[1][1].body)).messages.at(-1).content,
+    );
+    expect(eligibleToolResult).toContainEqual(
+      expect.objectContaining({
+        occurrenceId,
+        localTime: "2026-12-19T08:00",
+        timeZone,
+      }),
+    );
+    const { nextDue } = (await t.run(({ db }) => db.get("records", recordId)))!;
+    expect(nextDue).toBe(Date.parse("2026-12-19T16:00:00Z"));
+    const afterPlanRows = await planRows();
+    expect(afterPlanRows).toEqual(beforePlanRows);
+    const deliveries = await t.run(({ db }) =>
+      db
+        .query("reminderDeliveries")
+        .withIndex("by_record", (q) => q.eq("recordId", recordId))
+        .collect(),
+    );
+    expect(deliveries).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("the follow-up weekly tool result keeps private notes in the browser record", async () => {
   const { alice, turn, send } = await setup();
   const notes = "private-lilac-478";

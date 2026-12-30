@@ -12,6 +12,71 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  controlled-clock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CONTROLLED_CLOCK_TEST: a due weekly check-in stays out of quick log and barrier turns and moves only on request
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - name: Run the controlled-clock Coach test
+        id: test
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          npm test -- convex/coach.test.ts -t "^${CONTROLLED_CLOCK_TEST}$" \
+            --reporter=json --outputFile="$RUNNER_TEMP/controlled-clock-vitest.json" \
+            > "$RUNNER_TEMP/controlled-clock-vitest.log" 2>&1
+      - name: Verify the controlled-clock verdict
+        if: always()
+        env:
+          TEST_OUTCOME: ${{ steps.test.outcome }}
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          import { join } from "node:path";
+
+          const { RUNNER_TEMP, CONTROLLED_CLOCK_TEST, TEST_OUTCOME } = process.env;
+          let status = "blocked";
+          try {
+            const report = JSON.parse(readFileSync(join(RUNNER_TEMP, "controlled-clock-vitest.json"), "utf8"));
+            const assertions = report.testResults.flatMap((file) => file.assertionResults);
+            const passed = assertions.filter(({ status }) => status === "passed");
+            if (assertions.some(({ title, status }) => title === CONTROLLED_CLOCK_TEST && status === "failed")) {
+              status = "failed";
+            } else if (TEST_OUTCOME === "success" && passed.length === 1 && passed[0].title === CONTROLLED_CLOCK_TEST) {
+              status = "passed";
+            }
+          } catch {
+            // An unavailable report leaves the test result unverified.
+          }
+
+          const verdict = {
+            check: "controlled-clock",
+            status,
+            commit: process.env.GITHUB_SHA,
+            runId: process.env.GITHUB_RUN_ID,
+            runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+          };
+          writeFileSync(join(RUNNER_TEMP, "controlled-clock.json"), JSON.stringify(verdict) + "\n");
+          console.log(JSON.stringify(verdict));
+          if (status !== "passed") process.exitCode = 1;
+          JS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: controlled-clock-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/controlled-clock.json
+          if-no-files-found: error
+
   acceptance:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
