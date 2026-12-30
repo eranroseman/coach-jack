@@ -1001,7 +1001,6 @@ async function hostedConsent(values) {
   const {
     GITHUB_SHA,
     GITHUB_REF,
-    GITHUB_REF_PROTECTED,
     GITHUB_EVENT_NAME,
     GITHUB_ACTIONS,
     GITHUB_RUN_ID,
@@ -1043,7 +1042,6 @@ async function hostedConsent(values) {
   if (
     GITHUB_ACTIONS !== "true" ||
     GITHUB_REF !== "refs/heads/main" ||
-    GITHUB_REF_PROTECTED !== "true" ||
     GITHUB_EVENT_NAME !== "workflow_dispatch" ||
     GITHUB_SHA !== appCommit ||
     !identity.runId ||
@@ -1258,7 +1256,6 @@ async function hostedComparison(values) {
   if (
     process.env.GITHUB_ACTIONS === "true" &&
     process.env.GITHUB_REF === "refs/heads/main" &&
-    process.env.GITHUB_REF_PROTECTED === "true" &&
     process.env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
     GITHUB_SHA === appCommit &&
     runId &&

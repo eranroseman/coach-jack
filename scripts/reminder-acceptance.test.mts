@@ -22,7 +22,7 @@ const readyEnv = {
   GITHUB_ACTIONS: "true",
   GITHUB_EVENT_NAME: "workflow_dispatch",
   GITHUB_REF: "refs/heads/main",
-  GITHUB_REF_PROTECTED: "true",
+  GITHUB_REF_PROTECTED: "false",
   GITHUB_SHA: sha,
   GITHUB_RUN_ID: "17",
   GITHUB_RUN_ATTEMPT: "2",
@@ -43,8 +43,8 @@ test("blocks before provisioning when the protected inbox credential is missing"
   ).toEqual(["PILOT_RESEND_READ_KEY"]);
   expect(checkReminderConfig(readyEnv, "b".repeat(40))).toEqual(["GITHUB_SHA"]);
   expect(
-    checkReminderConfig({ ...readyEnv, GITHUB_REF_PROTECTED: "false" }, sha),
-  ).toEqual(["GITHUB_REF_PROTECTED"]);
+    checkReminderConfig({ ...readyEnv, GITHUB_REF: "refs/heads/other" }, sha),
+  ).toEqual(["GITHUB_REF"]);
   expect(
     checkReminderConfig(
       { ...readyEnv, PILOT_INBOX_DOMAIN: "example.test" },

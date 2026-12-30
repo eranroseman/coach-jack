@@ -179,8 +179,8 @@ test.each([
   ],
   ["stale checkout", { GITHUB_SHA: "a".repeat(40) }, "CONSENT_CONFIGURATION"],
   [
-    "unprotected ref",
-    { GITHUB_REF_PROTECTED: "false" },
+    "non-main branch",
+    { GITHUB_REF: "refs/heads/other" },
     "CONSENT_CONFIGURATION",
   ],
 ] as const)(
@@ -205,7 +205,7 @@ test.each([
             PATH: process.env.PATH,
             GITHUB_ACTIONS: "true",
             GITHUB_REF: "refs/heads/main",
-            GITHUB_REF_PROTECTED: "true",
+            GITHUB_REF_PROTECTED: "false",
             GITHUB_EVENT_NAME: "workflow_dispatch",
             GITHUB_SHA: appCommit,
             GITHUB_RUN_ID: "101",

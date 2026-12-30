@@ -239,47 +239,59 @@ test("a baseline outside dispatch history or an unchanged prompt cannot provisio
   }
 });
 
-test("the runner binds blocked evidence to the exact attempt without exposing subprocess details", async () => {
-  const head = execFileSync("git", ["rev-parse", "HEAD"], {
-    encoding: "utf8",
-  }).trim();
-  const file = join(repo, "blocked.json");
-  const result = spawnSync(
-    process.execPath,
-    ["scripts/run-hosted-acceptance.mjs", "--comparison-evidence-file", file],
-    {
+test.each([
+  ["main", {}, "PROMPT_BASELINE_UNVERIFIED"],
+  [
+    "other-branch",
+    { GITHUB_REF: "refs/heads/other" },
+    "COMPARISON_CONFIGURATION",
+  ],
+  ["wrong-sha", { GITHUB_SHA: "0".repeat(40) }, "COMPARISON_CONFIGURATION"],
+] as const)(
+  "the runner binds blocked evidence to the exact attempt without exposing subprocess details (%s)",
+  async (fixture, override, code) => {
+    const head = execFileSync("git", ["rev-parse", "HEAD"], {
       encoding: "utf8",
-      env: {
-        PATH: process.env.PATH,
-        GITHUB_SHA: head,
-        GITHUB_REF: "refs/heads/main",
-        GITHUB_REF_PROTECTED: "true",
-        GITHUB_EVENT_NAME: "workflow_dispatch",
-        GITHUB_ACTIONS: "true",
-        GITHUB_RUN_ID: "801",
-        GITHUB_RUN_ATTEMPT: "3",
-        BASELINE_PROMPT_SHA: "private.fixture.transcript",
-        PILOT_BASELINE_PROMPT_SHA: head,
-        PILOT_KILO_API_KEY: "fixture",
-        PILOT_CONVEX_ACCESS_TOKEN: "fixture",
-        PILOT_CONVEX_PROJECT: "fictional:test",
+    }).trim();
+    const file = join(repo, fixture + ".json");
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/run-hosted-acceptance.mjs", "--comparison-evidence-file", file],
+      {
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          GITHUB_SHA: head,
+          GITHUB_REF: "refs/heads/main",
+          GITHUB_REF_PROTECTED: "false",
+          GITHUB_EVENT_NAME: "workflow_dispatch",
+          GITHUB_ACTIONS: "true",
+          GITHUB_RUN_ID: "801",
+          GITHUB_RUN_ATTEMPT: "3",
+          BASELINE_PROMPT_SHA: "private.fixture.transcript",
+          PILOT_BASELINE_PROMPT_SHA: head,
+          PILOT_KILO_API_KEY: "fixture",
+          PILOT_CONVEX_ACCESS_TOKEN: "fixture",
+          PILOT_CONVEX_PROJECT: "fictional:test",
+          ...override,
+        },
       },
-    },
-  );
-  expect(result.status).toBe(1);
-  const artifact = await readFile(file, "utf8");
-  expect(JSON.parse(artifact)).toMatchObject({
-    status: "blocked",
-    code: "PROMPT_BASELINE_UNVERIFIED",
-    appCommit: head,
-    testCommit: head,
-    runId: "801",
-    runAttempt: 3,
-  });
-  expect(artifact + result.stdout + result.stderr).not.toContain(
-    "private.fixture.transcript",
-  );
-});
+    );
+    expect(result.status).toBe(1);
+    const artifact = await readFile(file, "utf8");
+    expect(JSON.parse(artifact)).toMatchObject({
+      status: "blocked",
+      code,
+      appCommit: head,
+      testCommit: head,
+      runId: "801",
+      runAttempt: 3,
+    });
+    expect(artifact + result.stdout + result.stderr).not.toContain(
+      "private.fixture.transcript",
+    );
+  },
+);
 
 test.each(["violation", "unavailable"] as const)(
   "retains the actual backfill %s after confirmed cleanup",

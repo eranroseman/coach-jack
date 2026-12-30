@@ -35,7 +35,6 @@ export function checkReminderConfig(
     GITHUB_ACTIONS: env.GITHUB_ACTIONS === "true",
     GITHUB_EVENT_NAME: env.GITHUB_EVENT_NAME === "workflow_dispatch",
     GITHUB_REF: env.GITHUB_REF === "refs/heads/main",
-    GITHUB_REF_PROTECTED: env.GITHUB_REF_PROTECTED === "true",
     GITHUB_SHA: sha.test(revision) && revision === env.GITHUB_SHA,
     GITHUB_RUN_ID: runNumber.test(env.GITHUB_RUN_ID ?? ""),
     GITHUB_RUN_ATTEMPT:
