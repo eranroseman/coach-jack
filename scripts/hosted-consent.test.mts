@@ -283,3 +283,34 @@ test("confirms restoration when both cleanup writes commit before timing out", a
     restoration: { activationId: "restored" },
   });
 });
+
+test.each(["readModelSetting", "readPromptStatus"] as const)(
+  "blocks without rotating when the opening %s read is unavailable",
+  async (read) => {
+    const { ops, events, set } = fixture(baseline.selection.model);
+    vi.spyOn(ops, read).mockRejectedValueOnce(Error("private diagnostic"));
+    expect(await runHostedConsent(input, ops)).toEqual({
+      status: "blocked",
+      code: "CONSENT_OPENING_UNAVAILABLE",
+      restored: false,
+      purged: true,
+    });
+    expect(set).not.toHaveBeenCalled();
+    expect(events).toEqual(["purge"]);
+  },
+);
+test("fails an observed opening activation mismatch without rotating", async () => {
+  const { ops, events, set } = fixture();
+  ops.readPromptStatus = async () => ({
+    ...baseline,
+    activationId: "unexpected",
+  });
+  expect(await runHostedConsent(input, ops)).toMatchObject({
+    status: "failed",
+    code: "CONSENT_CHECK_FAILED",
+    restored: false,
+    purged: true,
+  });
+  expect(set).not.toHaveBeenCalled();
+  expect(events).toEqual(["purge"]);
+});

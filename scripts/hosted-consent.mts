@@ -54,6 +54,7 @@ export type ConsentOperations = {
 };
 type ConsentCode =
   | "CONSENT_MODEL_UNAVAILABLE"
+  | "CONSENT_OPENING_UNAVAILABLE"
   | "CONSENT_CHECK_FAILED"
   | "RESTORATION_FAILED"
   | "CLEANUP_UNCONFIRMED";
@@ -147,38 +148,44 @@ export async function runHostedConsent(
     result.status = "passed";
     delete result.code;
   } catch {
-    result.status = "failed";
-    result.code = "CONSENT_CHECK_FAILED";
-    if (exerciseStarted) result.caseFailure = "CONSENT_CHECK_FAILED";
+    // opening is assigned only after both readbacks, including a confirmed unset setting.
+    if (!result.opening) {
+      result.status = "blocked";
+      result.code = "CONSENT_OPENING_UNAVAILABLE";
+    } else if (exerciseStarted) {
+      result.caseFailure = "CONSENT_CHECK_FAILED";
+    }
   } finally {
     try {
-      // Both writes can commit before the CLI reports a timeout. Continue to read
-      // back the actual setting and head even when a write's reply was lost.
-      if (attempted) await ops.setModelSetting(original).catch(() => {});
-      const settingRestored = (await ops.readModelSetting()) === original;
-      const current = await readHead();
-      let expected = current;
-      if (attempted && settingRestored && !equal(current, baseline)) {
-        expected = await ops
-          .activate(revisionId, current.activationId)
-          .catch(readHead);
-      }
-      const restored = await readHead();
-      if (
-        !settingRestored ||
-        !equal(restored, expected) ||
-        !equal(restored, {
-          ...baseline,
-          activationId: restored.activationId,
-        }) ||
-        (await ops.readModelSetting()) !== original
-      ) {
-        result.status = "failed";
-        result.code = "RESTORATION_FAILED";
-        result.restorationFailure = "RESTORATION_FAILED";
-      } else {
-        result.restored = true;
-        result.restoration = restored;
+      if (exerciseStarted) {
+        // Both writes can commit before the CLI reports a timeout. Continue to read
+        // back the actual setting and head even when a write's reply was lost.
+        if (attempted) await ops.setModelSetting(original).catch(() => {});
+        const settingRestored = (await ops.readModelSetting()) === original;
+        const current = await readHead();
+        let expected = current;
+        if (attempted && settingRestored && !equal(current, baseline)) {
+          expected = await ops
+            .activate(revisionId, current.activationId)
+            .catch(readHead);
+        }
+        const restored = await readHead();
+        if (
+          !settingRestored ||
+          !equal(restored, expected) ||
+          !equal(restored, {
+            ...baseline,
+            activationId: restored.activationId,
+          }) ||
+          (await ops.readModelSetting()) !== original
+        ) {
+          result.status = "failed";
+          result.code = "RESTORATION_FAILED";
+          result.restorationFailure = "RESTORATION_FAILED";
+        } else {
+          result.restored = true;
+          result.restoration = restored;
+        }
       }
     } catch {
       result.status = "blocked";
