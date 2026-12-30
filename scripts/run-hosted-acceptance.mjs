@@ -615,20 +615,44 @@ async function openCandidate({
   return metadata;
 }
 
-export async function evaluateCandidate({ browser, ...setup }) {
+export async function evaluateCandidate({ browser, onClosing, ...setup }) {
   const metadata = await openCandidate(setup);
   const { activationId, model, providers } = metadata;
   const selection = { model, providers };
   const operator = setup.operator;
-  const cases = await browser(metadata);
-  const closing = await operator.invoke("coachPrompts:status", {});
-  if (
-    closing.active?.activationId !== activationId ||
-    !isDeepStrictEqual(closing.selection, selection)
-  )
-    throw new CandidateDrift(
-      "Hosted evidence incomplete. Activation or model selection changed.",
-    );
+  async function verifyClosing() {
+    try {
+      const closing = await operator.invoke("coachPrompts:status", {});
+      if (
+        onClosing &&
+        (!closing ||
+          !("active" in closing) ||
+          (closing.active !== null && !closing.active?.activationId) ||
+          typeof closing.selection?.model !== "string" ||
+          !Array.isArray(closing.selection.providers))
+      )
+        throw new Error("Closing verification unavailable.");
+      if (
+        closing.active?.activationId !== activationId ||
+        !isDeepStrictEqual(closing.selection, selection)
+      )
+        throw new CandidateDrift(
+          "Hosted evidence incomplete. Activation or model selection changed.",
+        );
+      onClosing?.("passed");
+    } catch (error) {
+      onClosing?.(error instanceof CandidateDrift ? "failed" : "blocked");
+      throw error;
+    }
+  }
+  let cases;
+  try {
+    cases = await browser(metadata);
+  } catch (error) {
+    if (onClosing) await verifyClosing().catch(() => {});
+    throw error;
+  }
+  await verifyClosing();
   return {
     ...metadata,
     visibility: "passed",
@@ -1259,9 +1283,8 @@ async function hostedComparison(values) {
               },
               { request, result, deployments },
             );
-          } catch (error) {
-            if (error instanceof CandidateDrift) result.browser = "failed";
-            // The arm retains every verified projection through cleanup.
+          } catch {
+            // The arm retains each independent check and its closing readback.
           }
           return result;
         },
@@ -1494,6 +1517,11 @@ async function runHosted(values, comparison) {
       deployment,
       operator,
       source: revision.source,
+      onClosing: comparison
+        ? (status) => {
+            comparison.result.closing = status;
+          }
+        : undefined,
       deploy: () => deployHostedFunctions(directory, scopedEnv),
       browser: async (candidate) => {
         if (comparison) {
@@ -1529,6 +1557,11 @@ async function runHosted(values, comparison) {
           backfill = rehearseHostedBackfill(
             (args) => invoke("planDeclines:backfill", args),
             1,
+            comparison
+              ? (status) => {
+                  comparison.result.backfill = status;
+                }
+              : undefined,
           );
         } finally {
           let clean = false;

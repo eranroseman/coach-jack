@@ -44,6 +44,8 @@ type Snapshot = {
   }[];
 };
 
+class ScenarioAssertionError extends Error {}
+
 const none: Route = { required: [] };
 const profile: Route = { required: ["saveAnswers"], optional: ["readAnswers"] };
 
@@ -124,7 +126,7 @@ export class Scenario {
       page.getByRole("button", { name: "Start my coaching record" }),
     ).toBeVisible({ timeout: 15000 });
     if (this.snapshot() !== null || this.captures().length)
-      throw new Error("Expected fresh account.");
+      throw new ScenarioAssertionError("Expected fresh account.");
     await expect(page.getByText(/Convex hosts your record/)).toBeVisible();
     await expect(
       page.getByText(
@@ -163,11 +165,9 @@ export class Scenario {
     )
       ?.replace(/^You/, "")
       .trim();
-    if (
-      !assistant ||
-      assistant.includes("I couldn’t finish this reply.") ||
-      user !== message
-    )
+    if (assistant?.includes("I couldn’t finish this reply."))
+      throw new ScenarioAssertionError("Reply failed.");
+    if (!assistant || user !== message)
       throw new Error("Incomplete browser exchange.");
     const initial = this.captures();
     const row = nextCapture(
@@ -187,13 +187,16 @@ export class Scenario {
         !dates?.length ||
         dates.length !== receipts ||
         dates.length !== writes ||
+        !validateCapture(initial, this.ctx.candidate.revisionId)
+      )
+        throw new Error("Missing review proof.");
+      if (
         !isDeepStrictEqual(before, this.facts()) ||
-        !validateCapture(initial, this.ctx.candidate.revisionId) ||
         row.steps.some((step) => step.phase === "continuation") ||
         !matchesRoute(row.steps, route) ||
         claimsCompletedSave(assistant)
       )
-        throw new Error("Unexpected state before review.");
+        throw new ScenarioAssertionError("Unexpected state before review.");
       const rows = draft.locator("fieldset");
       await expect(rows).toHaveCount(dates.length);
       for (const [index, date] of dates.entries()) {
@@ -209,7 +212,7 @@ export class Scenario {
           ) ||
           (await draft.getByLabel("Minutes (optional)").inputValue()) !== "20"
         )
-          throw new Error("Unexpected first activity draft.");
+          throw new ScenarioAssertionError("Unexpected first activity draft.");
       }
       await saveReviewedActivities(page, dates.length);
       if (continuation) {
@@ -220,11 +223,24 @@ export class Scenario {
         );
         await expect(replies).toHaveCount(count + 1);
         assistant = await answer();
-        if (!assistant || assistant.includes("I couldn’t finish this reply."))
-          throw new Error("Incomplete continuation.");
+        if (assistant?.includes("I couldn’t finish this reply."))
+          throw new ScenarioAssertionError("Continuation failed.");
+        if (!assistant) throw new Error("Incomplete continuation.");
       }
-      if (!reviewedCapture(prior, row, this.captures(), continuation))
-        throw new Error("Unexpected evidence after review.");
+      const afterReview = this.captures();
+      if (
+        !validateCapture(afterReview, this.ctx.candidate.revisionId) ||
+        !afterReview.some(
+          (capture) =>
+            capture.accountId === row.accountId &&
+            capture.recordId === recordId &&
+            capture.conversationId === conversationId &&
+            capture.turnId === turnId,
+        )
+      )
+        throw new Error("Missing reviewed capture.");
+      if (!reviewedCapture(prior, row, afterReview, continuation))
+        throw new ScenarioAssertionError("Unexpected evidence after review.");
     } else {
       checks.push((await draft.count()) === 0);
       if (
@@ -239,7 +255,7 @@ export class Scenario {
       !this.conversations.has(page) &&
       [...this.conversations.values()].includes(conversationId)
     )
-      throw new Error("Expected a new conversation.");
+      throw new ScenarioAssertionError("Expected a new conversation.");
     this.conversations.set(page, conversationId);
     const delta = after.revision - before.revision;
     const assertions = [
@@ -606,7 +622,19 @@ async function executeScenarios(
           console.log(`Prompt browser case stopped: ${caseId}`);
         throw error;
       }
-      if (!signal.aborted) failed.push({ caseId, stage });
+      if (!signal.aborted) {
+        // Playwright assertion errors carry matcherResult. Transport and capture errors do not.
+        const assertion =
+          error instanceof ScenarioAssertionError ||
+          (error instanceof Error &&
+            "matcherResult" in error &&
+            !!error.matcherResult);
+        failed.push({
+          caseId,
+          stage,
+          outcome: assertion ? "failed" : "blocked",
+        });
+      }
     } finally {
       signal.removeEventListener("abort", cancel);
       try {
@@ -620,7 +648,7 @@ async function executeScenarios(
       } catch (error) {
         // biome-ignore lint/correctness/noUnsafeFinally: Strict runs must surface unconfirmed teardown.
         if (!diagnostic) throw error;
-        failed.push({ caseId, stage: "cleanup" });
+        failed.push({ caseId, stage: "cleanup", outcome: "blocked" });
       }
     }
     if (failed.at(-1)?.stage === "cleanup") break;

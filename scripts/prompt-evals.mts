@@ -539,6 +539,7 @@ export async function checkPromptSuite(
 
 export type CheckStatus = "passed" | "failed" | "blocked";
 export type CaseFailure = {
+  outcome: "failed" | "blocked";
   caseId: CaseId;
   stage: "setup" | "scenario" | "cleanup";
 };
@@ -561,10 +562,7 @@ export async function diagnosticCaseOutcomes(
       (row) => row.caseId === caseId && row.stage !== "cleanup",
     );
     if (failure) {
-      cases.push({
-        ...failure,
-        outcome: failure.stage === "scenario" ? "failed" : "blocked",
-      });
+      cases.push(failure);
       continue;
     }
     const cleanupFailed = run.failed.some(

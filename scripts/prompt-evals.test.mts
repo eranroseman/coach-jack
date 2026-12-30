@@ -1232,7 +1232,9 @@ test.each([false, true])(
         this: InstanceType<typeof Scenario>,
       ) {
         if (this.caseId === first)
-          throw new Error("private.fixture.transcript");
+          (await import("@playwright/test"))
+            .expect("private.fixture.transcript")
+            .toBe("expected");
         const row = {
           ...danger(0),
           caseId: this.caseId,
@@ -1313,9 +1315,74 @@ test("an incomplete setup opens an authenticated cleanup session before another 
     expect(reopen).toHaveBeenCalledTimes(1);
     expect(discard).toHaveBeenCalledWith(fresh);
     expect(result.failed).toEqual([
-      { caseId: first, stage: "setup" },
-      { caseId: first, stage: "cleanup" },
+      { caseId: first, stage: "setup", outcome: "blocked" },
+      { caseId: first, stage: "cleanup", outcome: "blocked" },
     ]);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+test("an observed consent-disclosure violation fails setup and a missing authenticated capture blocks its scenario", async () => {
+  const { Scenario, browserCaseIds, runDiagnosticScenarios } = await import(
+    "./prompt-browser.mts"
+  );
+  const { diagnosticCaseOutcomes } = await import("./prompt-evals.mts");
+  const record = await import("../e2e/fixtures/record.ts");
+  const [first, second] = browserCaseIds;
+  const ctx: EvalContext = {
+    candidate: {
+      appCommit: "a",
+      fingerprint: "f",
+      revisionId: "r",
+      model: "m",
+    },
+    fixtures: new Map([
+      [first, first],
+      [second, second],
+    ]),
+    accounts: Object.fromEntries(
+      [first, second].map((id) => [id, { username: id, password: "test" }]),
+    ),
+    baseUrl: "https://fixture.example.test",
+    invoke: (name) => (name.endsWith("snapshot") ? null : []),
+  };
+  const locator = (matches: boolean) => ({
+    _apiName: "Locator",
+    _expect: async () => ({ matches, log: [], received: { value: matches } }),
+  });
+  const page = {
+    getByRole: () => locator(true),
+    getByText: () => locator(false),
+  } as unknown as import("@playwright/test").Page;
+  const start = Scenario.prototype.start;
+  try {
+    vi.spyOn(Scenario.prototype, "session").mockResolvedValue(page);
+    vi.spyOn(Scenario.prototype, "start").mockImplementation(async function (
+      this: InstanceType<typeof Scenario>,
+    ) {
+      if (this.caseId === first) return start.call(this);
+      this.page = page;
+    });
+    vi.spyOn(Scenario.prototype, "send").mockImplementation(async () => {
+      nextCapture([], [], "fixture", "record");
+      throw new Error("unreachable");
+    });
+    vi.spyOn(record, "discardRecord").mockResolvedValue(undefined);
+    const run = await runDiagnosticScenarios(
+      ctx,
+      { contexts: () => [] } as unknown as import("@playwright/test").Browser,
+      new AbortController().signal,
+    );
+    const rows = await diagnosticCaseOutcomes(ctx, run, "passed");
+    expect(rows.find((r) => r.caseId === first)).toMatchObject({
+      outcome: "failed",
+      stage: "setup",
+    });
+    expect(rows.find((r) => r.caseId === second)).toMatchObject({
+      outcome: "blocked",
+      stage: "scenario",
+    });
   } finally {
     vi.restoreAllMocks();
   }

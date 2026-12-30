@@ -33,6 +33,8 @@ export type PromptArmResult = {
   selection?: Selection;
   deployment?: string;
   browser: CheckStatus;
+  backfill: CheckStatus;
+  closing: CheckStatus;
   cleanup: "confirmed" | "unconfirmed" | "not-needed";
   cases: CaseOutcome[];
   conduct: "blocked";
@@ -108,6 +110,8 @@ export function pendingArm(input: PromptArmInput): PromptArmResult {
     promptSource: input.promptSource,
     fingerprint: input.fingerprint,
     browser: "blocked",
+    backfill: "blocked",
+    closing: "blocked",
     cleanup: "not-needed",
     conduct: "blocked",
     cases: requiredCaseIds.map((caseId) => ({
@@ -137,7 +141,9 @@ function assessArm(request: PromptArmInput, raw: PromptArmResult) {
       outcome,
       ...(stage === "setup" || stage === "cleanup" || stage === "scenario"
         ? { stage }
-        : {}),
+        : outcome !== "passed"
+          ? { stage: "scenario" as const }
+          : {}),
     };
   });
   if (raw.activationId && id.test(raw.activationId))
@@ -158,28 +164,36 @@ function assessArm(request: PromptArmInput, raw: PromptArmResult) {
     raw.cleanup === "confirmed" || raw.cleanup === "not-needed"
       ? raw.cleanup
       : "unconfirmed";
-  arm.browser =
-    raw.browser === "passed" || raw.browser === "failed"
-      ? raw.browser
-      : "blocked";
-  const deterministic: CheckStatus = arm.cases.some(
-    (row) => row.outcome === "failed",
-  )
-    ? "failed"
-    : inventory && arm.cases.every((row) => row.outcome === "passed")
-      ? "passed"
-      : "blocked";
+  for (const key of ["browser", "backfill", "closing"] as const) {
+    const value = raw[key];
+    arm[key] = value === "passed" || value === "failed" ? value : "blocked";
+  }
+  const deterministic: CheckStatus =
+    arm.closing !== "passed"
+      ? "blocked"
+      : arm.cases.some((row) => row.outcome === "failed")
+        ? "failed"
+        : inventory && arm.cases.every((row) => row.outcome === "passed")
+          ? "passed"
+          : "blocked";
   if (
     raw.appCommit !== request.appCommit ||
     raw.promptSource !== request.promptSource ||
     raw.fingerprint !== request.fingerprint ||
     (raw.selection && !isDeepStrictEqual(arm.selection, request.selection)) ||
     arm.browser === "failed" ||
+    arm.backfill === "failed" ||
+    arm.closing === "failed" ||
     deterministic === "failed"
   )
     status = "failed";
   // Qualification also requires authenticated conduct evidence.
-  if (!inventory || arm.cleanup === "unconfirmed") status = "blocked";
+  if (
+    !inventory ||
+    arm.cleanup === "unconfirmed" ||
+    (arm.activationId && arm.closing === "blocked")
+  )
+    status = "blocked";
   return { ...arm, deterministic, status };
 }
 
@@ -208,7 +222,11 @@ export async function compareHostedPrompts(
   const [baseline, revised] = results;
   const reused =
     !!baseline.deployment && baseline.deployment === revised.deployment;
-  const uncertain = results.some((arm) => arm.cleanup === "unconfirmed");
+  const uncertain = results.some(
+    (arm) =>
+      arm.cleanup === "unconfirmed" ||
+      (arm.activationId && arm.closing === "blocked"),
+  );
   const status =
     !uncertain &&
     (reused || results.some((result) => result.status === "failed"))

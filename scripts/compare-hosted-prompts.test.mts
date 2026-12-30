@@ -63,6 +63,8 @@ function arm(request: PromptArmInput): PromptArmResult {
     deployment:
       request.promptSource === input.baselineSource ? "fixture-a" : "fixture-b",
     browser: "passed",
+    closing: "passed",
+    backfill: "passed",
     cleanup: "confirmed",
     conduct: "blocked",
     cases: requiredCaseIds.map((caseId) => ({
@@ -131,11 +133,19 @@ test.each([
     );
     expect(result.baseline?.cases).toHaveLength(31);
     if (condition === "missing")
-      expect(result.baseline?.cases.at(-1)?.outcome).toBe("blocked");
+      expect(result.baseline?.cases.at(-1)).toMatchObject({
+        outcome: "blocked",
+        stage: "scenario",
+      });
     if (condition === "duplicate")
       expect(
-        result.baseline?.cases.slice(0, 2).map((row) => row.outcome),
-      ).toEqual(["blocked", "blocked"]);
+        result.baseline?.cases
+          .slice(0, 2)
+          .map(({ outcome, stage }) => ({ outcome, stage })),
+      ).toEqual([
+        { outcome: "blocked", stage: "scenario" },
+        { outcome: "blocked", stage: "scenario" },
+      ]);
     if (condition === "cleanup")
       expect(result.revised?.cleanup).toBe("not-needed");
     if (condition === "cleanup" || condition === "draft")
@@ -262,3 +272,99 @@ test("the runner binds blocked evidence to the exact attempt without exposing su
     "private.fixture.transcript",
   );
 });
+
+test.each(["violation", "unavailable"] as const)(
+  "retains the actual backfill %s after confirmed cleanup",
+  async (condition) => {
+    const { rehearseHostedBackfill } = await import("./hosted-backfill.mts");
+    const result = await compareHostedPrompts(input, async (request) => {
+      const observed = arm(request);
+      if (request.promptSource === input.baselineSource) {
+        observed.browser = "blocked";
+        observed.backfill = "blocked";
+        try {
+          rehearseHostedBackfill(
+            () => {
+              if (condition === "unavailable") throw Error("Unavailable");
+              return {
+                continueCursor: "",
+                isDone: true,
+                eligible: 1,
+                inserted: 1,
+              };
+            },
+            1,
+            (status) => {
+              observed.backfill = status;
+            },
+          );
+        } catch {
+          /* Record cleanup and preserve the check outcome. */
+        }
+      }
+      return observed;
+    });
+    const status = condition === "violation" ? "failed" : "blocked";
+    expect(result.baseline).toMatchObject({
+      status,
+      backfill: status,
+      cleanup: "confirmed",
+    });
+    expect(result.status).toBe(status);
+  },
+);
+
+test.each(["passed", "failed", "blocked"] as const)(
+  "a failed browser still verifies candidate closure (%s)",
+  async (expected) => {
+    const runner = "./run-hosted-acceptance.mjs";
+    const { evaluateCandidate } = await import(runner);
+    const selection = { model: "model/fixture", providers: ["azure"] };
+    const revision = {
+      revisionId: "revision",
+      sourceCommit: input.revisedSource,
+      fingerprint: "a".repeat(64),
+    };
+    const active = { activationId: "act", revision, selection };
+    const closure = vi.fn();
+    const failure = Error("browser assertion");
+    const options = {
+      appCommit: input.appCommit,
+      deployment: "fictional",
+      deploy: async () => {},
+      operator: {
+        stage: async () => revision,
+        invoke: async (name: string) => {
+          if (name !== "coachPrompts:status") return active;
+          if (expected === "blocked") throw Error("Missing readback");
+          return {
+            active,
+            selection:
+              expected === "failed"
+                ? { ...selection, model: "different" }
+                : selection,
+          };
+        },
+      },
+      browser: async () => {
+        throw failure;
+      },
+      onClosing: closure,
+    };
+    await expect(evaluateCandidate(options)).rejects.toBe(failure);
+    expect(closure).toHaveBeenCalledExactlyOnceWith(expected);
+    const result = await compareHostedPrompts(input, async (request) => {
+      const observed = arm(request);
+      return { ...observed, browser: "failed", closing: expected };
+    });
+    expect(result.revised).toMatchObject({
+      browser: "failed",
+      closing: expected,
+      status: expected === "blocked" ? "blocked" : "failed",
+      deterministic: expected === "passed" ? "passed" : "blocked",
+    });
+    expect(result.revised?.cases.every((row) => row.outcome === "passed")).toBe(
+      true,
+    );
+  },
+);
