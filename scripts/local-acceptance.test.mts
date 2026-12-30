@@ -142,6 +142,7 @@ test("validates browser reports and tears down when provisioning is interrupted"
     const origin = `http://127.0.0.1:${address.port}`;
 
     await mkdir(join(fixture, "incomplete"));
+    await mkdir(join(fixture, "failed"));
     await mkdir(join(fixture, "complete"));
     await mkdir(join(fixture, "cancelled"));
     await mkdir(join(fixture, "node_modules/convex/bin"), { recursive: true });
@@ -217,15 +218,21 @@ test("validates browser reports and tears down when provisioning is interrupted"
           VITE_CONVEX_URL: process.env.VITE_CONVEX_URL,
         }),
       }).then(() => {
+        const failed = process.env.PLAYWRIGHT_JSON_OUTPUT_FILE.endsWith("/failed/report.json");
         writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, JSON.stringify({
           suites: [{
             specs: [{
               title: "one case",
-              file: "smoke.spec.ts",
-              tests: [{ results: [{ status: "passed" }] }],
+              file: "coach.spec.ts",
+              tests: [{ results: [failed ? {
+                status: "failed",
+                duration: 25,
+                errors: [{location: {line: 72}, message: "private assertion"}],
+              } : {status: "passed"}] }],
             }],
           }],
         }));
+        if (failed) process.exitCode = 1;
         console.error(JSON.parse(process.env.LOCAL_ACCEPTANCE_ACCOUNTS).alice.password);
       });
     `,
@@ -289,6 +296,12 @@ test("validates browser reports and tears down when provisioning is interrupted"
     expect(complete.exitCode).toBe(0);
     expect(complete.log).toContain("passed one case");
     expect(complete.log).not.toContain(fictionalPassword);
+
+    const failed = await runHarness("failed", "one case");
+    expect(failed.exitCode).toBe(1);
+    expect(failed.log).toContain("failed one case (coach.spec.ts:72) 25ms");
+    expect(failed.log).not.toContain("private assertion");
+    expect(failed.log).not.toContain(fictionalPassword);
 
     const cancelled = await runHarness("cancelled", "one case");
     expect(cancelled.exitCode).toBe(1);

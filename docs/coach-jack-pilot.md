@@ -62,7 +62,7 @@ npm run acceptance:hosted
 
 Four long scenarios report per-case timings in the hosted job log. These cover the 45-minute week, plan decisions across sessions, matching an existing attempt and twelve-week progress. Read each `Case timing` line alongside the preceding case title.
 
-- `setup` covers opening the sessions and preparing initial data. `reply_wait` covers waiting for Coach after sending or confirming. Concurrent waits are counted once. `ui_other` covers the rest of the timed browser work. These three intervals exclude teardown.
+- `setup` covers opening the sessions and preparing initial data. `reply_wait` starts at the Send interaction or reviewed save and ends when the reply or continuation appears. It includes the click, any save and the browser's wait for the update. Concurrent waits are counted once. `ui_other` covers the rest of the timed browser work. These three intervals exclude teardown.
 - `observed_gateway_fetch_sum` adds the time until each staged gateway fetch returns or fails. Concurrent calls can overlap. This figure falls within reply handling and must be kept separate from the three wall times. Check `replies_with_timing` before interpreting it. Missing observations are unknown.
 - The timers emit counts and durations only. They do not change the one-worker default, case verdicts or accepted release evidence.
 

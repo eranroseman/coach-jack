@@ -125,7 +125,7 @@ function appendCaseLines(
   const failure =
     location &&
     Number.isInteger(location.line) &&
-    /^(pilot|hosted-styles)\.spec\.ts$/.test(spec.file)
+    /^(pilot|hosted-styles|coach|smoke)\.spec\.ts$/.test(spec.file)
       ? ` (${spec.file}:${location.line})`
       : "";
   const timing =

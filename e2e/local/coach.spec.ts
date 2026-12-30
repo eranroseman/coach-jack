@@ -62,13 +62,16 @@ local(
     const second = await signInAs("consent");
     await expect(composer(second)).toBeEditable();
     const actions: string[] = [];
+    const requests: string[] = [];
     for (const page of [first, second]) {
       page.on("console", (event) => {
         const marker =
-          /\[CONVEX A\(coach:(sendTurn|continueAfterSave)\)\] \[LOG\].*COACH_ACCEPTANCE_TOOLS/.exec(
+          /\[CONVEX A\(coach:(sendTurn|continueAfterSave)\)\] \[LOG\].*COACH_ACCEPTANCE_(TOOLS|GATEWAY_TIMING)/.exec(
             event.text(),
           );
-        if (marker) actions.push(marker[1]);
+        if (!marker) return;
+        // The fetch timer also fires on failures, before a turn can complete.
+        (marker[2] === "TOOLS" ? actions : requests).push(marker[1]);
       });
     }
     const today = Temporal.Now.plainDateISO(timeZone).toString();
@@ -77,6 +80,8 @@ local(
       `Draft activities for ${today} and show progress ${today} through ${today}`,
     );
     await expect(draft(first)).toBeVisible();
+    // The draft takes one tool call and a second request for the reply.
+    await expect.poll(() => requests).toEqual(["sendTurn", "sendTurn"]);
     await expireLocalConsent();
     for (const page of [first, second]) {
       await expect(
@@ -91,6 +96,7 @@ local(
     ).toHaveCount(1);
     await coach(second);
     await expect.poll(() => actions).toEqual(["sendTurn"]);
+    expect(requests).toEqual(["sendTurn", "sendTurn"]);
     await second
       .getByRole("button", { name: "Agree and continue chatting" })
       .click();
@@ -102,6 +108,7 @@ local(
     await expect(reply).toBeVisible();
     await expect(reply).not.toHaveAttribute("data-continuation", "complete");
     await expect.poll(() => actions).toEqual(["sendTurn", "sendTurn"]);
+    expect(requests).toEqual(["sendTurn", "sendTurn", "sendTurn"]);
   },
 );
 

@@ -340,7 +340,9 @@ export async function runLocalAcceptance({
       if (!address || typeof address === "string") throw new Error(failure);
 
       const report = join(directory, "report.json");
-      await runChild(
+      // Playwright writes its report even when an assertion fails. Only print
+      // the known cases and locations, never the raw error or browser output.
+      const exitedCleanly = await runChild(
         join(root, "node_modules/.bin/playwright"),
         [
           "test",
@@ -362,10 +364,16 @@ export async function runLocalAcceptance({
           LOCAL_ACCEPTANCE_ACCOUNTS: JSON.stringify(accounts),
         },
         signal,
+      ).then(
+        () => true,
+        () => false,
       );
       const { suites } = JSON.parse(await readFile(report, "utf8"));
       const assessment = assessBrowserCases(suites, requiredCases);
-      if (!assessment.passed) throw new Error(failure);
+      if (!exitedCleanly || !assessment.passed) {
+        for (const line of assessment.lines) console.error(line);
+        throw new Error(failure);
+      }
       signal.throwIfAborted();
       return assessment.retries;
     });
