@@ -4,7 +4,7 @@ How the engineering skills use this repo's domain documentation. The repo has a 
 
 ## Before exploring
 
-Read [`GLOSSARY.md`](../../GLOSSARY.md) and the ADRs in [`docs/adr/`](../adr/) that touch the area you're about to work in.
+Read [`GLOSSARY.md`](../../GLOSSARY.md) and consult the relevant sections of the [architecture guide](../architecture.md) and any related ADRs under `docs/adr/`.
 
 ## Use the glossary's vocabulary
 
