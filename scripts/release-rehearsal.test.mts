@@ -600,6 +600,10 @@ test("rollback rejects a valid fictional review with unrelated selection before 
 });
 
 test("only the full exact-attempt reusable checks authorize preflight and writer", () => {
+  const attempt = {
+    ...expected,
+    startedAt: Date.parse("2026-12-30T21:47:18Z"),
+  };
   const jobs = ["checks / web", "checks / browser-smoke"].map((name) => ({
     name,
     run_id: 12,
@@ -607,13 +611,15 @@ test("only the full exact-attempt reusable checks authorize preflight and writer
     head_sha: appCommit,
     status: "completed",
     conclusion: "success",
+    started_at: "2026-12-30T21:47:28Z",
+    completed_at: "2026-12-30T21:48:45Z",
   }));
-  expect(requireChecks(jobs, expected)).toEqual({
+  expect(requireChecks(jobs, attempt)).toEqual({
     web: "success",
     "browser-smoke": "success",
   });
   for (const partial of ["preflight", "writer"]) {
-    const rerun = { ...expected, runAttempt: 2 };
+    const rerun = { ...attempt, runAttempt: 2 };
     const partialJobs = [
       ...jobs,
       { ...jobs[0], name: partial, run_attempt: 2 },
@@ -629,11 +635,36 @@ test("only the full exact-attempt reusable checks authorize preflight and writer
     { head_sha: old },
     { status: "in_progress" },
     { conclusion: "failure" },
+    { started_at: null },
+    { completed_at: "2026-12-30T21:47:27Z" },
   ])
     expect(() =>
-      requireChecks([jobs[0], { ...jobs[1], ...change }], expected),
+      requireChecks([jobs[0], { ...jobs[1], ...change }], attempt),
     ).toThrow();
-  expect(() => requireChecks([...jobs, jobs[0]], expected)).toThrow();
+  expect(() => requireChecks([...jobs, jobs[0]], attempt)).toThrow();
+});
+
+test("a job-only rerun cannot use successes GitHub copied from an earlier attempt", () => {
+  const rerun = {
+    ...expected,
+    runAttempt: 2,
+    startedAt: Date.parse("2026-12-30T22:28:19Z"),
+  };
+  const copied = ["checks / web", "checks / browser-smoke"].map((name) => ({
+    name,
+    run_id: 12,
+    run_attempt: 2,
+    head_sha: appCommit,
+    status: "completed",
+    conclusion: "success",
+    started_at: "2026-12-30T21:47:28Z",
+    completed_at: "2026-12-30T21:48:45Z",
+  }));
+  expect(checkOutcomes(copied, rerun)).toEqual({
+    web: "unavailable",
+    "browser-smoke": "unavailable",
+  });
+  expect(() => requireChecks(copied, rerun)).toThrow();
 });
 
 test.each(["postcheck", "publish-mismatch"] as const)(
@@ -862,12 +893,23 @@ test("the report reads exact attempt jobs and retains the hosted failure indepen
       head_sha: appCommit,
       status: "completed",
       conclusion: "success",
+      started_at: "2026-12-30T21:47:28Z",
+      completed_at: "2026-12-30T21:48:45Z",
     }));
+    const attempt = {
+      id: 12,
+      run_attempt: 1,
+      head_sha: appCommit,
+      run_started_at: "2026-12-30T21:47:18Z",
+    };
     await writeFile(
       join(directory, "gh"),
       `#!/bin/sh
-test "$2" = 'repos/${repository}/actions/runs/12/attempts/1/jobs?per_page=100' || exit 1
-echo '${JSON.stringify({ jobs, total_count: jobs.length })}'
+case "$2" in
+  'repos/${repository}/actions/runs/12/attempts/1') echo '${JSON.stringify(attempt)}' ;;
+  'repos/${repository}/actions/runs/12/attempts/1/jobs?per_page=100') echo '${JSON.stringify({ jobs, total_count: jobs.length })}' ;;
+  *) exit 1 ;;
+esac
 `,
       { mode: 0o700 },
     );

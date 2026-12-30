@@ -5,7 +5,9 @@ import { BackfillAssertionError } from "./hosted-backfill.mts";
 import type { HostedCase } from "./hosted-acceptance-report.mts";
 import type { HostedEvidence } from "./hosted-release-evidence.mts";
 
-type Identity = Pick<HostedEvidence, "runId" | "runAttempt" | "appCommit">;
+type Identity = Pick<HostedEvidence, "runId" | "runAttempt" | "appCommit"> & {
+  startedAt: number;
+};
 type Job = {
   name: string;
   run_id: number;
@@ -13,17 +15,23 @@ type Job = {
   head_sha: string;
   status: string;
   conclusion: string | null;
+  started_at: string | null;
+  completed_at: string | null;
 };
 export function checkOutcomes(jobs: readonly Job[], identity: Identity) {
   function outcome(name: string) {
     const matches = jobs.filter((job) => job.name === `checks / ${name}`);
     const job = matches[0];
+    const startedAt = Date.parse(job?.started_at ?? "");
+    const completedAt = Date.parse(job?.completed_at ?? "");
     if (
       matches.length !== 1 ||
       String(job.run_id) !== identity.runId ||
       job.run_attempt !== identity.runAttempt ||
       job.head_sha !== identity.appCommit ||
-      job.status !== "completed"
+      job.status !== "completed" ||
+      // GitHub copies jobs into partial reruns and retains their execution timestamps.
+      !(identity.startedAt <= startedAt && startedAt <= completedAt)
     )
       return "unavailable";
     return job.conclusion ?? "unavailable";
@@ -105,16 +113,28 @@ function main() {
     appCommit: env.GITHUB_SHA!,
   };
   const report = process.argv[2] === "report";
+  const attempt = { ...identity, startedAt: Number.NaN };
   let jobs: Job[] = [];
   try {
-    const endpoint = `repos/${env.GITHUB_REPOSITORY}/actions/runs/${identity.runId}/attempts/${identity.runAttempt}/jobs?per_page=100`;
-    const response = JSON.parse(
-      execFileSync("gh", ["api", endpoint], {
-        env: { PATH: env.PATH, HOME: env.HOME, GH_TOKEN: env.GH_TOKEN },
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }),
-    );
+    const endpoint = `repos/${env.GITHUB_REPOSITORY}/actions/runs/${identity.runId}/attempts/${identity.runAttempt}`;
+    function api(path: string) {
+      return JSON.parse(
+        execFileSync("gh", ["api", path], {
+          env: { PATH: env.PATH, HOME: env.HOME, GH_TOKEN: env.GH_TOKEN },
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        }),
+      );
+    }
+    const metadata = api(endpoint);
+    if (
+      String(metadata.id) === identity.runId &&
+      metadata.run_attempt === identity.runAttempt &&
+      metadata.head_sha === identity.appCommit &&
+      typeof metadata.run_started_at === "string"
+    )
+      attempt.startedAt = Date.parse(metadata.run_started_at);
+    const response = api(`${endpoint}/jobs?per_page=100`);
     if (
       Array.isArray(response.jobs) &&
       response.jobs.length === response.total_count
@@ -123,7 +143,7 @@ function main() {
   } catch {
     // Fail closed in the gate. Keep any observed failures in the final report.
   }
-  if (!report) return requireChecks(jobs, identity);
+  if (!report) return requireChecks(jobs, attempt);
   const temp = env.RUNNER_TEMP!;
   const read = (name: string) => {
     const path = join(temp, name);
@@ -133,7 +153,7 @@ function main() {
   const diagnostics = ["hosted", "transition"]
     .map((name) => read(`${name}.json.diagnostic.json`))
     .filter(Boolean);
-  const checks = checkOutcomes(jobs, identity);
+  const checks = checkOutcomes(jobs, attempt);
   const skipped = env.WRITER === "skipped" || env.PROMOTION === "skipped";
   const cleanup =
     diagnostics.length === 0 ||
