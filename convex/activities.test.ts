@@ -1,6 +1,11 @@
-import { expect, test, vi } from "vitest";
+import { expect, test, vi, onTestFinished } from "vitest";
 import { api, internal } from "./_generated/api";
-import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
+import {
+  reviewRemoval,
+  newPilot,
+  startFixtureRecord,
+  startFixtureWork,
+} from "./test.setup";
 import { validateLocalDate, weekBounds, weekOf } from "./domain/calendar";
 import { seedWeek45 } from "./weekFixtures";
 
@@ -98,11 +103,10 @@ test("retries reuse the receipt without merging separate outings", async () => {
     firstReceipt,
   );
 
-  const removal = {
+  const removal = await reviewRemoval(alice, {
     recordId,
     activityId: firstReceipt.activityId,
-    expectedVersion: 2,
-  };
+  });
   await expect(
     alice.mutation(api.activities.remove, { ...removal, expectedVersion: 1 }),
   ).rejects.toThrow("STALE_ACTIVITY");
@@ -511,11 +515,13 @@ test("reviewed batch conflicts roll back and retries recover removed entries", a
       "SUBMISSION_MISMATCH",
     );
   }
-  await alice.mutation(api.activities.remove, {
-    recordId,
-    activityId: saved[0].activityId,
-    expectedVersion: 1,
-  });
+  await alice.mutation(
+    api.activities.remove,
+    await reviewRemoval(alice, {
+      recordId,
+      activityId: saved[0].activityId,
+    }),
+  );
   const after = await preview();
   expect(await alice.mutation(save, batch)).toEqual([
     { ...saved[0], status: "removed" },
@@ -568,11 +574,13 @@ test("reviewed replay checks surviving matches and terminal item keys", async ()
   const batch = { ...turn, activities: [activity, linked] };
   const save = api.coachTurns.confirmActivities;
   const [first, second] = await alice.mutation(save, batch);
-  const removed = await alice.mutation(api.activities.remove, {
-    recordId,
-    activityId: first.activityId,
-    expectedVersion: 1,
-  });
+  const removed = await alice.mutation(
+    api.activities.remove,
+    await reviewRemoval(alice, {
+      recordId,
+      activityId: first.activityId,
+    }),
+  );
   const { receipt, link } = await t.run(async ({ db }) => {
     const receipt = await db
       .query("activityReceipts")
@@ -684,11 +692,13 @@ test("weekly entries require a valid past or current week and pillar, with exerc
       completedCount: 1,
       revision: 1,
     });
-    await alice.mutation(api.activities.remove, {
-      recordId,
-      activityId,
-      expectedVersion: 2,
-    });
+    await alice.mutation(
+      api.activities.remove,
+      await reviewRemoval(alice, {
+        recordId,
+        activityId,
+      }),
+    );
     expect(await read("2026-W50")).toMatchObject({
       recorded: false,
       completedCount: 0,
@@ -697,4 +707,154 @@ test("weekly entries require a valid past or current week and pillar, with exerc
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("another agreement invalidates an open removal preview", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+    const { alice, bob } = await newPilot();
+    const recordId = await startFixtureRecord(alice);
+    const week = "2026-W51";
+    const summary = () =>
+      alice.query(api.weekly.get, { week, asOf: activity.date });
+    await alice.mutation(api.planChanges.apply, {
+      recordId,
+      revision: 0,
+      change: {
+        kind: "createWeek",
+        week,
+        activities: [
+          { type: "Walk", date: null, schedule: "After lunch", minutes: 30 },
+          {
+            type: "Time together",
+            date: null,
+            pillar: "connection",
+            schedule: "Weekend",
+            criteria: { kind: "done" },
+          },
+        ],
+      },
+    });
+    const [{ id: walkId }, { id: connectionId }] = (await summary()).planned;
+    const { activityId } = await alice.mutation(api.activities.log, {
+      recordId,
+      submissionId: "walk",
+      activity: { ...activity, minutes: 30 },
+      plannedId: walkId,
+    });
+    const target = { recordId, activityId };
+    const turn = { recordId, conversationId: "tab", turnId: "together" };
+    await startFixtureWork(alice, { ...turn, sequence: 1, consentVersion: 1 });
+    const proposal = await alice.mutation(internal.proposals.offer, {
+      ...turn,
+      reason: "Walk with a friend",
+      change: {
+        kind: "linkActivity",
+        basis: "shared",
+        plannedId: connectionId,
+        activityId,
+      },
+    });
+    const preview = () => alice.query(api.activities.previewRemoval, target);
+    const old = await preview();
+    expect(old.affected).toEqual([{ id: walkId, type: "Walk" }]);
+    await expect(
+      bob.query(api.activities.previewRemoval, {
+        ...target,
+        recordId: await startFixtureRecord(bob),
+      }),
+    ).rejects.toThrow("STALE_ACTIVITY");
+    await alice.mutation(api.proposals.respond, {
+      recordId,
+      proposalId: proposal.id,
+      decision: "accept",
+    });
+    await expect(
+      alice.mutation(api.activities.remove, {
+        ...target,
+        revision: old.revision,
+        expectedVersion: old.expectedVersion,
+      }),
+    ).rejects.toThrow("STALE_PREVIEW");
+    await alice.mutation(api.activities.correct, {
+      ...target,
+      expectedVersion: 1,
+      activity: { ...activity, minutes: 10 },
+    });
+    const after = await summary();
+    expect(after).toMatchObject({
+      completedCount: 1,
+      knownMinutes: 10,
+      counts: { partial: 1, fulfilled: 1 },
+    });
+    const { affected, ...approval } = await preview();
+    expect(affected.map((x) => x.id).sort()).toEqual(
+      [walkId, connectionId].sort(),
+    );
+    expect(await summary()).toEqual(after);
+    await alice.mutation(api.activities.remove, { ...target, ...approval });
+    expect((await summary()).counts.unknown).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("declined invitations fulfill repeated invitations but never an unagreed meetup", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+  const { alice } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  const week = "2026-W51";
+  const summary = async () =>
+    (await alice.query(api.weekly.get, { week, asOf: activity.date })).planned;
+  const invitation = {
+    type: "Invite",
+    date: null,
+    pillar: "connection",
+    schedule: "Weekend",
+    criteria: { kind: "done" },
+  } as const;
+  await alice.mutation(api.planChanges.apply, {
+    recordId,
+    revision: 0,
+    change: {
+      kind: "createWeek",
+      week,
+      activities: [
+        { ...invitation, times: 2 },
+        { ...invitation, type: "Meet up" },
+      ],
+    },
+  });
+  const plannedId = (await summary())[0].id;
+  for (const submissionId of ["one", "two"]) {
+    await alice.mutation(api.activities.log, {
+      recordId,
+      submissionId,
+      activity: {
+        date: null,
+        week,
+        type: "Invite",
+        pillar: "connection",
+        notes: "Declined",
+      },
+      plannedId,
+      requirePlannedMatch: true,
+    });
+    if (submissionId === "one")
+      expect((await summary())[0]).toMatchObject({
+        fulfilledCount: 1,
+        outcome: { status: "partial" },
+      });
+  }
+  expect(
+    (await summary()).map((p) => [p.fulfilledCount, p.outcome.status]),
+  ).toEqual([
+    [2, "fulfilled"],
+    [0, "unknown"],
+  ]);
 });

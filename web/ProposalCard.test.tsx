@@ -284,7 +284,7 @@ test.each([
   ],
   [
     "reconsiderSubstitution",
-    "Count this completed activity toward the plan and clear the previous refusal. This replaces any previous link. Completed activities stay saved.",
+    "Count this completed activity toward the plan and clear the previous refusal. Other matches stay in place. Completed activities stay saved.",
   ],
 ] as const)("reviews and submits %s", async (kind, copy) => {
   const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");

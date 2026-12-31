@@ -12,7 +12,8 @@ import type { CompletedActivity, WeekOverview } from "../convex/weekly";
 import { PlanEditor } from "./PlanEditor";
 import { ThisWeek, WeekDetails } from "./ThisWeek";
 
-const { useQuery, useMutation, usePaginatedQuery } = vi.hoisted(() => ({
+const { query, useQuery, useMutation, usePaginatedQuery } = vi.hoisted(() => ({
+  query: vi.fn(),
   useQuery: vi.fn(),
   useMutation: vi.fn(),
   usePaginatedQuery:
@@ -23,7 +24,12 @@ const { useQuery, useMutation, usePaginatedQuery } = vi.hoisted(() => ({
       ) => { results: unknown[]; status: string; loadMore: (n: number) => void }
     >(),
 }));
-vi.mock("convex/react", () => ({ useQuery, useMutation, usePaginatedQuery }));
+vi.mock("convex/react", () => ({
+  useConvex: () => ({ query }),
+  useQuery,
+  useMutation,
+  usePaginatedQuery,
+}));
 
 const emptyPage: UsePaginatedQueryResult<never> = {
   results: [],
@@ -33,6 +39,9 @@ const emptyPage: UsePaginatedQueryResult<never> = {
 };
 
 beforeEach(() => {
+  query
+    .mockReset()
+    .mockResolvedValue({ expectedVersion: 1, revision: 12, affected: [] });
   usePaginatedQuery.mockReset().mockReturnValue(emptyPage);
 });
 
@@ -411,9 +420,13 @@ test("a completed activity opens prefilled editing and can be removed only after
   };
   const correct = vi.fn().mockResolvedValue({ activityId, version: 4 });
   const remove = vi.fn().mockResolvedValue({ activityId, status: "removed" });
-  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
   vi.stubGlobal("confirm", confirm);
-  useQuery.mockReturnValue({ ...empty, totalActivities: 1 });
+  useQuery.mockImplementation((operation) =>
+    getFunctionName(operation) === "activities:matches"
+      ? [{ id: "two", type: "Time together" }]
+      : { ...empty, totalActivities: 1 },
+  );
   usePaginatedQuery.mockImplementation((operation) =>
     getFunctionName(operation) === "weekly:listActivities"
       ? {
@@ -435,6 +448,14 @@ test("a completed activity opens prefilled editing and can be removed only after
     container.querySelector<HTMLInputElement>(
       `.edit-activity input[name="${name}"]`,
     )!;
+  query.mockResolvedValue({
+    expectedVersion: 3,
+    revision: 12,
+    affected: [
+      { id: "one", type: "Walk" },
+      { id: "two", type: "Time together" },
+    ],
+  });
   const expected = { recordId, activityId, expectedVersion: 3 };
 
   try {
@@ -456,6 +477,7 @@ test("a completed activity opens prefilled editing and can be removed only after
     await act(async () => button("Edit").click());
     expect(input("type").value).toBe("Walk");
     expect(input("intensity").value).toBe("easy");
+    expect(container.textContent).toContain("Time together");
     input("minutes").value = "18";
     await act(async () => button("Save changes").click());
     expect(correct).toHaveBeenCalledWith({
@@ -466,9 +488,22 @@ test("a completed activity opens prefilled editing and can be removed only after
 
     await act(async () => button("Remove").click());
     expect(remove).not.toHaveBeenCalled();
+    remove.mockRejectedValueOnce(new ConvexError("STALE_PREVIEW"));
+    await act(async () => button("Remove").click());
+    expect(container.textContent).toContain(
+      "Review the affected commitments again",
+    );
+    query.mockResolvedValueOnce({
+      expectedVersion: 3,
+      revision: 13,
+      affected: [],
+    });
     button("Remove").focus();
     await act(async () => button("Remove").click());
-    expect(remove).toHaveBeenCalledWith(expected);
+    expect(confirm).toHaveBeenCalledWith(
+      expect.stringContaining("Time together"),
+    );
+    expect(remove).toHaveBeenLastCalledWith({ ...expected, revision: 13 });
     expect(document.activeElement?.textContent).toBe("Activity removed");
   } finally {
     await act(async () => root.unmount());
@@ -642,8 +677,9 @@ test("a stale draft keeps its version until the person reopens the latest entry"
     await render(original);
     await click("Edit");
     input("minutes").value = "12";
+    useQuery.mockClear();
     await render(latest, false);
-    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, "skip");
+    expect(useQuery).toHaveBeenCalledWith(api.weekly.overview, "skip");
     expect(input("minutes").value).toBe("12");
     await render(latest);
     expect(input("minutes").value).toBe("12");
@@ -730,7 +766,7 @@ test("Monday lets the person edit and remove Sunday's entry and return to this w
     )!;
     minutes.value = "12";
     await click("Current week");
-    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
+    expect(useQuery).toHaveBeenCalledWith(api.weekly.overview, {
       recordId,
       week: empty.week,
       asOf: "2026-12-21",
@@ -746,6 +782,7 @@ test("Monday lets the person edit and remove Sunday's entry and return to this w
       recordId,
       activityId: entry.id,
       expectedVersion: 1,
+      revision: 12,
     });
     await click("Current week");
     expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, {

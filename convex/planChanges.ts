@@ -1,3 +1,4 @@
+import { forPlan, forPair } from "./actionMatches";
 import { ConvexError, v, type Infer } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -14,13 +15,7 @@ import { recordChanged, requireActiveRecord, type RecordId } from "./records";
 import { planChange } from "./schema";
 import { recomputeDue } from "./reminderSchedule";
 import { describeCriteria, type Criteria } from "./domain/actions";
-import {
-  bumpWeeks,
-  completedLink,
-  entryLabel,
-  plannedLink,
-  weekVersion,
-} from "./weekly";
+import { bumpWeeks, entryLabel, weekVersion } from "./weekly";
 
 export type PlanChange = Infer<typeof planChange>;
 
@@ -180,9 +175,18 @@ export async function prepare(
   weeks.add(planned.originalWeek).add(planned.effectiveWeek);
   const { fallback } = planned.effective;
   review.push(plannedReview(planned));
-  const prior = await plannedLink(ctx, recordId, plannedId);
-  if (prior) {
-    const previous = await requireCompleted(ctx, recordId, prior.activityId);
+  const priorId =
+    change.kind === "linkActivity"
+      ? change.replaceActivityId
+      : change.kind === "unlinkActivity"
+        ? change.activityId
+        : undefined;
+  const links = await forPlan(ctx, recordId, plannedId);
+  const prior = links.find((link) => link.activityId === priorId);
+  if (priorId && !prior) throw new ConvexError("STALE_ACTIVITY_LINK");
+  for (const link of links) {
+    if (prior && link !== prior) continue;
+    const previous = await requireCompleted(ctx, recordId, link.activityId);
     weeks.add(actionWeek(previous));
     review.push(completedReview("Currently linked to", previous));
   }
@@ -221,8 +225,8 @@ export async function prepare(
       change.kind === "linkActivity" ? change.condition : undefined;
     if (planned.state !== "active") throw new ConvexError("SKIPPED_ACTIVITY");
     const activity = await requireCompleted(ctx, recordId, activityId);
-    const claimed = await completedLink(ctx, recordId, activityId);
-    if (claimed && claimed.plannedId !== plannedId)
+    const claimed = await forPair(ctx, recordId, plannedId, activityId);
+    if (claimed && claimed._id !== prior?._id)
       throw new ConvexError("ACTIVITY_ALREADY_LINKED");
     weeks.add(actionWeek(activity));
     review.push(completedReview("Completed ·", activity));
@@ -242,9 +246,16 @@ export async function prepare(
       if (condition !== undefined)
         throw new ConvexError("UNEXPECTED_CONDITION");
       decision =
-        basis === "attempt"
-          ? { basis }
-          : { basis, fingerprint: substitutionFingerprint(facts) };
+        basis === "shared"
+          ? {
+              basis,
+              pillar: activity.pillar,
+              type: activity.type,
+              week: activity.week,
+            }
+          : basis === "attempt"
+            ? { basis }
+            : { basis, fingerprint: substitutionFingerprint(facts) };
     }
     const outcome = assessOutcome(
       planned.effective,
@@ -316,8 +327,9 @@ export async function prepare(
     sourceWeek: planned.effectiveWeek,
     moved: effectiveWeek !== planned.effectiveWeek,
     apply: async (write) => {
-      if (prior && (state !== "active" || change.kind === "unskipActivity"))
-        await write.db.delete("activityLinks", prior._id);
+      if (state !== "active" || change.kind === "unskipActivity")
+        for (const link of links)
+          await write.db.delete("activityLinks", link._id);
       await write.db.patch("plannedActivities", plannedId, revision);
       await write.db.insert("planRevisions", {
         recordId,

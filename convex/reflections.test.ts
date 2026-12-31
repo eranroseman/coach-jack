@@ -1,6 +1,11 @@
 import { expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
-import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
+import {
+  reviewRemoval,
+  newPilot,
+  startFixtureRecord,
+  startFixtureWork,
+} from "./test.setup";
 
 async function fixture({ pending = false } = {}) {
   const pilot = await newPilot({ initialPrompt: null });
@@ -208,11 +213,13 @@ test("a removal decrements the count once and preserves other facts", async () =
 test("week pagination reaches an older reflection with a removed activity", async () => {
   const { alice, recordId, activityId, saved, list, correct, remove, preview } =
     await fixture();
-  await alice.mutation(api.activities.remove, {
-    recordId,
-    activityId,
-    expectedVersion: 1,
-  });
+  await alice.mutation(
+    api.activities.remove,
+    await reviewRemoval(alice, {
+      recordId,
+      activityId,
+    }),
+  );
   const nextTurn = { recordId, conversationId: "tab", turnId: "second" };
   await startFixtureWork(alice, {
     ...nextTurn,

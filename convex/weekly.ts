@@ -5,7 +5,7 @@ import {
 import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { query, type MutationCtx, type QueryCtx } from "./_generated/server";
-import type { ActivityId } from "./activities";
+import { forPlan } from "./actionMatches";
 import {
   splitProgressDates,
   validateLocalDate,
@@ -13,7 +13,7 @@ import {
   type IsoWeek,
   type LocalDate,
 } from "./domain/calendar";
-import { assessOutcome, type PlannedId } from "./domain/outcomes";
+import { assessOutcome, aggregateOutcomes } from "./domain/outcomes";
 import { declinesForPlan } from "./planDeclines";
 import { requireActiveRecord, type RecordId } from "./records";
 import { activityFields, plannedFields } from "./schema";
@@ -84,6 +84,7 @@ const planValidator = v.array(
     outcome: v.object({
       ...outcomeFields,
       activityId: v.optional(v.id("activities")),
+      activityIds: v.optional(v.array(v.id("activities"))),
     }),
   }),
 );
@@ -185,32 +186,6 @@ export async function bumpWeeks(
   }
 }
 
-export function plannedLink(
-  ctx: QueryCtx,
-  recordId: RecordId,
-  plannedId: PlannedId,
-) {
-  return ctx.db
-    .query("activityLinks")
-    .withIndex("by_record_planned", (q) =>
-      q.eq("recordId", recordId).eq("plannedId", plannedId),
-    )
-    .unique();
-}
-
-export function completedLink(
-  ctx: QueryCtx,
-  recordId: RecordId,
-  activityId: ActivityId,
-) {
-  return ctx.db
-    .query("activityLinks")
-    .withIndex("by_record_activity", (q) =>
-      q.eq("recordId", recordId).eq("activityId", activityId),
-    )
-    .unique();
-}
-
 export function entryLabel(row: Doc<"activities">) {
   return `Entry #${row.entryNumber ?? row._id}`;
 }
@@ -258,22 +233,32 @@ async function plannedOutcomes(
   );
   return Promise.all(
     planned.map(async (row) => {
-      const link = await plannedLink(ctx, recordId, row._id);
-      const completed =
-        link && (await ctx.db.get("activities", link.activityId));
-      const outcome = assessOutcome(
-        {
-          ...row.effective,
-          state: row.state === "skipped" ? "skipped" : "active",
-        },
-        link && { activityId: link.activityId, ...link.decision },
-        completed?.recordId === recordId
-          ? { ...completed, id: completed._id }
-          : null,
+      const links = await forPlan(ctx, recordId, row._id);
+      const attempts = await Promise.all(
+        links.map(async (link) => {
+          const completed = await ctx.db.get("activities", link.activityId);
+          return assessOutcome(
+            row.effective,
+            { activityId: link.activityId, ...link.decision },
+            completed?.recordId === recordId
+              ? { ...completed, id: completed._id }
+              : null,
+          );
+        }),
       );
-      const fulfilledCount = outcome.status === "fulfilled" ? 1 : 0;
-      if (fulfilledCount && row.effective.times > 1) outcome.status = "partial";
-      return { row, outcome, fulfilledCount };
+      const { outcome, fulfilledCount } = aggregateOutcomes(
+        row.effective.times,
+        row.state === "skipped",
+        attempts,
+      );
+      return {
+        row,
+        fulfilledCount,
+        outcome:
+          links.length > 1
+            ? { ...outcome, activityIds: links.map((link) => link.activityId) }
+            : outcome,
+      };
     }),
   );
 }

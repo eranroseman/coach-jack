@@ -1,10 +1,16 @@
+import { forPlan } from "./actionMatches";
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { ACTIVITY_RECEIPT_BATCH_SIZE } from "./domain/activityLimits";
 import type { ActivityInput } from "./activities";
 import type { PendingRead } from "./coachTurns";
 import schema from "./schema";
-import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
+import {
+  reviewRemoval,
+  newPilot,
+  startFixtureRecord,
+  startFixtureWork,
+} from "./test.setup";
 import { seedWeek45 } from "./weekFixtures";
 import * as weekly from "./weekly";
 
@@ -1712,11 +1718,13 @@ test("a concurrent duplicate stays pending and later recovers the removed confir
   });
   expect(duplicate).toMatchObject({ receipts: reply.receipts });
   expect(fetch).toHaveBeenCalledTimes(2);
-  await alice.mutation(api.activities.remove, {
-    recordId: turn.recordId,
-    activityId: saved[0].activityId,
-    expectedVersion: 1,
-  });
+  await alice.mutation(
+    api.activities.remove,
+    await reviewRemoval(alice, {
+      recordId: turn.recordId,
+      activityId: saved[0].activityId,
+    }),
+  );
   expect((await send()).receipts).toEqual([{ ...saved[0], status: "removed" }]);
   expect(fetch).toHaveBeenCalledTimes(2);
 });
@@ -1753,11 +1761,13 @@ test("historical removals are bounded and scoped to the exact active record", as
     [alice, recordId, activityId],
     [bob, otherRecordId, foreign.activityId],
   ] as const) {
-    await actor.mutation(api.activities.remove, {
-      recordId: id,
-      activityId: receiptId,
-      expectedVersion: 1,
-    });
+    await actor.mutation(
+      api.activities.remove,
+      await reviewRemoval(actor, {
+        recordId: id,
+        activityId: receiptId,
+      }),
+    );
   }
   vi.stubEnv("COACH_MODEL", "different-model-awaiting-agreement");
   const args = {
@@ -2304,7 +2314,7 @@ test("a linked activity batch recalculates reminders once after all saves", asyn
   const { alice, turn, t } = await setup();
   const { fridayId, wednesdayId } = await seedWeek45(t, turn.recordId);
   await t.run(async (ctx) => {
-    const existing = await weekly.plannedLink(ctx, turn.recordId, wednesdayId);
+    const [existing] = await forPlan(ctx, turn.recordId, wednesdayId);
     await ctx.db.delete("activityLinks", existing!._id);
   });
   await startFixtureWork(alice, {
@@ -2332,7 +2342,7 @@ test("a fallback proposal uses the selected plan's saved condition", async () =>
   const { alice, send, turn, t } = await setup();
   const { mondayId, indoorId } = await seedWeek45(t, turn.recordId);
   await t.run(async (ctx) => {
-    const link = await weekly.plannedLink(ctx, turn.recordId, mondayId);
+    const [link] = await forPlan(ctx, turn.recordId, mondayId);
     if (!link) throw new Error("Missing seeded fallback link");
     await ctx.db.delete("activityLinks", link._id);
   });
@@ -2966,4 +2976,72 @@ test("Coach drafts an explicitly weekly action without guessing a date", async (
     totalActivities: 0,
     activeDays: 0,
   });
+});
+
+test("Coach preserves the selected replacement when sharing a saved walk", async () => {
+  const { send, t, turn, alice } = await setup();
+  const { walkId } = await seedWeek45(t, turn.recordId);
+  const recordId = turn.recordId;
+  const week = "2026-W51";
+  const read = () => alice.query(api.weekly.get, { week, asOf: "2026-12-20" });
+  await alice.mutation(api.planChanges.apply, {
+    recordId,
+    revision: (await read()).revision,
+    change: {
+      kind: "addActivity",
+      week,
+      activity: {
+        type: "Time together",
+        pillar: "connection",
+        criteria: { kind: "done" },
+        date: null,
+        schedule: "Weekend",
+      },
+    },
+  });
+  const plannedId = (await read()).planned.find(
+    (row) => row.pillar === "connection",
+  )!.id;
+  const { activityId: replaceActivityId } = await alice.mutation(
+    api.activities.log,
+    {
+      recordId,
+      submissionId: "previous",
+      plannedId,
+      activity: {
+        type: "Time together",
+        pillar: "connection",
+        date: null,
+        week,
+      },
+    },
+  );
+  const change = {
+    kind: "linkActivity",
+    basis: "shared",
+    plannedId,
+    activityId: walkId,
+    replaceActivityId,
+  };
+  script(
+    summary,
+    { name: "offer", args: { reason: "Walk together instead", change } },
+    "Please review.",
+  );
+  const { proposal } = await send(
+    "Replace the previous time together match with Wednesday's walk with a friend.",
+  );
+  expect(proposal?.change).toEqual(change);
+  expect(
+    (await read()).planned.find((row) => row.id === plannedId)?.outcome
+      .activityId,
+  ).toBe(replaceActivityId);
+  await alice.mutation(api.proposals.respond, {
+    recordId,
+    proposalId: proposal!.id,
+    decision: "accept",
+  });
+  expect(
+    (await read()).planned.find((row) => row.id === plannedId),
+  ).toMatchObject({ fulfilledCount: 1, outcome: { activityId: walkId } });
 });

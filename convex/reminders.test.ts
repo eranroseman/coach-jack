@@ -795,3 +795,72 @@ test("Sunday call moves, floats and returns", async () => {
     { plannedId: id, date: asOf, due: Date.parse("2026-12-20T23:00Z") },
   ]);
 });
+
+test("correcting a shared walk reopens only the commitments that no longer match", async () => {
+  const { alice, turn, recordId, fridayId } = await setup();
+  const week = "2026-W51";
+  const date = "2026-12-18";
+  await alice.mutation(api.planChanges.apply, {
+    recordId,
+    revision: 0,
+    change: {
+      kind: "addActivity",
+      week,
+      activity: {
+        type: "Time together",
+        pillar: "connection",
+        criteria: { kind: "done" },
+        schedule: "Morning",
+        date,
+      },
+    },
+  });
+  const connectionId = (
+    await alice.query(api.weekly.get, { week, asOf: date })
+  ).planned.find((item) => item.pillar === "connection")!.id;
+  await alice.mutation(api.reminders.update, {
+    recordId,
+    daily: { enabled: true, fallbackTime: "08:00" },
+  });
+  const eligible = () => alice.query(internal.reminders.eligible, turn);
+  const activity = { type: "Walk", minutes: 30, date };
+  const { activityId } = await alice.mutation(api.activities.log, {
+    recordId,
+    plannedId: fridayId,
+    submissionId: "walk",
+    activity,
+  });
+  expect(await eligible()).toHaveLength(1);
+  const { id } = await alice.mutation(internal.proposals.offer, {
+    ...turn,
+    reason: "With a friend",
+    change: {
+      kind: "linkActivity",
+      plannedId: connectionId,
+      activityId,
+      basis: "shared",
+    },
+  });
+  await alice.mutation(api.proposals.respond, {
+    recordId,
+    proposalId: id,
+    decision: "accept",
+  });
+  expect(await eligible()).toEqual([]);
+  await alice.mutation(api.activities.correct, {
+    recordId,
+    activityId,
+    expectedVersion: 1,
+    activity: { ...activity, date: "2026-12-11" },
+  });
+  expect(await eligible()).toMatchObject([
+    { occurrenceId: `daily:${connectionId}:${date}` },
+  ]);
+  await alice.mutation(api.activities.correct, {
+    recordId,
+    activityId,
+    expectedVersion: 2,
+    activity: { ...activity, type: "Run" },
+  });
+  expect(await eligible()).toHaveLength(2);
+});

@@ -1,7 +1,12 @@
 import { expect, onTestFinished, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { PlanChange, ProposalView } from "./proposals";
-import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
+import {
+  reviewRemoval,
+  newPilot,
+  startFixtureRecord,
+  startFixtureWork,
+} from "./test.setup";
 import { weekVersion } from "./weekly";
 import { seedWeek45 } from "./weekFixtures";
 
@@ -114,7 +119,13 @@ test("a confirmed substitution reuses the dance without double counting", async 
   await expect(outcome()).resolves.toMatchObject({
     reason: "incompatible_link",
   });
-  await alice.mutation(api.activities.remove, { ...args, expectedVersion: 4 });
+  await alice.mutation(
+    api.activities.remove,
+    await reviewRemoval(alice, {
+      recordId,
+      activityId: id,
+    }),
+  );
   await expect(outcome()).resolves.toEqual({
     status: "unknown",
     reason: "no_link",
@@ -149,11 +160,13 @@ test("proposal review derives current activity details without storing copies", 
   const live = (await alice.query(api.coachTurns.receipt, turn))?.proposal;
   expect(live?.context?.join(" ")).toContain("Dance");
   expect(live?.review).toEqual(proposal.review);
-  await alice.mutation(api.activities.remove, {
-    recordId,
-    activityId: danceId,
-    expectedVersion: 1,
-  });
+  await alice.mutation(
+    api.activities.remove,
+    await reviewRemoval(alice, {
+      recordId,
+      activityId: danceId,
+    }),
+  );
   const preview = () => alice.query(api.records.previewDeletion, { recordId });
   const snapshot = await preview();
   const receipt = await alice.query(api.coachTurns.receipt, turn);
@@ -541,7 +554,7 @@ test("only a caller's current proposal can be accepted", async () => {
   await expect(respond(pending)).resolves.toMatchObject({ state: "stale" });
 });
 
-test("an explicit compatible attempt claims an open plan once", async () => {
+test("each explicitly matched attempt counts once", async () => {
   const { alice, recordId, fridayId, summary } = await setup();
   const input = { recordId, activity, submissionId: "independent" };
   await alice.mutation(api.activities.log, input);
@@ -557,15 +570,15 @@ test("an explicit compatible attempt claims an open plan once", async () => {
   await expect(summary()).resolves.toMatchObject({ counts: { unknown: 1 } });
   const attempt = { ...input, plannedId: fridayId, submissionId: "first" };
   const first = await alice.mutation(api.activities.log, attempt);
-  await alice.mutation(api.activities.log, {
+  const second = await alice.mutation(api.activities.log, {
     ...attempt,
     submissionId: "second",
   });
   const after = await summary();
   expect(after.totalActivities).toBe(7);
   expect(
-    after.planned.find(({ id }) => id === fridayId)?.outcome.activityId,
-  ).toBe(first.activityId);
+    after.planned.find(({ id }) => id === fridayId)?.outcome.activityIds,
+  ).toEqual([first.activityId, second.activityId]);
 });
 
 test("required plan matching retries an accepted entry without saving new unmatched attempts", async () => {
@@ -589,12 +602,6 @@ test("required plan matching retries an accepted entry without saving new unmatc
   await expect(alice.mutation(api.activities.log, input)).resolves.toEqual(
     receipt,
   );
-  await expect(
-    alice.mutation(api.activities.log, {
-      ...input,
-      submissionId: "second-form",
-    }),
-  ).rejects.toThrow("PLAN_MATCH_UNAVAILABLE");
   const after = await summary();
   expect(after.totalActivities).toBe(4);
   expect(
@@ -603,12 +610,16 @@ test("required plan matching retries an accepted entry without saving new unmatc
 });
 
 test("replacing or dropping a link preserves both outings and does not steal another plan's outing", async () => {
-  const { offer, advance, respond, summary, link, walkId, mondayId, indoorId } =
+  const { offer, advance, respond, summary, link, mondayId, indoorId } =
     await setup();
-  await expect(offer({ ...link, activityId: walkId })).rejects.toThrow(
-    "ACTIVITY_ALREADY_LINKED",
-  );
-  const replacement = await offer({ ...link, plannedId: mondayId });
+  await expect(
+    offer({ ...link, plannedId: mondayId, activityId: indoorId }),
+  ).rejects.toThrow("ACTIVITY_ALREADY_LINKED");
+  const replacement = await offer({
+    ...link,
+    plannedId: mondayId,
+    replaceActivityId: indoorId,
+  });
   expect(replacement.context?.join(" ")).toContain("Indoor walk");
   await respond(replacement);
   await advance("second");
@@ -864,7 +875,10 @@ test("identical outings have distinct stable entry numbers in the week and repla
   expect(original.entryLabel).toMatch(/^Entry #\d+$/);
   expect(next.entryLabel).toMatch(/^Entry #\d+$/);
   expect(next.entryLabel).not.toBe(original.entryLabel);
-  const replacement = await offer({ ...link, activityId }, "replace");
+  const replacement = await offer(
+    { ...link, activityId, replaceActivityId: link.activityId },
+    "replace",
+  );
   expect(replacement.context?.[1]).toContain(
     "Currently linked to " + original.entryLabel,
   );
@@ -1021,7 +1035,12 @@ test("an old unlink review preserves a replacement link", async () => {
   const replacement = await alice.mutation(internal.proposals.offer, {
     ...otherTurn,
     reason: "Correct the link",
-    change: { ...link, activityId: replacementId, basis: "attempt" },
+    change: {
+      ...link,
+      activityId: replacementId,
+      replaceActivityId: danceId,
+      basis: "attempt",
+    },
   });
   await expect(respond(replacement)).resolves.toMatchObject({
     state: "applied",
@@ -1374,11 +1393,13 @@ test("retired and stale declines leave no refusal", async () => {
   await advance("current");
   expect((await respond(retired, "decline")).state).toBe("retired");
   const stale = await offer(link, "current");
-  await alice.mutation(api.activities.remove, {
-    recordId,
-    activityId: link.activityId,
-    expectedVersion: 1,
-  });
+  await alice.mutation(
+    api.activities.remove,
+    await reviewRemoval(alice, {
+      recordId,
+      activityId: link.activityId,
+    }),
+  );
   expect((await respond(stale, "decline")).state).toBe("declined");
   expect(
     await t.run(({ db }) => db.query("declinedSubstitutions").collect()),
@@ -1418,11 +1439,13 @@ test.each(["completed", "planned", "record"] as const)(
     expect(unrelated).toHaveLength(1);
     expect(await pairs()).toHaveLength(2);
     if (removed === "completed") {
-      await alice.mutation(api.activities.remove, {
-        recordId,
-        activityId: link.activityId,
-        expectedVersion: 1,
-      });
+      await alice.mutation(
+        api.activities.remove,
+        await reviewRemoval(alice, {
+          recordId,
+          activityId: link.activityId,
+        }),
+      );
     } else if (removed === "planned") {
       await advance("remove");
       expect(
@@ -1593,11 +1616,13 @@ test("backfill preserves the first intact decline and stales ordinary cards", as
     activity,
     submissionId: "historical-removed",
   });
-  await alice.mutation(api.activities.remove, {
-    recordId,
-    activityId: removedId,
-    expectedVersion: 1,
-  });
+  await alice.mutation(
+    api.activities.remove,
+    await reviewRemoval(alice, {
+      recordId,
+      activityId: removedId,
+    }),
+  );
   const version = () =>
     t.run(async (ctx) => (await weekVersion(ctx, recordId, week))!.version);
   const beforeVersion = await version();
@@ -1859,4 +1884,53 @@ test("both writers check every goal and approval rechecks its availability", asy
   await t.run(({ db }) => db.patch("goals", own, { status: "paused" }));
   await expect(respond(proposal)).resolves.toMatchObject({ state: "stale" });
   expect((await summary()).revision).toBe(revision);
+});
+
+test("replacing one pair preserves sibling matches in both directions", async () => {
+  const {
+    alice,
+    recordId,
+    offer,
+    advance,
+    respond,
+    summary,
+    link,
+    walkId,
+    indoorId,
+  } = await setup();
+  await respond(await offer(link));
+  await advance("append");
+  await respond(await offer({ ...link, activityId: walkId }, "append"));
+  const matched = async (activityId: typeof walkId) =>
+    (await alice.query(api.activities.matches, { recordId, activityId })).map(
+      (plan) => plan.id,
+    );
+  expect(await matched(walkId)).toHaveLength(2);
+  await advance("replace");
+  await expect(
+    offer(
+      { ...link, activityId: indoorId, replaceActivityId: indoorId },
+      "replace",
+    ),
+  ).rejects.toThrow("STALE_ACTIVITY_LINK");
+  await respond(
+    await offer(
+      { ...link, activityId: indoorId, replaceActivityId: link.activityId },
+      "replace",
+    ),
+  );
+  expect(await matched(link.activityId)).toEqual([]);
+  expect(await matched(walkId)).toHaveLength(2);
+  expect(await matched(indoorId)).toHaveLength(2);
+  expect(
+    (await summary()).planned.find((row) => row.id === link.plannedId),
+  ).toMatchObject({ fulfilledCount: 2, outcome: { status: "fulfilled" } });
+  await advance("unlink");
+  const unlink = await offer(
+    { kind: "unlinkActivity", plannedId: link.plannedId, activityId: walkId },
+    "unlink",
+  );
+  await respond(unlink, "accept", "unlinkActivity");
+  expect(await matched(walkId)).toHaveLength(1);
+  expect(await matched(indoorId)).toHaveLength(2);
 });

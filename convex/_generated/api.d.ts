@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as actionMatches from "../actionMatches.js";
 import type * as activities from "../activities.js";
 import type * as auth from "../auth.js";
 import type * as coach from "../coach.js";
@@ -46,6 +47,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  actionMatches: typeof actionMatches;
   activities: typeof activities;
   auth: typeof auth;
   coach: typeof coach;

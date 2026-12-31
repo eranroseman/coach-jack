@@ -58,7 +58,6 @@ import {
 import {
   coachProgressValidator,
   coachWeekValidator,
-  plannedLink,
   readCoachProgress,
   readCoachWeek,
 } from "./weekly";
@@ -625,8 +624,7 @@ async function checkMatches(
       planned.state !== "active" ||
       planned.effectiveWeek !== actionWeek(item) ||
       planned.effective.pillar !== item.pillar ||
-      !sameActivityType(type, planned.effective.type) ||
-      (await plannedLink(ctx, recordId, plannedId))
+      !sameActivityType(type, planned.effective.type)
     ) {
       throw new ConvexError({ code: "MATCH_CHANGED", index });
     }

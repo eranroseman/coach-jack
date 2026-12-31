@@ -82,6 +82,12 @@ const planProjection = {
 
 export const linkDecision = v.union(
   v.object({ basis: v.literal("attempt") }),
+  v.object({
+    basis: v.literal("shared"),
+    pillar,
+    type: v.string(),
+    week: v.string(),
+  }),
   v.object({ basis: v.literal("fallback"), condition: v.string() }),
   v.object({ basis: v.literal("substitution"), fingerprint: v.string() }),
 );
@@ -127,8 +133,10 @@ export const planChange = v.union(
     kind: v.literal("linkActivity"),
     plannedId,
     activityId: v.id("activities"),
+    replaceActivityId: v.optional(v.id("activities")),
     basis: v.union(
       v.literal("attempt"),
+      v.literal("shared"),
       v.literal("fallback"),
       v.literal("substitution"),
     ),
@@ -382,7 +390,7 @@ export default defineSchema({
     decision: linkDecision,
   })
     .index("by_record_planned", ["recordId", "plannedId"])
-    .index("by_record_activity", ["recordId", "activityId"]),
+    .index("by_record_activity", ["recordId", "activityId", "plannedId"]),
   declinedSubstitutions: defineTable({
     recordId: v.id("records"),
     plannedId: v.id("plannedActivities"),

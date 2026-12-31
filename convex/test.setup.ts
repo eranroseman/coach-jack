@@ -115,3 +115,14 @@ export async function startFixtureWork(
   }
   return reservation;
 }
+
+export async function reviewRemoval(
+  actor: Awaited<ReturnType<typeof newPilot>>["alice"],
+  target: FunctionArgs<typeof api.activities.previewRemoval>,
+) {
+  const { revision, expectedVersion } = await actor.query(
+    api.activities.previewRemoval,
+    target,
+  );
+  return { ...target, revision, expectedVersion };
+}

@@ -84,7 +84,8 @@ const change = z.discriminatedUnion("kind", [
     kind: z.literal("linkActivity"),
     plannedId,
     activityId: text,
-    basis: z.enum(["attempt", "fallback", "substitution"]),
+    basis: z.enum(["attempt", "fallback", "substitution", "shared"]),
+    replaceActivityId: text.optional(),
   }),
 ]);
 const week = z.object({ week: text });

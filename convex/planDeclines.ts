@@ -1,3 +1,4 @@
+import { forPair } from "./actionMatches";
 import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -12,7 +13,7 @@ import type { PlannedId } from "./domain/outcomes";
 import { recordChanged, type RecordId } from "./records";
 import { turnFields } from "./schema";
 import { findTurn, running } from "./turnAccess";
-import { bumpWeeks, plannedLink, weekVersion } from "./weekly";
+import { bumpWeeks, weekVersion } from "./weekly";
 
 export type SubstitutionPair = { plannedId: PlannedId; activityId: ActivityId };
 
@@ -66,13 +67,13 @@ export async function rememberDecline(
   const [planned, activity, linked] = await Promise.all([
     ctx.db.get("plannedActivities", plannedId),
     ctx.db.get("activities", activityId),
-    plannedLink(ctx, recordId, plannedId),
+    forPair(ctx, recordId, plannedId, activityId),
   ]);
   if (planned?.recordId !== recordId || planned.state === "removed")
     throw new ConvexError("INVALID_PLANNED_ACTIVITY");
   if (activity?.recordId !== recordId)
     throw new ConvexError("INVALID_ACTIVITY");
-  if (linked?.activityId === activityId) return "alreadyLinked";
+  if (linked) return "alreadyLinked";
 
   const previous = await currentDecline(ctx, recordId, pair);
   if (previous?.sourceTurnId === sourceTurnId) return "unchanged";
@@ -175,7 +176,7 @@ export const backfill = internalMutation({
         ctx.db.get("records", recordId),
         ctx.db.get("plannedActivities", plannedId),
         ctx.db.get("activities", activityId),
-        plannedLink(ctx, recordId, plannedId),
+        forPair(ctx, recordId, plannedId, activityId),
         currentDecline(ctx, recordId, change),
       ]);
       if (
@@ -183,7 +184,7 @@ export const backfill = internalMutation({
         planned?.recordId !== recordId ||
         planned.state === "removed" ||
         activity?.recordId !== recordId ||
-        linked?.activityId === activityId ||
+        linked ||
         previous
       )
         continue;

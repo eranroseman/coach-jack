@@ -121,17 +121,21 @@ function Change({ change }: { change: PlanChange }) {
       return (
         <p>
           Count this completed activity toward the plan and clear the previous
-          refusal. This replaces any previous link. Completed activities stay
-          saved.
+          refusal. Other matches stay in place. Completed activities stay saved.
         </p>
       );
     case "linkActivity":
       return (
         <p>
           Link as{" "}
-          {change.basis === "attempt" ? "an attempt" : `a ${change.basis}`}
-          {change.condition && ` for ${change.condition}`}. This replaces any
-          previous link. Completed activities stay saved.
+          {change.basis === "shared"
+            ? "a shared occurrence"
+            : change.basis === "attempt"
+              ? "an attempt"
+              : `a ${change.basis}`}
+          {change.condition && ` for ${change.condition}`}.{" "}
+          {change.replaceActivityId && "This replaces the match shown above. "}
+          Other matches stay in place. Completed activities stay saved.
         </p>
       );
   }

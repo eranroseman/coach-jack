@@ -1,7 +1,10 @@
+import { ConvexError } from "convex/values";
+import { EntryReview } from "./EntryReview";
 import { PlanEditor } from "./PlanEditor";
 import { describeCriteria } from "../convex/domain/actions";
 import {
   useMutation,
+  useConvex,
   usePaginatedQuery,
   useQuery,
   type UsePaginatedQueryResult,
@@ -430,11 +433,12 @@ export function ThisWeek({
   const visibleSummary =
     summary ?? (draft?.week === week ? draft.summary : undefined);
   const correct = useMutation(api.activities.correct);
+  const convex = useConvex();
   const remove = useMutation(api.activities.remove);
   const save = useMutation(api.activities.log);
   const [mutationPending, setMutationPending] = useState(false);
   const [notice, setNotice] = useState<
-    "updated" | "removed" | "failed" | "matched"
+    "updated" | "removed" | "failed" | "stale" | "matched"
   >();
   const logInput = useRef<HTMLInputElement>(null);
   const logButton = useRef<HTMLButtonElement>(null);
@@ -453,7 +457,7 @@ export function ThisWeek({
     if (!source || !active || !notice) return;
     const focused = document.activeElement;
     if (focused !== source && focused !== document.body) return;
-    if (notice === "failed") {
+    if (notice === "failed" || notice === "stale") {
       (source.isConnected ? source : rangeHeading.current)?.focus();
     } else {
       noticeElement.current?.focus();
@@ -523,25 +527,38 @@ export function ThisWeek({
     button: HTMLButtonElement,
   ) {
     const hadFocus = document.activeElement === button;
-    if (
-      mutationPending ||
-      !window.confirm(
-        `Remove ${activity.entryLabel} · ${activity.type} ${activity.date ? `on ${formatDate(activity.date)}` : `in ${activity.week}`}?`,
-      )
-    )
-      return;
+    if (mutationPending) return;
     setMutationPending(true);
     setNotice(undefined);
     try {
-      await remove({
-        recordId,
-        activityId: activity.id,
-        expectedVersion: activity.version,
-      });
+      const target = { recordId, activityId: activity.id };
+      const { affected, expectedVersion, revision } = await convex.query(
+        api.activities.previewRemoval,
+        target,
+      );
+      if (activity.version !== expectedVersion) {
+        setNotice("stale");
+        return;
+      }
+      const impact = affected.length
+        ? `\n\nThis affects these commitments\n${affected.map((plan) => `• ${plan.type}`).join("\n")}`
+        : "";
+      if (
+        !window.confirm(
+          `Remove ${activity.entryLabel} · ${activity.type} ${activity.date ? `on ${formatDate(activity.date)}` : `in ${activity.week}`}?${impact}`,
+        )
+      )
+        return;
+      await remove({ ...target, expectedVersion, revision });
       setDraft((value) => (value?.item.id === activity.id ? undefined : value));
       setNotice("removed");
-    } catch {
-      setNotice("failed");
+    } catch (error) {
+      setNotice(
+        error instanceof ConvexError &&
+          (error.data === "STALE_PREVIEW" || error.data === "STALE_ACTIVITY")
+          ? "stale"
+          : "failed",
+      );
     } finally {
       // Native disabling or a subscription update can clear the button's focus.
       const focused = document.activeElement;
@@ -654,6 +671,12 @@ export function ThisWeek({
           {notice === "removed" && "Activity removed"}
           {notice === "matched" && "Activity saved and matched to the plan"}
         </p>
+        {notice === "stale" && (
+          <p role="alert">
+            The record changed. Review the affected commitments again before
+            removing this entry.
+          </p>
+        )}
         {notice === "failed" && (
           <p role="alert">
             The activity removal couldn’t be confirmed. Please try again.
@@ -695,7 +718,8 @@ export function ThisWeek({
             plannedActions={(item, available) => {
               const canLog =
                 available &&
-                item.outcome.reason === "no_link" &&
+                item.outcome.status !== "skipped" &&
+                item.outcome.status !== "fulfilled" &&
                 !upcoming(item, start, today);
 
               const logLabel =
@@ -812,6 +836,9 @@ export function ThisWeek({
                         Remove
                       </button>
                     </div>
+                  )}
+                  {available && editing?.id === activity.id && (
+                    <EntryReview recordId={recordId} activityId={activity.id} />
                   )}
                   {editing?.id === activity.id && (
                     <ActivityForm

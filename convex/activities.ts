@@ -1,9 +1,15 @@
 import { recomputeDue } from "./reminderSchedule";
 import { ConvexError, v, type Infer } from "convex/values";
 import type { Id } from "./_generated/dataModel";
-import { mutation, type MutationCtx, type QueryCtx } from "./_generated/server";
+import {
+  query,
+  mutation,
+  type MutationCtx,
+  type QueryCtx,
+} from "./_generated/server";
 import { assessOutcome, type PlannedId } from "./domain/outcomes";
-import { bumpWeeks, completedLink, plannedLink } from "./weekly";
+import { forEntry } from "./actionMatches";
+import { bumpWeeks } from "./weekly";
 import {
   localDateAt,
   weekBounds,
@@ -193,9 +199,7 @@ export async function saveCompleted(
       { id: activityId, ...normalized },
     );
     const canLink =
-      planned.state === "active" &&
-      outcome.reason !== "incompatible_link" &&
-      !(await plannedLink(ctx, recordId, plannedId));
+      planned.state === "active" && outcome.reason !== "incompatible_link";
     if (
       requirePlannedMatch &&
       (!canLink || planned.effectiveWeek !== weeks[0])
@@ -246,17 +250,17 @@ export const log = mutation({
 });
 
 async function requireActivity(
-  ctx: MutationCtx,
+  ctx: QueryCtx,
   recordId: RecordId,
   activityId: ActivityId,
-  expectedVersion: number,
+  expectedVersion?: number,
 ) {
   const record = await requireActiveRecord(ctx, recordId, "STALE_RECORD");
   const activity = await ctx.db.get("activities", activityId);
   if (
     !activity ||
     activity.recordId !== recordId ||
-    activity.version !== expectedVersion
+    (expectedVersion !== undefined && activity.version !== expectedVersion)
   ) {
     throw new ConvexError("STALE_ACTIVITY");
   }
@@ -272,8 +276,7 @@ async function activityChanged(
 ) {
   const weeks = [oldWeek];
   if (newWeek) weeks.push(newWeek);
-  const link = await completedLink(ctx, recordId, activityId);
-  if (link) {
+  for (const link of await forEntry(ctx, recordId, activityId)) {
     const planned = await ctx.db.get("plannedActivities", link.plannedId);
     if (planned?.recordId !== recordId)
       throw new ConvexError("INVALID_PLANNED_ACTIVITY");
@@ -338,12 +341,67 @@ export const correct = mutation({
   },
 });
 
+const entryArgs = {
+  recordId: changeArgs.recordId,
+  activityId: changeArgs.activityId,
+};
+const affectedPlans = v.array(
+  v.object({ id: v.id("plannedActivities"), type: v.string() }),
+);
+
+async function matchedPlans(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  activityId: ActivityId,
+) {
+  const links = await forEntry(ctx, recordId, activityId);
+  return Promise.all(
+    links.map(async ({ plannedId }) => {
+      const planned = await ctx.db.get("plannedActivities", plannedId);
+      if (planned?.recordId !== recordId)
+        throw new ConvexError("INVALID_PLANNED_ACTIVITY");
+      return { id: plannedId, type: planned.effective.type };
+    }),
+  );
+}
+
+// The live editor may remain open after removal in another tab.
+export const matches = query({
+  args: entryArgs,
+  returns: affectedPlans,
+  handler: async (ctx, { recordId, activityId }) => {
+    await requireActiveRecord(ctx, recordId);
+    return matchedPlans(ctx, recordId, activityId);
+  },
+});
+
+export const previewRemoval = query({
+  args: entryArgs,
+  returns: v.object({
+    expectedVersion: v.number(),
+    revision: v.number(),
+    affected: affectedPlans,
+  }),
+  handler: async (ctx, { recordId, activityId }) => {
+    const { record, activity } = await requireActivity(
+      ctx,
+      recordId,
+      activityId,
+    );
+    return {
+      expectedVersion: activity.version,
+      revision: record.revision,
+      affected: await matchedPlans(ctx, recordId, activityId),
+    };
+  },
+});
+
 export const remove = mutation({
-  args: changeArgs,
+  args: { ...changeArgs, revision: v.number() },
   returns: receiptValidator,
   handler: async (
     ctx,
-    { recordId, activityId, expectedVersion },
+    { recordId, activityId, expectedVersion, revision },
   ): Promise<ActivityReceipt> => {
     const { record, activity } = await requireActivity(
       ctx,
@@ -351,6 +409,7 @@ export const remove = mutation({
       activityId,
       expectedVersion,
     );
+    if (record.revision !== revision) throw new ConvexError("STALE_PREVIEW");
     const receipt = await activityReceipt(ctx, recordId, activityId);
     if (!receipt) throw new ConvexError("ACTIVITY_RECEIPT_REQUIRED");
 

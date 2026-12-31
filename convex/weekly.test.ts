@@ -8,7 +8,12 @@ import {
   validatePlannedDraft,
 } from "./domain/outcomes";
 import type { PlanChange } from "./proposals";
-import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
+import {
+  reviewRemoval,
+  newPilot,
+  startFixtureRecord,
+  startFixtureWork,
+} from "./test.setup";
 import { seedWeek45 } from "./weekFixtures";
 import { readFollowUps, readCoachWeek, readCoachProgress } from "./weekly";
 
@@ -474,6 +479,7 @@ test("correcting an attempt to a fallback restores follow-up until confirmed", a
     kind: "linkActivity",
     plannedId,
     activityId,
+    replaceActivityId: activityId,
     basis: "fallback",
   });
   expect((await checkIn()).planned[0].outcome).toEqual({ status: "fulfilled" });
@@ -638,10 +644,13 @@ test("the weekly projection tracks substitutions through edits and removal", asy
     (await summary()).planned.find((planned) => planned.id === fridayId)
       ?.outcome,
   ).toMatchObject({ status: "unknown", reason: "incompatible_link" });
-  await alice.mutation(api.activities.remove, {
-    ...inputs,
-    expectedVersion: version + 2,
-  });
+  await alice.mutation(
+    api.activities.remove,
+    await reviewRemoval(alice, {
+      recordId,
+      activityId: id,
+    }),
+  );
   const after = await summary();
   expect(
     after.planned.find((planned) => planned.id === fridayId)?.outcome,
@@ -921,6 +930,7 @@ test("undated actions survive pagination without inventing active days", async (
   vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
   const { t, alice } = await newPilot();
   const recordId = await startFixtureRecord(alice);
+  const ids = [];
   for (const activity of [
     {
       type: "Lunch",
@@ -938,11 +948,12 @@ test("undated actions survive pagination without inventing active days", async (
     },
     { type: "Walk", date: "2026-12-16", minutes: 5 },
   ] as const) {
-    await alice.mutation(api.activities.log, {
+    const saved = await alice.mutation(api.activities.log, {
       recordId,
       submissionId: activity.type,
       activity,
     });
+    ids.push(saved.activityId);
   }
   const full = await alice.query(api.weekly.overview, { recordId, week, asOf });
   const first = await alice.query(api.weekly.listActivities, {
@@ -957,6 +968,13 @@ test("undated actions survive pagination without inventing active days", async (
     notes: "private lunch note",
   });
   expect(first.isDone).toBe(false);
+  const rest = await alice.query(api.weekly.listActivities, {
+    recordId,
+    week,
+    paginationOpts: { cursor: first.continueCursor, numItems: 3 },
+  });
+  expect(rest.isDone).toBe(true);
+  expect([...first.page, ...rest.page].map((row) => row.id)).toEqual(ids);
   const [progress, interior, coachWeek] = await t.run((ctx) =>
     Promise.all([
       readCoachProgress(

@@ -4,7 +4,7 @@ import type { Id } from "../_generated/dataModel";
 import type { linkDecision } from "../schema";
 import { plannedFields } from "../schema";
 import type { Criteria, Report } from "./actions";
-import { validateLocalDate } from "./calendar";
+import { validateLocalDate, weekOf } from "./calendar";
 
 export const plannedDraftValidator = v.object(plannedFields);
 export type PlannedDraft = Infer<typeof plannedDraftValidator>;
@@ -147,6 +147,16 @@ export function assessOutcome(
     activityId,
   };
   if (completed.id !== activityId) return incompatible;
+  if (link.basis === "shared") {
+    return planned.pillar !== "movement" &&
+      planned.criteria.kind === "done" &&
+      link.pillar === completed.pillar &&
+      sameActivityType(link.type, completed.type) &&
+      link.week ===
+        (completed.date === null ? completed.week : weekOf(completed.date))
+      ? { status: "fulfilled", activityId }
+      : incompatible;
+  }
   if (link.basis === "substitution") {
     return link.fingerprint === substitutionFingerprint(completed)
       ? { status: "fulfilled", activityId }
@@ -176,4 +186,31 @@ export function assessOutcome(
 
 export function needsFollowUp(outcome: Outcome): boolean {
   return outcome.reason === "no_link" || outcome.reason === "incompatible_link";
+}
+
+export function aggregateOutcomes(
+  times: number,
+  skipped: boolean,
+  attempts: Outcome[],
+): { outcome: Outcome; fulfilledCount: number } {
+  if (skipped) return { outcome: { status: "skipped" }, fulfilledCount: 0 };
+  const fulfilledCount = attempts.filter(
+    (item) => item.status === "fulfilled",
+  ).length;
+  const outcome: Outcome = { status: "unknown" };
+  if (fulfilledCount >= times) outcome.status = "fulfilled";
+  else if (
+    fulfilledCount > 0 ||
+    attempts.some((item) => item.status === "partial")
+  )
+    outcome.status = "partial";
+  else {
+    // A compatible attempt settles the reminder even if a different entry was corrected.
+    const compatible = attempts.find(
+      ({ reason }) => reason === "untimed_attempt" || reason === "missing_reps",
+    );
+    outcome.reason = compatible?.reason ?? attempts[0]?.reason ?? "no_link";
+  }
+  if (attempts.length === 1) outcome.activityId = attempts[0].activityId;
+  return { outcome, fulfilledCount };
 }
