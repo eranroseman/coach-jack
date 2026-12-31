@@ -1,8 +1,8 @@
 # What Bloom and GPTCoach teach us about physical activity coaching
 
-**GPTCoach studied the first conversation. Bloom studied how people return to a plan over several weeks.** Together they inform how our coach helps someone choose a weekly plan and revise it when life changes. Whether an AI coach helps people stay active over the long term remains open (GPTCoach §7, p. 18 and Bloom §8, p. 22).
+**GPTCoach studied the first conversation. Bloom studied how people return to a plan over several weeks.** Together they inform how our coach helps someone choose a weekly action plan and revise it when life changes. Whether an AI coach helps people stay active over the long term remains open (GPTCoach §7, p. 18 and Bloom §8, p. 22).
 
-Section and page numbers refer to the published CHI papers. The [comparison of other coaching plugins](similar-plugins.md) covers engineering patterns and testing.
+Section and page numbers refer to the published CHI papers. The [comparison of coaching plugins](similar-plugins.md) covers engineering patterns and testing.
 
 ## GPTCoach and the first conversation
 
@@ -26,7 +26,7 @@ Jörke et al., [Bloom: Designing for LLM-Augmented Behavior Change Interactions]
 
 Both groups increased activity relative to baseline. The wearable data did not establish that adding the AI features increased activity or sustained it better than the control. The study had limited power to detect differences and compared several features together (§6.3, pp. 17–18, Table 7 and §8, p. 22).
 
-## How this informs our plugin
+## How the studies informed Coach Jack
 
 | Research observation                                                                                                            | Our adaptation                                                                                                                                               |
 | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -35,7 +35,7 @@ Both groups increased activity relative to baseline. The wearable data did not e
 | Bloom users valued flexible adjustments and sometimes gave one-word answers to repetitive questions (§§7.2 and 7.4, pp. 20–22). | [Weekly check-ins](../../prompts/coach-system.md#weekly-check-ins) and [plan proposals](../../prompts/coach-system.md#match-a-saved-entry-or-change-a-plan). |
 | Bloom evaluated its safety filters separately from the field study (§§4.2–4.3, pp. 9–10).                                       | We check [coaching safety](../../prompts/coach-system.md#safety) and [answer accuracy](../evals.md#recommended-release-checks) separately.                   |
 
-Passing our [release checks](../evals.md#recommended-release-checks) cannot establish that the plugin changes a person's activity over time.
+Our [release checks](../evals.md#recommended-release-checks) assess how Coach Jack responds in specific situations. Whether people stay active over time requires a longer study.
 
 ## What the published code does
 
@@ -53,13 +53,13 @@ See [Coach Jack's progress reporting instructions](../../prompts/coach-system.md
 
 ### Bloom
 
-The [check-in opening](https://github.com/StanfordHCI/Bloom/blob/4854ec37d617e7a873b9129f739df4c0794b844d/backend/agents/checkin_chat.py#L54-L62) combines prior conversation summaries with [plan history](https://github.com/StanfordHCI/Bloom/blob/4854ec37d617e7a873b9129f739df4c0794b844d/backend/modules/plan_module.py#L467-L491), including the initial plan, midweek revisions and the latest plan. This informed Coach Jack's [weekly check-in instructions](../../prompts/coach-system.md#weekly-check-ins) and [weekly plan views](../architecture.md#weekly-plan-views).
+The [check-in opening](https://github.com/StanfordHCI/Bloom/blob/4854ec37d617e7a873b9129f739df4c0794b844d/backend/agents/checkin_chat.py#L54-L62) combines prior conversation summaries with [plan history](https://github.com/StanfordHCI/Bloom/blob/4854ec37d617e7a873b9129f739df4c0794b844d/backend/modules/plan_module.py#L467-L491), including the initial plan, midweek revisions and the latest plan. This informed Coach Jack's [weekly check-in instructions](../../prompts/coach-system.md#weekly-check-ins) and [weekly action plan views](../architecture.md#weekly-action-plan-views).
 
 Bloom schedules its [check-in summary](https://github.com/StanfordHCI/Bloom/blob/4854ec37d617e7a873b9129f739df4c0794b844d/backend/agents/checkin_chat.py#L218-L228) when the conversation reaches goodbye. A person can leave before a review ends, which informed Coach Jack's [quick log instructions](../../prompts/coach-system.md#log-completed-activity).
 
 Bloom’s [workout reminder](https://github.com/StanfordHCI/Bloom/blob/4854ec37d617e7a873b9129f739df4c0794b844d/backend/modules/notification_module.py#L299-L329) reloads the plan and checks that it is active and still contains the workout. A moved walk can still have the same identifier. See [Coach Jack's reminder delivery rules](../architecture.md#reminders).
 
-Bloom [groups potential duplicates](https://github.com/StanfordHCI/Bloom/blob/4854ec37d617e7a873b9129f739df4c0794b844d/backend/utils/plan_utils.py#L207-L232) using time overlap, activity type and duration. Its [plan matching function](https://github.com/StanfordHCI/Bloom/blob/4854ec37d617e7a873b9129f739df4c0794b844d/backend/utils/plan_utils.py#L310-L348) can mark a planned workout complete on a same-type overlap. The original plugin separated duplicate import detection from plan matching and adherence so a duplicate import of a short walk could preserve partial completion. See [Coach Jack's saved-entry matching instructions](../../prompts/coach-system.md#match-a-saved-entry-or-change-a-plan).
+Bloom [groups potential duplicates](https://github.com/StanfordHCI/Bloom/blob/4854ec37d617e7a873b9129f739df4c0794b844d/backend/utils/plan_utils.py#L207-L232) using time overlap, activity type and duration. Its [plan matching function](https://github.com/StanfordHCI/Bloom/blob/4854ec37d617e7a873b9129f739df4c0794b844d/backend/utils/plan_utils.py#L310-L348) can mark a planned workout complete on a same-type overlap. Coach Jack’s predecessor, the [physical activity plugin](similar-plugins.md#record-keeping-and-imports), checked for duplicate imports separately from plan progress. Importing the same short walk twice still left the planned walk partially complete. See [Coach Jack's saved-entry matching instructions](../../prompts/coach-system.md#match-a-saved-entry-or-change-a-plan).
 
 Bloom uses different measures of completion for different purposes.
 
@@ -73,4 +73,4 @@ For example, with three planned walks, two completed walks and one extra dance s
 
 ## Source materials
 
-The [GPTCoach repository](https://github.com/StanfordHCI/GPTCoach-CHI2025#licensing) requires prior written approval to use or adapt its Active Choices dialogue prompts. The [Bloom repository](https://github.com/StanfordHCI/Bloom#licensing) requires approval for its prompts and safety taxonomy. The plugin uses original coaching guidance informed by the published methods.
+The [GPTCoach repository](https://github.com/StanfordHCI/GPTCoach-CHI2025#licensing) requires prior written approval to use or adapt its Active Choices dialogue prompts. The [Bloom repository](https://github.com/StanfordHCI/Bloom#licensing) requires approval for its prompts and safety taxonomy. Coach Jack’s authors used the published methods to write original [coaching guidance](../../prompts/coach-system.md#coaching-guidance).

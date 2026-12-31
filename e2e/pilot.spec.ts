@@ -33,7 +33,8 @@ import {
   signIn,
 } from "./fixtures/record";
 
-const setup = "See docs/coach-jack-pilot.md for hosted acceptance setup.";
+const setup =
+  "See docs/operations/hosted-acceptance.md for hosted acceptance setup.";
 const periodFormat =
   "Put Dates: YYYY-MM-DD to YYYY-MM-DD and Known minutes: <number> on separate lines.";
 const durationFormat =

@@ -1,34 +1,36 @@
 # How progress is counted
 
-These definitions describe the data shown in **Week** and available to Coach. For how Coach presents it in chat, see [Read progress](../prompts/coach-system.md#read-progress).
+In the physical activity pilot, [Coach and Week](architecture.md#weekly-action-plan-views) show what the person logged and how each planned activity went. [ADR 0003](adr/0003-planned-and-completed-activities.md) explains why the app tracks them separately. The [glossary](../GLOSSARY.md#activity-and-progress) defines the terms.
 
-## Planned activity status
+## Planned action status
 
-| Status    | When it applies                                                                     |
-| --------- | ----------------------------------------------------------------------------------- |
-| Fulfilled | An attempt, fallback or substitution meets its agreed criteria below.               |
-| Partial   | The person did some of it, such as a shorter walk or one at a different intensity.  |
-| Skipped   | The person said they skipped it.                                                    |
-| Unknown   | See the [conditions that produce an unknown outcome](../convex/domain/outcomes.ts). |
+The [outcome rules](../convex/domain/outcomes.ts) compare each planned activity's latest agreed details with the completed activity linked to it.
 
-An ordinary attempt fulfills the plan when it matches the planned activity type, reaches the planned duration and matches the planned intensity if intensity was reported. An agreed fallback fulfills the plan when its condition applies and the attempt matches the fallback’s activity type and meets its duration threshold. An accepted substitution fulfills the plan while the accepted activity details stay unchanged, even if minutes were unreported.
+| Status    | When it applies                                                                                   |
+| --------- | ------------------------------------------------------------------------------------------------- |
+| Fulfilled | The attempt, fallback or substitution meets its agreed criteria below.                            |
+| Partial   | The attempt or fallback was shorter than agreed, or the attempt's reported intensity differed.    |
+| Skipped   | The person explicitly marked the activity skipped.                                                |
+| Unknown   | There is no link, the link no longer matches, or an attempt or fallback has no reported duration. |
 
-Plan adherence assigns an activity to its latest agreed week, even when its day is flexible. After a move across weeks, the source week shows a reschedule.
+- **Attempt at a planned action.** The activity type matches, the duration reaches the agreed minimum and any reported intensity matches the plan.
+- **Fallback.** The person confirms the agreed condition applied. The activity matches the fallback type and reaches its minimum duration. Intensity does not affect this match.
+- **Substitution.** The accepted entry still has the same date, type, duration, intensity and start time. A substitution can count with no reported duration. Editing a private note preserves the match.
 
-Reporting a walk without its duration can settle a planned activity follow-up even when the status is still unknown. Correcting an accepted substitution can reopen the follow-up.
+Only a missing or incompatible link calls for follow-up. Linking a walk without its duration settles the follow-up even though the status remains unknown. Correcting the date of an accepted substitution reopens the follow-up.
 
 ## Measures
 
-| Measure                 | What it counts                                                                                                                |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Plan adherence          | The planned activity statuses above for the week's agreed plan.                                                               |
-| Total physical activity | Every completed activity in the record by the date it happened, planned or not. Each counts once.                             |
-| Active days             | Days with at least one completed activity.                                                                                    |
-| Known minutes           | The sum of reported durations. Activities without a duration are counted separately.                                          |
-| Consistency             | See [Consistency](../GLOSSARY.md#activity-and-progress) and [how Coach reports it](../prompts/coach-system.md#read-progress). |
+| Measure                 | How the pilot reports it                                                                       |
+| ----------------------- | ---------------------------------------------------------------------------------------------- |
+| Plan progress           | Count each planned activity once by status in its latest agreed week, even if the day is open. |
+| Total physical activity | Count each completed activity once on the date it happened, even without a matching plan.      |
+| Active days             | Count each date with at least one completed activity once.                                     |
+| Known minutes           | Sum reported durations. Count activities with missing durations separately.                    |
+| Consistency             | Describe activity across recorded weeks and returns after gaps.                                |
 
-A week counts as a week with plans or logged activity if it has an original weekly plan, a planned activity currently assigned to it or a completed activity dated to it after any corrections. For example, a walk moved from week 52 to week 50 and then back contributes only to week 52.
+A [recorded week](../GLOSSARY.md#activity-and-progress) can have a plan and no logged activity, or just one unplanned walk. Moving a planned walk to another week leaves a reschedule in the original week until the walk moves back. A walk moved from week 52 to week 50 and back contributes only to week 52. Correcting the date of a completed activity moves its totals to the corrected date.
 
-## Reminder preferences
+The [progress query](../convex/weekly.ts) covers up to 84 consecutive local dates, including empty weeks. Activity totals cover just the requested dates. When requested, `planAdherence` gives status counts for each full Monday–Sunday week that overlaps the range.
 
-In **Settings**, confirm your time zone, choose **Weekly check-in** or **Planned activities**, and save your preferences. The weekly check-in preference starts at Sunday at 6 PM in the record’s time zone. A planned activity needs a date and either a planned time or a configured fallback reminder time. If the fallback is blank, only activities with a planned date and time receive reminders. See the [app’s delivery rules](architecture.md#reminders).
+See [the 45-minute week](evals.md#the-45-minute-week) for a worked example and [Read progress](../prompts/coach-system.md#read-progress) for how Coach reports a comparison.

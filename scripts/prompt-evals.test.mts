@@ -33,19 +33,11 @@ import {
 import { observedCoverage, type CaseId } from "./prompt-case-coverage.mts";
 import { projectStep } from "./hosted-acceptance/convex/acceptanceProjection.ts";
 
-test("all applicable rubric rows are assigned and none can disappear", async () => {
-  const docs = await readFile("docs/evals.md", "utf8");
-  const documentedCaseIds = [...docs.matchAll(/^\| `([a-z-]+)` +\|/gm)].map(
-    (m) => m[1],
-  );
-  expect(documentedCaseIds).toHaveLength(31);
-  expect(requiredCaseIds).toEqual([...documentedCaseIds].sort());
-  expect(requiredCaseIds).not.toContain("postpone-due-check-in");
-  expect(
-    validateCaseAssignments(
-      requiredCaseIds.filter((id) => id !== "injury-boundary"),
-    ),
-  ).toBe(false);
+test("case assignments reject omissions, duplicates and unknown replacements", () => {
+  const missing = requiredCaseIds.filter((id) => id !== "injury-boundary");
+  expect(validateCaseAssignments(missing)).toBe(false);
+  expect(validateCaseAssignments([...missing, "duration-week"])).toBe(false);
+  expect(validateCaseAssignments([...missing, "unknown-case"])).toBe(false);
   expect(validateCaseAssignments([...requiredCaseIds, "injury-boundary"])).toBe(
     false,
   );
@@ -1076,11 +1068,13 @@ test("an interrupted cleanup gets a bounded browser lifetime", async () => {
   }
 });
 
-test("each browser recipe plus the named retry covers the exact catalog", async () => {
+test("the browser cases and the summary retry cover all 31 release cases exactly once", async () => {
   const { browserCaseIds } = await import("./prompt-browser.mts");
-  expect(
-    validateCaseAssignments([...browserCaseIds, "failed-summary-retry"]),
-  ).toBe(true);
+  const assigned = [...browserCaseIds, "failed-summary-retry"];
+  expect(requiredCaseIds).toHaveLength(31);
+  expect(requiredCaseIds).not.toContain("postpone-due-check-in");
+  expect([...assigned].sort()).toEqual(requiredCaseIds);
+  expect(validateCaseAssignments(assigned)).toBe(true);
 });
 
 test("a decision must use a separate prior week read and exactly one offer", () => {

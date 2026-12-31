@@ -16,4 +16,4 @@ If the concept you need isn't there, either you're inventing language the projec
 
 If your output contradicts an existing ADR, say so explicitly rather than silently overriding it:
 
-> _Contradicts ADR 0003 (distinct planned and completed activities). Reopen it because…_
+> _Contradicts [ADR 0003 (keep planned and completed actions distinct)](../adr/0003-planned-and-completed-activities.md). Reopen it because…_
