@@ -574,6 +574,26 @@ test.describe("Shared week", () => {
   });
 });
 
+async function confirmedWalk(page: Page, date: string) {
+  const week = await openWeek(page);
+  const planned = week
+    .getByRole("region", { name: "Plan", exact: true })
+    .getByRole("listitem")
+    .filter({ has: page.getByRole("heading") });
+  await expect(planned).toHaveCount(1);
+  const day = page.locator(`time[datetime="${date}"]`);
+  await expect(planned.locator(day)).toHaveCount(1);
+  const dated = planned.filter({ has: day });
+  await expect(dated).toContainText("Physical activity · 30 min");
+  const heading = dated.getByRole("heading");
+  await expect(heading).toHaveText(/\bwalk(?:ing)?\b/i);
+  const type = (await heading.textContent())!.trim();
+  const row = dated.filter({
+    has: page.getByRole("heading", { name: type, exact: true }),
+  });
+  return { week, row, type };
+}
+
 test.describe("Plan decisions", () => {
   test.describe.configure({ mode: "default" });
   test("plan decisions stay consistent across independent sessions", async ({
@@ -594,13 +614,14 @@ test.describe("Plan decisions", () => {
 
     const plan = await proposal(
       first,
-      `For my fictional week ${monday} through ${sunday}, propose exactly one 30-minute moderate Walk after lunch on ${date}. I want a regular midday break. I choose no fallback. Show the confirmation card.`,
+      `For my fictional week ${monday} through ${sunday}, propose exactly one 30-minute activity on ${date}. Use the activity type “Walk”, moderate intensity and an after-lunch schedule. I want a regular midday break. I choose no fallback. Show the confirmation card.`,
       /walk/i,
       30,
       "plan-decisions-initial",
     );
     await applyPlanChange(plan);
-    const substitution = `Please count my saved ${entry}, the 25-minute Dance on ${date}, as a substitution for my planned Walk on ${date}. Show the confirmation card.`;
+    const { type } = await confirmedWalk(first, date);
+    const substitution = `Please count my saved ${entry}, the 25-minute Dance on ${date}, as a substitution for my planned ${type} on ${date}. Show the confirmation card.`;
     const [decline, competing] = await Promise.all([
       proposal(
         first,
@@ -631,14 +652,10 @@ test.describe("Plan decisions", () => {
 
     const fresh = await second.context().newPage();
     await fresh.goto(pilotUrl.href);
-    const week = await openWeek(fresh);
-    const walk = week
-      .getByRole("region", { name: "Plan", exact: true })
-      .getByRole("listitem")
-      .filter({
-        has: fresh.getByRole("heading", { name: "Walk", exact: true }),
-      })
-      .filter({ has: fresh.locator(`time[datetime="${date}"]`) });
+    const { row: walk, type: freshType } = await confirmedWalk(fresh, date);
+    expect(freshType === type, "Same approved activity across sessions").toBe(
+      true,
+    );
     await expect(walk).toContainText("No activity matched yet");
 
     const card = planChangeCard(fresh);
@@ -646,7 +663,7 @@ test.describe("Plan decisions", () => {
     try {
       await send(
         fresh,
-        `I changed my mind. Read the week containing ${date} and reconsider keeping my saved Dance (${entry}) separate from the planned Walk on ${date}. Show the new card to count that same Dance in place of that Walk.`,
+        `I changed my mind. Read the week containing ${date} and reconsider keeping my saved Dance (${entry}) separate from the planned ${type} on ${date}. Show the new card to count that same Dance in place of that planned activity.`,
         false,
         undefined,
         stage,
@@ -663,7 +680,7 @@ test.describe("Plan decisions", () => {
 
     await send(
       fresh,
-      `Remove the substitution link between my saved Dance (${entry}) and my planned Walk on ${date}. Keep my saved Dance and show the confirmation card for removing only the link.`,
+      `Remove the substitution link between my saved Dance (${entry}) and my planned ${type} on ${date}. Keep my saved Dance and show the confirmation card for removing only the link.`,
     );
     await expect(
       card.getByText("Remove this link.", { exact: false }),
@@ -677,7 +694,7 @@ test.describe("Plan decisions", () => {
 
     await send(
       fresh,
-      `I skipped my planned Walk on ${date}. Show the card to mark that Walk as skipped.`,
+      `I skipped my planned ${type} on ${date}. Show the card to mark that activity as skipped.`,
     );
     await expect(
       card.getByText("Mark this planned activity as skipped", { exact: false }),
@@ -688,7 +705,7 @@ test.describe("Plan decisions", () => {
 
     await send(
       fresh,
-      `Undo the skip for the same planned Walk on ${date}. Show the confirmation card to restore it.`,
+      `Undo the skip for the same planned ${type} on ${date}. Show the confirmation card to restore it.`,
     );
     await expect(
       card.getByText("Restore this planned activity.", { exact: false }),
@@ -736,17 +753,7 @@ test.describe("Plan decisions", () => {
       "week-match-plan",
     );
     await applyPlanChange(plan);
-    const week = await openWeek(page);
-    const planned = week
-      .getByRole("region", { name: "Plan", exact: true })
-      .getByRole("listitem")
-      .filter({ has: page.getByRole("heading") });
-    await expect(planned).toHaveCount(1);
-    await expect(planned.locator(`time[datetime="${day}"]`)).toHaveCount(1);
-    await expect(planned).toContainText("Physical activity · 30 min");
-    const heading = planned.getByRole("heading");
-    await expect(heading).toHaveText(/\bwalk(?:ing)?\b/i);
-    const type = (await heading.textContent())!.trim();
+    const { week, type } = await confirmedWalk(page, day.toString());
     await logFromForm(page, type, "30", day.toString());
     await logFromForm(page, type, "30", day.toString());
     const rows = completedRow(week, day.toString(), type, 30);
