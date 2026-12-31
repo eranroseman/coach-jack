@@ -11,6 +11,7 @@ import type { RecordId } from "../convex/records";
 import { useConversation } from "./useConversation";
 import { ActivityLogDraft } from "./ActivityLogDraft";
 import { CoachReply } from "./CoachReply";
+import { ProposalDecisionStatus } from "./ProposalDecisionStatus";
 import "./Coach.css";
 
 const ProposalCard = lazy(() =>
@@ -273,6 +274,7 @@ function Conversation({
       <div className="conversation" role="log" aria-label="Conversation">
         {visibleTurns.map((entry, index) => {
           const previous = chat.transcript[transcriptStart + index - 1];
+          const decision = chat.displacedDecision(entry.id);
           const latest = entry.id === latestTurn?.id;
           const firstRevealed = index === 0 && earliestRevealed !== undefined;
           return (
@@ -310,6 +312,7 @@ function Conversation({
                 {entry.reply !== undefined && (
                   <CoachReply reply={entry.reply} continued={entry.continued} />
                 )}
+                {decision && <ProposalDecisionStatus decision={decision} />}
                 {receiptsByTurn
                   .get(entry.id)
                   ?.map(({ activityId, status, detail }) => (

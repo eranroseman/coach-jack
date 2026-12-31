@@ -1814,3 +1814,111 @@ test("a rejected proposal cannot be replayed", async () => {
   expect(container.querySelector(".proposal button")).toBeNull();
   expect(respond).toHaveBeenCalledTimes(1);
 });
+
+const newerProposal = { ...proposal, id: "q" };
+
+async function displacePendingDecision() {
+  const decision = deferred<{
+    proposalId: string;
+    state: "applied" | "retired";
+  }>();
+  respond.mockReturnValueOnce(decision.promise);
+  send.mockResolvedValueOnce({ ...reply, receipts: [] });
+  await render();
+  await submit();
+  await click("Accept");
+  const next = deferredReply();
+  await submit("Another request");
+  observed = { state: "running", receipts: [] };
+  await render();
+  observed = null;
+  await updateView(() =>
+    next.resolve({ ...reply, receipts: [], proposal: newerProposal }),
+  );
+  return decision;
+}
+
+test.each(["applied", "retired"] as const)(
+  "late outcome stays with its turn %s",
+  async (state) => {
+    const decision = await displacePendingDecision();
+    await updateView(() => decision.resolve({ proposalId: "p", state }));
+    const [origin, newer] = container.querySelectorAll(".chat-turn");
+    const message =
+      state === "applied"
+        ? "Plan updated."
+        : "A newer message closed this proposal.";
+    expect(origin.querySelector("[role=status]")?.textContent).toBe(message);
+    expect(container.textContent?.split(message)).toHaveLength(2);
+    expect(newer.textContent).not.toContain(message);
+    expect(container.querySelector(".proposal button")).toBeTruthy();
+    expect(container.querySelector("#proposal-warning")).toBeTruthy();
+    expect(respond).toHaveBeenCalledTimes(1);
+    send.mockResolvedValueOnce({
+      ...reply,
+      proposal: undefined,
+      receipts: [],
+      preservesReview: true,
+    });
+    await submit("Next");
+    expect(JSON.stringify(send.mock.calls.at(-1)![0].messages)).not.toContain(
+      message,
+    );
+  },
+);
+
+test("renewal keeps a displaced retry", async () => {
+  const decision = await displacePendingDecision();
+  await updateView(() => decision.reject(new Error("Transport interrupted")));
+  await render(null);
+  await render(2);
+  expect(respond).toHaveBeenCalledTimes(1);
+  expect(
+    container.querySelector(".chat-turn [role=alert]")?.textContent,
+  ).toContain("confirm");
+  respond.mockResolvedValueOnce({ proposalId: "p", state: "retired" });
+  await click("Retry decision");
+  expect(respond.mock.calls[1]).toEqual(respond.mock.calls[0]);
+  expect(container.querySelector(".chat-turn")?.textContent).toContain(
+    "A newer message closed this proposal.",
+  );
+  expect(container.querySelector(".proposal button")).toBeTruthy();
+});
+
+test.each(["temporary", "revoked", "replacement"] as const)(
+  "access gates late outcomes %s",
+  async (mode) => {
+    const decision = await displacePendingDecision();
+    if (mode === "temporary") {
+      vi.useFakeTimers();
+      try {
+        observed = new Error("temporary server error");
+        await act(async () =>
+          root.render(<Coach recordId={"r" as RecordId} consentVersion={1} />),
+        );
+        observed = undefined;
+        watch.mockClear();
+        await act(async () => vi.advanceTimersToNextTimer());
+        expect(watch.mock.calls.at(-1)?.[0].current).toBeDefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    } else if (mode === "revoked") {
+      observed = new ConvexError("INVITATION_REQUIRED");
+      await render();
+    } else {
+      await render(1, "other");
+    }
+    await updateView(() =>
+      decision.resolve({ proposalId: "p", state: "applied" }),
+    );
+    expect(container.textContent).not.toContain("Plan updated.");
+    expect(container.querySelector(".chat-turn")).toBeNull();
+    observed = { state: "complete", receipts: [], proposal: newerProposal };
+    await render(1, mode === "replacement" ? "other" : "r");
+    expect(container.textContent?.includes("Plan updated.")).toBe(
+      mode === "temporary",
+    );
+    expect(respond).toHaveBeenCalledTimes(1);
+  },
+);

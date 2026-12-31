@@ -513,7 +513,9 @@ export function useConversation(
     }));
     let outcome: Decision["state"];
     try {
-      outcome = (await respond(args)).state;
+      const receipt = await respond(args);
+      outcome =
+        receipt.proposalId === args.proposalId ? receipt.state : "uncertain";
     } catch (error) {
       if (error instanceof ConvexError && revoked(error.data)) {
         setChat((state) =>
@@ -828,6 +830,9 @@ export function useConversation(
     receipts: chat.receipts,
     proposal: chat.proposal?.card,
     proposalDecision: proposalTurnId ? decisionView(proposalTurnId) : undefined,
+    displacedDecision(turnId: string): DecisionView | undefined {
+      if (turnId !== proposalTurnId) return decisionView(turnId);
+    },
     decide,
     revoked: chat.revoked || accessLost,
     checkingAccess,
