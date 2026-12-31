@@ -14,7 +14,7 @@
 
 - Run coaching specs serially with one worker and zero retries. Give each case a fresh fictional account and disposable coaching record.
 - Keep reviewer and route-reader credentials in the trusted launcher and give Chromium only the environment it needs to run. Keep raw serving-route records and identifiers in memory, apply the [data-handling rules](../../../AGENTS.md#data-handling), and publish the existing redacted release evidence. Remove the temporary report with the staged run directory after collecting evidence or attempting cleanup.
-- Preserve the case catalog, branch and turn counts, offline `failed-summary-retry`, and the strict versus comparison rules. Preserve an observed assertion failure even when subsequent evidence or cleanup is missing. An interrupted attempt stays blocked from qualification even after successful cleanup.
+- Preserve the case catalog, branch and turn counts through runner migration. Task 19 adds one read-only turn to an existing case after parity. Preserve offline `failed-summary-retry` and the strict versus comparison rules. Preserve an observed assertion failure even when subsequent evidence or cleanup is missing. An interrupted attempt stays blocked from qualification even after successful cleanup.
 - Preserve the coaching guidance, activity accounting, review-before-write rules, and existing model and provider routing behavior.
 - Use the existing React and Convex app, record access rules, and keyboard and focus conventions. Continue offering account access through the invited Google account. Use existing data operations where they meet the design.
 - Keep tab-local personal text in workspace memory until the user saves it through the existing flow. Keep record access and permission enforcement on the server.
@@ -33,7 +33,7 @@
 
 ## Delivery order
 
-Prove the native runner on the current interface first. Its pilot and cutover use the existing case catalog. The experience phases update the shared browser fixtures and coaching scenario selectors as their screens change. Run each phase checkpoint before proceeding to work that consumes its interfaces. Keep hosted parity and retirement behind Task 4's evidence gate. If hosted access is blocked, record that gate and carry forward only local work that does not depend on retiring the old path.
+Prove the native runner on the current interface first. Its pilot and cutover use the existing case catalog. The experience phases update the shared browser fixtures and coaching scenario selectors as their screens change. Run each phase checkpoint before proceeding to work that consumes its interfaces. Keep hosted parity and retirement behind Task 4's evidence gate. If hosted access is blocked, record that gate and carry forward only local work that does not depend on retiring the old path. Run the coaching verification follow-ups after runner parity and before combined acceptance.
 
 ## File responsibilities
 
@@ -599,10 +599,36 @@ expect(reflectButton()).toBeUndefined(); // loading or already has a reflection
 
 **Phase acceptance.** Run `npm run acceptance:local` and `npm run verify`. Verify initial and long exchanges on phone and desktop, both log modes with a saved result, simple and detailed edits across tab/week visits, and current and historical reflection handoffs with and without chat consent. Coverage 8, 9, 10, 11, 14, 17, 20, 21.
 
+## Coaching verification follow-ups
+
+### Task 18 · Clarify the tool contract for recording a refusal
+
+**Files.** Modify `convex/actionTools.ts`, `convex/coach.ts`, and `convex/coach.test.ts`. Keep the existing `duration-week` case in `scripts/prompt-record-cases.mts` as regression coverage.
+
+Both disposable diagnostics observed Coach try `offer` for an explicit refusal before recovering with `declineSubstitution`. A scripted control verified that a rejected offer leaves no refusal to reconsider. The historical failure lacks the trace needed to tell whether it followed that path. [Refusal request in the hosted case](../../../e2e/pilot.spec.ts#L1253)
+
+- [ ] In the existing refusal test, assert that the model receives distinct descriptions for `declineSubstitution` and `offer`. Confirm that the wire-description check fails against the current tools. Preserve checks for the exact refused pair and for approval before reconsideration changes the match.
+- [ ] Give `declineSubstitution` a model-facing description that identifies it as the operation that records an explicit decision to keep a saved entry separate from a planned action. Describe `offer` as preparing a change for the person's approval, including reconsideration of a saved refusal. Pass the descriptions through the existing update helper. Preserve the validators, permission checks, and record mutations.
+- [ ] Run `npm test -- convex/coach.test.ts convex/proposals.test.ts`. Replay the original hosted refusal request on disposable baseline and candidate app revisions with the same prompt bytes and model selection. Require `declineSubstitution` to record the exact pair with zero `offer` calls and no approval card on the refusal turn. Require a fresh read of that pair and an approval card on the later explicit reconsideration turn. Record the observed routes and the saved refusal without treating a baseline pass as proof about the historical failure.
+- [ ] **Commit** only the tool contract and its tests as `Clarify how Coach records an explicit refusal`.
+
+### Task 19 · Review walk disambiguation for meaning
+
+**Files.** Modify `scripts/prompt-record-cases.mts`, `scripts/prompt-case-coverage.mts`, `scripts/prompt-conduct-rubric.json`, `scripts/prompt-conduct-review.mts`, `scripts/prompt-conduct-review.test.mts`, `scripts/verify-prompt-evidence.mts`, `scripts/verify-prompt-evidence.test.mts`, `e2e/pilot.spec.ts`, `e2e/progressReply.ts`, and `scripts/progressReply.test.mts`.
+
+The current wording matcher rejects a valid request for the walk's entry number and accepts an unrelated question about how the first walk felt. Review the clarification's meaning through the existing conduct path. [Current matcher](../../../e2e/progressReply.ts#L59)
+
+- [ ] Add controlled conduct tests for three fictional replies. A question that requests a distinguishing detail about the saved walks passes. An unrelated question or an unsupported identification fails. In the reviewer and strict evidence verifier, require the new criterion to cite the ambiguity turn. A missing or mismatched citation blocks qualification.
+- [ ] Add one status question to `activity-plan-credit`, after it verifies the two identical saved walks and before it proposes fallback credit. Ask how many walks were saved and which was the lunchtime walk. Require a read-only Week lookup, a count of two, and unchanged entries, matches, and receipts. Keep the original case's credit checks, add the one expected turn to its catalog entry, and review the clarification using the existing rubric and temporary Playwright evidence. Keep the same case IDs and branch expectations.
+- [ ] Once strict conduct verification requires a verdict for that turn, retire `requestsWalkDetail` and its wording tests. Keep the ordinary hosted quick-log case's read-only route, count, no-draft, receipt, and saved-entry checks, including the pending date clarification behavior. A missing conduct verdict blocks qualification.
+- [ ] Run `npm test -- scripts/progressReply.test.mts scripts/prompt-conduct-review.test.mts scripts/prompt-evals.test.mts scripts/verify-prompt-evidence.test.mts` and verify exact case coverage. Use [hosted qualification](../../operations/run-hosted-tests-and-verify-releases.md#verify-a-release-attempt) for the reviewed fictional turn and confirmed cleanup.
+- [ ] **Commit** only the disambiguation verification as `Review ambiguous saved-walk replies for meaning`.
+
 ## Combined acceptance
 
-The runner foundation is Tasks 1–4. The experience design is Tasks 5–17. Critique coverage is complete across the phase checkpoints, including goals placement in Task 12 and the private-review destination in Task 13.
+The runner foundation is Tasks 1–4. The experience design is Tasks 5–17. Tasks 18–19 cover refusal routing and saved-walk disambiguation. Critique coverage is complete across the phase checkpoints, including goals placement in Task 12 and the private-review destination in Task 13.
 
 - [ ] Run `npm run verify`, `npm run acceptance:local`, `npm run acceptance:local -- --prompt-evals`, and `npx playwright test --list`. Require the ordinary suite, the native pilot, and TypeScript to pass, with ordinary discovery excluding `e2e/coaching`.
 - [ ] Exercise the four experience checkpoints at the shipped phone and desktop sizes. Require existing same-request retry, reviewed writes, cross-session permissions, and goal/progress behavior to pass alongside the new checks.
+- [ ] Verify an explicit refusal records the correct pair and a later reconsideration requires approval. Require a conduct verdict on the ambiguous saved-walk reply and confirm the status request leaves both entries intact.
 - [ ] Qualify the combined candidate using the [hosted runbook](../../operations/run-hosted-tests-and-verify-releases.md#verify-a-release-attempt), with the documented authorization, target checks, and redacted evidence. Require the native case catalog, both comparison arms when applicable, and confirmed cleanup. Record blocked runs with the exact missing authority or evidence. Use Task 4's gates for migration parity and retirement.
