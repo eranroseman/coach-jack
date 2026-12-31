@@ -32,6 +32,9 @@ An action step the person intends to take as part of a weekly plan, such as a wa
 **Proposed plan or goal change**:
 A suggested change to a weekly plan or activity goal, with a reason, that awaits the person's agreement. A proposal is stale when the facts or decisions it relies on have changed and the person needs a fresh review.
 
+**Superseded proposal**:
+A proposal that closed because Coach began work on a newer activity log draft or coaching record change in the same conversation. An activity log status question alone leaves a pending proposal open.
+
 **FITT**:
 A framework for describing an activity by its frequency, intensity, time (duration) and type.
 
