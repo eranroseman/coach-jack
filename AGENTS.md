@@ -2,7 +2,7 @@
 
 ## Data handling
 
-Use fictional accounts and disposable records for development and evaluation. Keep coaching data, captured model requests and replies, credentials, and browser session files out of Git and review artifacts.
+Use fictional accounts and disposable records for development and evaluation. Keep real users' coaching data, captured model requests and replies, credentials, and browser session files out of Git and review artifacts. Synthetic test data and captures may be included in Git and review artifacts. Keep live service credentials out of Git and review artifacts, including credentials used for synthetic tests.
 
 Keep only workflow-required files and private captures or exports needed across runs in `.local/`. Remove them after the check or handoff.
 
