@@ -10,8 +10,12 @@ import { caseEvidence } from "../../scripts/prompt-suite.mts";
 import {
   finishCoachingCase,
   parseCoachingInput,
+  trackCoachingLaunches,
   workerContext,
 } from "../../scripts/prompt-playwright.mts";
+
+if (process.env.TEST_WORKER_INDEX !== undefined)
+  trackCoachingLaunches(process.env.COACHING_PROCESS_JOURNAL!);
 
 const input = parseCoachingInput(
   JSON.parse(process.env.COACHING_RUN ?? "null"),

@@ -24,7 +24,11 @@ import {
   type PromptPlaywrightInput,
   type PromptPlaywrightRun,
 } from "./prompt-playwright.mts";
-import { caseVerdict, type EvalContext } from "./prompt-evals.mts";
+import {
+  caseVerdict,
+  type EvalContext,
+  type CaseOutcome,
+} from "./prompt-evals.mts";
 import { caseEvidence } from "./prompt-suite.mts";
 import { assessBrowserCases } from "./hosted-acceptance-report.mts";
 
@@ -317,24 +321,28 @@ async function waitForViewer(
 export async function finishLocalPilot(
   signal: AbortSignal,
   worker: () => Promise<PromptPlaywrightRun>,
-  read: (run: PromptPlaywrightRun) => Promise<void>,
+  read: (run: PromptPlaywrightRun) => Promise<CaseOutcome>,
   purge: () => Promise<{ clean: boolean }>,
 ) {
   let status: PromptPlaywrightRun["status"] = "blocked";
   let drained = false;
+  let verdict: CaseOutcome | undefined;
   try {
     const run = await worker();
     drained = run.drained;
-    await read(run);
-    status = run.status;
+    verdict = run.cases[0]?.verdict;
+    const checked = await read(run);
+    if (verdict?.outcome !== "failed") verdict = checked;
+    status = verdict?.outcome === "passed" ? run.status : "blocked";
   } catch {
     /* An incomplete run still requires verified fixture purge. */
   }
-  const { clean } = await purge();
+  const { clean } = await purge().catch(() => ({ clean: false }));
   return {
     status: signal.aborted ? "interrupted" : status,
     drained,
     purged: clean,
+    verdict,
   };
 }
 
@@ -514,6 +522,7 @@ export async function runLocalAcceptance({
               failures,
               rows: evidence?.observations,
             });
+            if (verdict.outcome !== "passed") return verdict;
             const facts = result.turns[0]?.facts;
             const walk = z
               .object({
@@ -538,7 +547,6 @@ export async function runLocalAcceptance({
               !run.drained ||
               !result.cleanupConfirmed ||
               result.verdict.outcome !== "passed" ||
-              verdict.outcome !== "passed" ||
               !walk.success ||
               walk.data.after.summary.activities[0].date !== facts.date ||
               facts.reviewed !== true ||
@@ -551,6 +559,7 @@ export async function runLocalAcceptance({
               }) !== true
             )
               throw new Error(failure);
+            return verdict;
           },
           () =>
             purgeFixtures(invoke, new Map([[accountId, profiles[0].username]])),
@@ -562,6 +571,8 @@ export async function runLocalAcceptance({
           outcome.drained,
           "purge confirmed",
           outcome.purged,
+          "case verdict",
+          outcome.verdict ?? "unavailable",
         );
         if (
           outcome.status !== "completed" ||

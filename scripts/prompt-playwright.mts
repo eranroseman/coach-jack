@@ -1,5 +1,7 @@
-import { spawn, execFileSync } from "node:child_process";
-import { readFile, rm } from "node:fs/promises";
+import { spawn, execFileSync, type ChildProcess } from "node:child_process";
+import { readFile, rm, writeFile } from "node:fs/promises";
+import { appendFileSync, readFileSync } from "node:fs";
+import { tracingChannel } from "node:diagnostics_channel";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -505,6 +507,76 @@ function liveProcesses() {
     .filter((p) => !p.state.startsWith("Z"));
 }
 
+// Playwright launches Chromium as a detached child. Record the intent before
+// spawn and the group as soon as Node assigns its PID, even if the worker is
+// interrupted between those events. The journal contains no arguments or env.
+export function trackCoachingLaunches(journal: string) {
+  tracingChannel("child_process.spawn").start.subscribe((message) => {
+    const { process: child, options } = message as {
+      process: ChildProcess;
+      options: { detached?: boolean };
+    };
+    if (!options.detached) return;
+    try {
+      appendFileSync(journal, "launch\n");
+    } catch {
+      // Diagnostics subscriber exceptions are deferred by Node. Exit before an
+      // unregistered detached launch can proceed on a failed journal write.
+      process.exit(1);
+    }
+    child.once("spawn", () => appendFileSync(journal, `group ${child.pid}\n`));
+  });
+}
+
+function readCoachingGroups(journal: string, groups: Set<number>) {
+  let pending = 0;
+  let recorded = false;
+  for (const line of readFileSync(journal, "utf8").split("\n")) {
+    if (!line) continue;
+    if (line === "launch") {
+      pending++;
+      continue;
+    }
+    const match = /^group ([1-9]\d*)$/.exec(line);
+    if (!match || !pending) throw Error("Invalid coaching process journal.");
+    const group = Number(match[1]);
+    if (group < 2 || !Number.isSafeInteger(group))
+      throw Error("Invalid coaching process group.");
+    groups.add(group);
+    recorded = true;
+    pending--;
+  }
+  return recorded && pending === 0;
+}
+
+function killCoachingGroups(groups: Set<number>) {
+  for (const group of groups) {
+    try {
+      process.kill(-group, "SIGKILL");
+    } catch {
+      /* Exit is verified by process inspection. */
+    }
+  }
+}
+
+export async function drainCoachingGroups(
+  journal: string,
+  groups: Set<number>,
+  verified: boolean,
+) {
+  try {
+    const complete = readCoachingGroups(journal, groups);
+    const living = () => liveProcesses().some((row) => groups.has(row.pgid));
+    if (!living()) return verified && complete;
+    killCoachingGroups(groups);
+    const deadline = Date.now() + 1000;
+    while (living() && Date.now() < deadline) await delay(50);
+  } catch {
+    /* Missing ownership or process evidence cannot confirm drain. */
+  }
+  return false;
+}
+
 export async function runPromptPlaywright({
   directory,
   env,
@@ -521,6 +593,8 @@ export async function runPromptPlaywright({
   await rm(path, { force: true });
   if (signal.aborted)
     return { status: "interrupted", drained: true, cases: [] };
+  const journal = join(directory, "prompt-processes");
+  await writeFile(journal, "", { mode: 0o600 });
   const child = spawn(
     process.execPath,
     [
@@ -536,6 +610,7 @@ export async function runPromptPlaywright({
       cwd: directory,
       env: {
         ...coachingEnvironment(env, true),
+        COACHING_PROCESS_JOURNAL: journal,
         COACHING_RUN: JSON.stringify(input),
         PLAYWRIGHT_NO_COPY_PROMPT: "1",
         PLAYWRIGHT_JSON_OUTPUT_FILE: path,
@@ -560,6 +635,7 @@ export async function runPromptPlaywright({
     });
   });
   function discover() {
+    readCoachingGroups(journal, groups);
     if (!child.pid) return;
     const descendants = new Set([child.pid]);
     const rows = liveProcesses();
@@ -572,7 +648,6 @@ export async function runPromptPlaywright({
         }
       }
     }
-    return rows.some((row) => groups.has(row.pgid));
   }
   function forceStop() {
     verified = false;
@@ -581,13 +656,7 @@ export async function runPromptPlaywright({
     } catch {
       /* Kill the known groups. */
     }
-    for (const group of groups) {
-      try {
-        process.kill(-group, "SIGKILL");
-      } catch {
-        /* Already exited. */
-      }
-    }
+    killCoachingGroups(groups);
   }
   function interrupt() {
     try {
@@ -606,15 +675,7 @@ export async function runPromptPlaywright({
   await closed;
   signal.removeEventListener("abort", interrupt);
   clearTimeout(timer);
-  try {
-    if (discover()) {
-      forceStop();
-      const deadline = Date.now() + 1000;
-      while (discover() && Date.now() < deadline) await delay(50);
-    }
-  } catch {
-    verified = false;
-  }
+  verified = await drainCoachingGroups(journal, groups, verified);
   const parsed = await readFile(path, "utf8")
     .then((raw) =>
       parsePromptPlaywrightReport(JSON.parse(raw), input.caseIds, verified),

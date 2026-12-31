@@ -364,3 +364,72 @@ it("comparison continues only after confirmed teardown", async () => {
     await rm(directory, { recursive: true, force: true });
   }
 }, 60000);
+
+it("detects a launch interrupted before its PID and a separate group surviving worker exit", async () => {
+  const { mkdtemp, rm, writeFile, readFile } = await import("node:fs/promises");
+  const { join, resolve } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const { drainCoachingGroups } = await import("./prompt-playwright.mts");
+  const directory = await mkdtemp(join(tmpdir(), "coach-drain-"));
+  const journal = join(directory, "groups");
+  let pid = 0;
+  const real =
+    await vi.importActual<typeof import("node:child_process")>(
+      "node:child_process",
+    );
+  vi.mocked(execFileSync).mockImplementation(real.execFileSync);
+  try {
+    await expect(
+      promisify(execFile)(process.execPath, [
+        "--input-type=module",
+        "-e",
+        `
+        import {spawn} from "node:child_process";
+        import {tracingChannel} from "node:diagnostics_channel";
+        import {trackCoachingLaunches} from ${JSON.stringify(resolve("scripts/prompt-playwright.mts"))};
+        trackCoachingLaunches(process.argv[1]);
+        tracingChannel("child_process.spawn").start.subscribe(()=>process.kill(process.pid,"SIGTERM"));
+        spawn(process.execPath,["-e",""],{detached:true,stdio:"ignore"});
+      `,
+        journal,
+      ]),
+    ).rejects.toMatchObject({ signal: "SIGTERM" });
+    expect(await readFile(journal, "utf8")).toBe("launch\n");
+    expect(await drainCoachingGroups(journal, new Set(), true)).toBe(false);
+    await writeFile(journal, "");
+    await promisify(execFile)(process.execPath, [
+      "--input-type=module",
+      "-e",
+      `
+      import {spawn} from 'node:child_process';
+      import {writeFileSync} from 'node:fs';
+      import {trackCoachingLaunches} from ${JSON.stringify(resolve("scripts/prompt-playwright.mts"))};
+      trackCoachingLaunches(process.argv[1]);
+      const child=spawn(process.execPath,["-e","setTimeout(()=>{},30000)"],{detached:true,stdio:"ignore"});
+      writeFileSync(process.argv[2],String(child.pid));
+      child.unref();
+    `,
+      journal,
+      join(directory, "pid"),
+    ]);
+    pid = Number(await readFile(join(directory, "pid"), "utf8"));
+    process.kill(pid, 0);
+    expect(await drainCoachingGroups(journal, new Set(), true)).toBe(false);
+    const { stdout } = await promisify(execFile)("ps", [
+      "-o",
+      "stat=",
+      "-p",
+      String(pid),
+    ]).catch(() => ({ stdout: "" }));
+    expect(stdout.trim()).toMatch(/^(?:Z.*)?$/);
+  } finally {
+    vi.mocked(execFileSync).mockReset();
+    if (pid)
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {}
+    await rm(directory, { force: true, recursive: true });
+  }
+});

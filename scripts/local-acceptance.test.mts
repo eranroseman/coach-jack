@@ -424,7 +424,6 @@ test("cancellation drains the worker before verified purge", async () => {
       },
     };
     const cases = signal === "SIGHUP" ? [] : [failed];
-    let readVerdict: string | undefined;
     const outcome = await finishLocalPilot(
       controller.signal,
       async () => {
@@ -436,9 +435,10 @@ test("cancellation drains the worker before verified purge", async () => {
           cases,
         };
       },
-      async (run) => {
-        readVerdict = run.cases[0]?.verdict.outcome;
+      async () => {
         events.push("read");
+        if (!late) throw Error("Read unavailable");
+        return failed.verdict;
       },
       async () => {
         events.push("purge");
@@ -447,9 +447,7 @@ test("cancellation drains the worker before verified purge", async () => {
         return { clean: true };
       },
     );
-    expect(readVerdict).toBe(
-      signal === "SIGHUP" ? undefined : late ? "passed" : "failed",
-    );
+    expect(outcome.verdict).toEqual(cases[0]?.verdict);
     expect(events).toEqual(["worker exit", "read", "purge"]);
     expect(events.indexOf("worker exit")).toBeLessThan(events.indexOf("purge"));
     expect(outcome).toMatchObject({
