@@ -1056,3 +1056,34 @@ test("recorded weeks include empty plans and moved assignments when plan progres
   expect(progress.weeks.map((w) => w.recorded)).toEqual([true, true, true]);
   expect(progress.completedCount).toBe(0);
 });
+
+test("a timed strength session with unknown reps keeps the duration in Week, Coach and check-in", async () => {
+  const { alice, recordId, plannedId, details, summary, checkIn } =
+    await plannedWeek(asOf, {
+      type: "Squats",
+      minutes: undefined,
+      intensity: undefined,
+      fallback: undefined,
+      criteria: { kind: "strength", sets: 2, reps: 10 },
+    });
+  await alice.mutation(api.activities.log, {
+    recordId,
+    plannedId,
+    requirePlannedMatch: true,
+    submissionId: "strength",
+    activity: {
+      type: "Squats",
+      pillar: "movement",
+      date: asOf,
+      minutes: 20,
+      repsBySet: [10, null],
+    },
+  });
+  for (const read of [details, summary, checkIn]) {
+    expect(await read()).toMatchObject({
+      knownMinutes: 20,
+      missingDurations: 0,
+      planned: [{ outcome: { status: "unknown", reason: "missing_reps" } }],
+    });
+  }
+});

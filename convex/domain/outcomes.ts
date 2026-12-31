@@ -15,7 +15,7 @@ export type OutcomeLink = { activityId: ActivityId } & Infer<
 export type CompletedFacts = ActivityDraft & { id: ActivityId };
 export type Outcome = {
   status: "fulfilled" | "partial" | "skipped" | "unknown";
-  reason?: "no_link" | "untimed_attempt" | "incompatible_link";
+  reason?: "no_link" | "untimed_attempt" | "missing_reps" | "incompatible_link";
   activityId?: ActivityId;
 };
 
@@ -167,7 +167,9 @@ export function assessOutcome(
     return incompatible;
   const status = assessCriteria(target.criteria, completed);
   if (status === "unknown") {
-    return { status, reason: "untimed_attempt", activityId };
+    const reason =
+      target.criteria.kind === "strength" ? "missing_reps" : "untimed_attempt";
+    return { status, reason, activityId };
   }
   return { status, activityId };
 }

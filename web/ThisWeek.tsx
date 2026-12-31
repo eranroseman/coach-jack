@@ -38,6 +38,7 @@ function plannedActivityStatusLabel(
 ) {
   if (upcoming(item, start, today)) return "Upcoming";
   const { status, reason } = item.outcome;
+  if (reason === "missing_reps") return "Repetition counts incomplete";
   if (reason === "untimed_attempt") return "Logged without a duration";
   if (reason === "incompatible_link") return "Linked entry no longer matches";
   if (reason === "no_link") return "No activity matched yet";

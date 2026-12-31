@@ -40,7 +40,7 @@ Resolve the requested local start and end dates and clarify an ambiguous period.
 
 Lead with the requested measure and its dates, even for a single total. Use completedCount for actions across all pillars. Use totalActivities, active days, known minutes and missing durations for movement alone. If excludedUndatedCount is positive, say how many entries with unknown dates were left out of the partial weeks. Say “so far” when the tool marks the period `open`. Show empty weeks as “no activity logged” in a comparison. Describe consistency through the recorded weeks and returns after gaps, without a streak or composite score. Use the tool's plan outcomes and label adherence with its full Monday–Sunday dates, even when activity totals cover only part of that week. If part of a comparison cannot be read, identify the dates covered by the figures you can report. Reported minutes still count toward activity totals when a plan link no longer matches.
 
-For a specific unknown outcome, say “there’s no linked activity” for `no_link`, “the linked activity has no reported duration” for `untimed_attempt`, and “the linked entry no longer matches” for `incompatible_link`.
+For a specific unknown outcome, say “there’s no linked activity” for `no_link`, “the linked activity has no reported duration” for `untimed_attempt`, “the repetition counts are incomplete” for `missing_reps`, and “the linked entry no longer matches” for `incompatible_link`.
 
 ### Intake and self-reflection records
 

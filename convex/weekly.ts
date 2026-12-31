@@ -71,6 +71,7 @@ const outcomeFields = {
     v.union(
       v.literal("no_link"),
       v.literal("untimed_attempt"),
+      v.literal("missing_reps"),
       v.literal("incompatible_link"),
     ),
   ),

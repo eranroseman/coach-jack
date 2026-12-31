@@ -1027,3 +1027,36 @@ test("editing a planned action in Week sends its new day across weeks on save", 
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
   }
 });
+
+test("Week explains that a timed strength attempt needs repetition counts", () => {
+  const summary: WeekOverview = {
+    ...empty,
+    hasPlan: true,
+    recorded: true,
+    completedCount: 1,
+    totalActivities: 1,
+    knownMinutes: 20,
+    activeDays: 1,
+    counts: { ...empty.counts, unknown: 1 },
+    planned: [
+      {
+        id: "squats" as Id<"plannedActivities">,
+        type: "Squats",
+        date: empty.end,
+        pillar: "movement",
+        goalIds: [],
+        times: 1,
+        fulfilledCount: 0,
+        schedule: "",
+        criteria: { kind: "strength", sets: 2, reps: 10 },
+        outcome: { status: "unknown", reason: "missing_reps" },
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(
+    <WeekDetails summary={summary} activityPage={emptyPage} />,
+  );
+  expect(html).toContain("20 minutes logged");
+  expect(html).toContain("Repetition counts incomplete");
+  expect(html).not.toContain("Logged without a duration");
+});
