@@ -186,7 +186,7 @@ function mergeResult(
     }
   }
   if (confirmed) {
-    // The editor owns permission to continue. A later reservation retires
+    // The editor owns permission to continue. A later grant retires
     // that permission without losing the frozen save or its receipts.
     const currentReview = review?.request === source;
     chat = {
@@ -207,22 +207,28 @@ function mergeResult(
     chat = { ...chat, review: undefined };
   if (!result.preservesReview && chat.read && chat.read.request !== source)
     chat = { ...chat, read: undefined };
-  // A new reservation retires the old card. Keep a shown card mounted so
-  // ProposalCard can display the result of accepting or declining it.
   if (turn.reservation === "finished") {
     if (subscription)
       chat = refreshProposal(chat, source.turnId, result.proposal);
     return changed ? { ...chat, receipts: [...receipts.values()] } : chat;
   }
-  if (!changed && !finished && turn.reservation === "running") return chat;
+  // A grant retires the old card even while the turn is still running.
+  const proposal = result.preservesReview
+    ? chat.proposal
+    : finished && result.proposal
+      ? { turnId: source.turnId, card: result.proposal }
+      : undefined;
+  if (
+    !changed &&
+    !finished &&
+    turn.reservation === "running" &&
+    proposal === chat.proposal
+  )
+    return chat;
   return {
     ...chat,
     receipts: changed ? [...receipts.values()] : chat.receipts,
-    proposal: result.preservesReview
-      ? chat.proposal
-      : finished && result.proposal
-        ? { turnId: source.turnId, card: result.proposal }
-        : undefined,
+    proposal,
     turn: finished
       ? { ...turn, reservation: "finished", stopped: false }
       : { ...turn, reservation: "running" },
@@ -343,7 +349,7 @@ export function useConversation(
     setChat((state) => {
       if (state.turn?.request !== request) return state;
       if (accessLost) return { ...empty, revoked: true };
-      // Only the current turn can prove a reservation and retire the old card.
+      // Only the current turn can show a grant that retires the old card.
       const current = observed.current;
       let updated =
         current &&

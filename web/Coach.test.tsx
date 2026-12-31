@@ -1428,6 +1428,29 @@ test("a status reply keeps the earlier proposal available for review", async () 
   expect(container.querySelector(".proposal button")).toBeNull();
 });
 
+test.each([true, false])(
+  "grant closes the old proposal after read-only snapshot %s",
+  async (first) => {
+    send.mockResolvedValueOnce({ ...reply, receipts: [] });
+    await render();
+    await submit();
+    const next = deferredReply();
+    await submit("Next");
+    if (first) {
+      observed = { state: "running", receipts: [], preservesReview: true };
+      await render();
+      expect(container.querySelector(".proposal button")).toBeTruthy();
+    }
+    observed = { state: "running", receipts: [] };
+    await render();
+    expect(container.querySelector(".proposal")).toBeNull();
+    expect(container.querySelector("#proposal-warning")).toBeNull();
+    expect(watch.mock.calls.at(-1)![0].proposal).toBeUndefined();
+    await updateView(() => next.reject(new Error("lost")));
+    expect(container.querySelector(".proposal")).toBeNull();
+  },
+);
+
 test("the previous proposal stays watched across failed dispatch until reservation", async () => {
   send.mockResolvedValueOnce({ ...reply, receipts: [] });
   await render();
