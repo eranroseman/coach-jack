@@ -291,7 +291,10 @@ export async function prepare(
             }
           : basis === "attempt"
             ? { basis }
-            : { basis, fingerprint: substitutionFingerprint(facts) };
+            : {
+                basis,
+                fingerprint: substitutionFingerprint(facts, planned.effective),
+              };
     }
     const outcome = assessOutcome(
       planned.effective,
@@ -337,7 +340,13 @@ export async function prepare(
         )
       : planned.effective;
   if (change.kind === "reviseActivity")
-    await validateGoals(ctx, recordId, effective, goalNames);
+    await validateGoals(
+      ctx,
+      recordId,
+      effective,
+      goalNames,
+      planned.effective.goalIds,
+    );
   const effectiveWeek =
     change.kind === "unskipActivity" || effective.date === null
       ? planned.effectiveWeek
@@ -472,12 +481,16 @@ export async function validateGoals(
   recordId: RecordId,
   { goalIds }: PlannedDraft,
   names?: Record<string, string>,
+  previous: PlannedDraft["goalIds"] = [],
 ) {
   if (new Set(goalIds).size !== goalIds.length)
     throw new ConvexError("GOAL_UNAVAILABLE");
   for (const id of goalIds) {
     const goal = await ctx.db.get("goals", id);
-    if (goal?.recordId !== recordId || goal.status !== "active")
+    if (
+      goal?.recordId !== recordId ||
+      (goal.status !== "active" && !previous.includes(id))
+    )
       throw new ConvexError("GOAL_UNAVAILABLE");
     if (names) names[id] = goal.words;
   }

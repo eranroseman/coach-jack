@@ -73,8 +73,20 @@ export function sameActivityType(a: string, b: string): boolean {
   return comparisonValue(a) === comparisonValue(b);
 }
 
-export function substitutionFingerprint(activity: CompletedFacts): string {
+export function substitutionFingerprint(
+  activity: CompletedFacts,
+  target: PlannedDraft,
+): string {
+  const { criteria } = target;
   return JSON.stringify([
+    target.pillar,
+    comparisonValue(target.type),
+    criteria.kind,
+    criteria.kind === "minutes"
+      ? [criteria.minutes, comparisonValue(criteria.intensity ?? "")]
+      : criteria.kind === "strength"
+        ? [criteria.sets, criteria.reps]
+        : null,
     activity.id,
     activity.pillar,
     activity.date ?? activity.week,
@@ -170,7 +182,7 @@ export function assessOutcome(
       : incompatible;
   }
   if (link.basis === "substitution") {
-    return link.fingerprint === substitutionFingerprint(completed)
+    return link.fingerprint === substitutionFingerprint(completed, planned)
       ? { status: "fulfilled", activityId }
       : incompatible;
   }

@@ -407,7 +407,10 @@ export function PlanForm({
           <input name="hopedFor" defaultValue={item?.hopedFor} />
         </label>
         {goals?.goals
-          .filter((goal) => goal.status === "active")
+          .filter(
+            (goal) =>
+              goal.status === "active" || item?.goalIds.includes(goal.id),
+          )
           .map((goal) => (
             <label key={goal.id}>
               <input
@@ -416,6 +419,7 @@ export function PlanForm({
                 defaultChecked={item?.goalIds.includes(goal.id)}
               />
               Supports {goal.words}
+              {goal.status !== "active" && ` (${goal.status})`}
             </label>
           ))}
         <label>

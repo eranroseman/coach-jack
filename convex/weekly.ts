@@ -160,6 +160,9 @@ export const checkInValidator = v.object({
       ...timing,
       paused: v.optional(v.boolean()),
       repeat: plannedFields.repeat,
+      pillar: plannedFields.pillar,
+      times: plannedFields.times,
+      fulfilledCount: v.number(),
       type: v.string(),
       outcome: v.object(outcomeFields),
       originalTiming: v.optional(v.object({ week: v.string(), ...timing })),
@@ -507,19 +510,24 @@ export async function readCheckIn(
   const { totals, planned } = await weekFacts(ctx, recordId, week, asOf);
   return {
     ...totals,
-    planned: planned.map(({ row, outcome: { status, reason } }) => {
-      const { date, type, schedule, localTime } = row.effective;
-      return {
-        date,
-        type,
-        schedule,
-        localTime,
-        paused: row.state === "paused" || undefined,
-        repeat: row.effective.repeat,
-        originalTiming: originalTiming(row),
-        outcome: { status, reason },
-      };
-    }),
+    planned: planned.map(
+      ({ row, fulfilledCount, outcome: { status, reason } }) => {
+        const { date, type, schedule, localTime } = row.effective;
+        return {
+          date,
+          type,
+          schedule,
+          localTime,
+          paused: row.state === "paused" || undefined,
+          repeat: row.effective.repeat,
+          pillar: row.effective.pillar,
+          times: row.effective.times,
+          fulfilledCount,
+          originalTiming: originalTiming(row),
+          outcome: { status, reason },
+        };
+      },
+    ),
   };
 }
 

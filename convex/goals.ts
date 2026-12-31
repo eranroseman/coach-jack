@@ -11,7 +11,7 @@ import { goalFields } from "./schema";
 import { Temporal } from "@js-temporal/polyfill";
 import { localDateAt, weekOf } from "./domain/calendar";
 import { describeCriteria, pillarLabels } from "./domain/actions";
-import type { PlannedDraft } from "./domain/outcomes";
+import { needsFollowUp, type PlannedDraft } from "./domain/outcomes";
 import { pauseAction } from "./planChanges";
 import { instant, recomputeDue, schedule } from "./reminderSchedule";
 import { pauseRoutine } from "./routines";
@@ -196,8 +196,9 @@ async function choices(
     // A single attempt settles its occasion. Flexible counts may still have
     // occasions left even though earlier matches already show progress.
     if (
-      outcome.reason !== "no_link" &&
-      !(row.effective.times > 1 && outcome.status === "partial")
+      row.effective.times === 1
+        ? !needsFollowUp(outcome)
+        : fulfilledCount >= row.effective.times
     )
       continue;
     actions.set(row._id, row);

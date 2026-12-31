@@ -305,7 +305,7 @@ export const update = mutation({
       await pauseRoutine(ctx, row);
     } else {
       validatePlannedDraft(plan);
-      await validateGoals(ctx, recordId, plan);
+      await validateGoals(ctx, recordId, plan, undefined, row.plan.goalIds);
       const current = weekOf(localDateAt(Date.now(), record.timeZone));
       const nextWeek = editableWeek(row, current);
       if (

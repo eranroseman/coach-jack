@@ -21,8 +21,8 @@ export function EntryReview({
         <div>
           <p>Saving changes will reassess these commitments.</p>
           <ul>
-            {matches.map(({ id, type }) => (
-              <li key={id}>{type}</li>
+            {matches.map(({ id, label }) => (
+              <li key={id}>{label}</li>
             ))}
           </ul>
         </div>
@@ -33,10 +33,10 @@ export function EntryReview({
 
 export function confirmEntryRemoval(
   activity: CompletedActivity,
-  affected: { type: string }[],
+  affected: { label: string }[],
 ) {
   const impact = affected.length
-    ? `\n\nThis affects these commitments\n${affected.map((plan) => `• ${plan.type}`).join("\n")}`
+    ? `\n\nThis affects these commitments\n${affected.map((plan) => `• ${plan.label}`).join("\n")}`
     : "";
   return window.confirm(
     `Remove ${activity.entryLabel} · ${activity.type} ${activity.date ? `on ${formatDate(activity.date)}` : `in ${activity.week}`}?${impact}`,

@@ -114,19 +114,12 @@ function step({ messages, tools }: z.infer<typeof request>) {
     if (
       checkIn &&
       last.tool_call_id === "readReview" &&
-      result.summary.week === checkIn[1] &&
-      names.includes("readWeek")
-    )
-      return { name: "readWeek", args: { week: checkIn[1] } };
-    if (
-      checkIn &&
-      last.tool_call_id === "readWeek" &&
-      result.week === checkIn[1]
+      result.summary.week === checkIn[1]
     ) {
       const [action] = z
         .array(z.object({ fulfilledCount: z.number(), times: z.number() }))
         .length(1)
-        .parse(result.planned);
+        .parse(result.summary.planned);
       return `${action.fulfilledCount} of ${action.times}`;
     }
     if (

@@ -1269,12 +1269,18 @@ test("confirmed answers, skips, reviews and reflections resume in another tab wi
           {
             date: "2026-12-14",
             type: "Walk",
+            pillar: "movement",
+            times: 1,
+            fulfilledCount: 1,
             schedule: "",
             outcome: { status: "fulfilled" },
           },
           {
             date: "2026-12-16",
             type: "Walk",
+            pillar: "movement",
+            times: 1,
+            fulfilledCount: 0,
             schedule: "lunch",
             localTime: "12:00",
             originalTiming: {
@@ -1288,6 +1294,9 @@ test("confirmed answers, skips, reviews and reflections resume in another tab wi
           {
             date: "2026-12-18",
             type: "Walk",
+            pillar: "movement",
+            times: 1,
+            fulfilledCount: 0,
             schedule: "",
             outcome: { status: "unknown", reason: "no_link" },
           },
@@ -4252,3 +4261,55 @@ test.each([
     expect(await snapshot()).toEqual(before);
   },
 );
+
+test("a post-save readReview separates bedtime progress from the newly saved lunch", async () => {
+  const pilot = await setup();
+  const {
+    alice,
+    turn: { recordId },
+  } = pilot;
+  const week = "2026-W51";
+  const bedtime = { type: "Phone away", pillar: "sleep" } as const;
+  await alice.mutation(api.planChanges.apply, {
+    recordId,
+    revision: 0,
+    change: {
+      kind: "createWeek",
+      week,
+      activities: [
+        {
+          ...bedtime,
+          criteria: { kind: "done" },
+          times: 3,
+          date: null,
+          schedule: "",
+        },
+      ],
+    },
+  });
+  const [plan] = (
+    await alice.query(api.weekly.overview, { recordId, week, asOf: walk.date })
+  ).planned;
+  for (const date of ["2026-12-16", "2026-12-17"])
+    await alice.mutation(api.activities.log, {
+      recordId,
+      plannedId: plan.id,
+      submissionId: date,
+      activity: { ...bedtime, date },
+    });
+  const read = { name: "readReview" as const, args: summary.args };
+  const { resume } = await reviewAndSave(
+    pilot,
+    "Log my lunch then check in.",
+    [read],
+    [{ pillar: "nutrition", type: "Lunch", date: walk.date }],
+  );
+  const requests = script(read, "Done.");
+  await resume();
+  expect(requests).toHaveBeenCalledTimes(2);
+  const messages = JSON.parse(String(requests.mock.calls[1][1].body)).messages;
+  expect(JSON.parse(messages.at(-1).content).summary).toMatchObject({
+    completedCount: 3,
+    planned: [{ ...bedtime, times: 3, fulfilledCount: 2 }],
+  });
+});

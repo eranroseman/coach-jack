@@ -759,7 +759,13 @@ test("another agreement invalidates an open removal preview", async () => {
     });
     const preview = () => alice.query(api.activities.previewRemoval, target);
     const old = await preview();
-    expect(old.affected).toEqual([{ id: walkId, type: "Walk" }]);
+    expect(old.affected).toEqual([
+      {
+        id: walkId,
+        type: "Walk",
+        label: expect.stringMatching(/Walk.*2026-W51.*30 min/),
+      },
+    ]);
     await expect(
       bob.query(api.activities.previewRemoval, {
         ...target,

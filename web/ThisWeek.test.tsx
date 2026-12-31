@@ -425,7 +425,7 @@ test("a completed activity opens prefilled editing and can be removed only after
   vi.stubGlobal("confirm", confirm);
   useQuery.mockImplementation((operation) =>
     getFunctionName(operation) === "activities:matches"
-      ? [{ id: "two", type: "Time together" }]
+      ? [{ id: "two", type: "Walk", label: "Walk · 2026-W51 · 30 min" }]
       : { ...empty, totalActivities: 1 },
   );
   usePaginatedQuery.mockImplementation((operation) =>
@@ -453,8 +453,8 @@ test("a completed activity opens prefilled editing and can be removed only after
     expectedVersion: 3,
     revision: 12,
     affected: [
-      { id: "one", type: "Walk" },
-      { id: "two", type: "Time together" },
+      { id: "one", type: "Walk", label: "Walk · 2026-12-18 · 10 min" },
+      { id: "two", type: "Walk", label: "Walk · 2026-W51 · 30 min" },
     ],
   });
   const expected = { recordId, activityId, expectedVersion: 3 };
@@ -478,7 +478,7 @@ test("a completed activity opens prefilled editing and can be removed only after
     await act(async () => button("Edit").click());
     expect(input("type").value).toBe("Walk");
     expect(input("intensity").value).toBe("easy");
-    expect(container.textContent).toContain("Time together");
+    expect(container.textContent).toContain("Walk · 2026-W51 · 30 min");
     input("minutes").value = "18";
     await act(async () => button("Save changes").click());
     expect(correct).toHaveBeenCalledWith({
@@ -502,7 +502,9 @@ test("a completed activity opens prefilled editing and can be removed only after
     button("Remove").focus();
     await act(async () => button("Remove").click());
     expect(confirm).toHaveBeenCalledWith(
-      expect.stringContaining("Time together"),
+      expect.stringContaining(
+        "Walk · 2026-12-18 · 10 min\n• Walk · 2026-W51 · 30 min",
+      ),
     );
     expect(remove).toHaveBeenLastCalledWith({ ...expected, revision: 13 });
     expect(document.activeElement?.textContent).toBe("Activity removed");
@@ -1012,7 +1014,7 @@ test("editing a planned action in Week sends its new day across weeks on save", 
     type: "Call",
     pillar: "connection",
     date: empty.end,
-    goalIds: [],
+    goalIds: ["paused", "retired"],
     times: 1,
     criteria: { kind: "done" },
     schedule: "",
@@ -1024,7 +1026,12 @@ test("editing a planned action in Week sends its new day across weeks on save", 
   );
   useQuery.mockImplementation((op) =>
     getFunctionName(op) === "goals:list"
-      ? { goals: [] }
+      ? {
+          goals: [
+            { id: "paused", words: "Friends", status: "paused" },
+            { id: "retired", words: "Family", status: "retired" },
+          ],
+        }
       : { ...empty, revision: 7, hasPlan: true, planned: [item] },
   );
   try {
@@ -1041,6 +1048,8 @@ test("editing a planned action in Week sends its new day across weeks on save", 
     )!;
     const day = form.querySelector<HTMLInputElement>('[name="date"]')!;
     expect(day.value).toBe(empty.end);
+    expect(form.textContent).toContain("Friends (paused)");
+    form.querySelector<HTMLInputElement>('[name="retired"]')!.click();
     day.value = "2026-12-21";
     expect(save).not.toHaveBeenCalled();
     await act(async () => form.requestSubmit());
@@ -1052,6 +1061,7 @@ test("editing a planned action in Week sends its new day across weeks on save", 
         plannedId: item.id,
         patch: expect.objectContaining({
           date: "2026-12-21",
+          goalIds: ["paused"],
           pillar: "connection",
           type: "Call",
         }),

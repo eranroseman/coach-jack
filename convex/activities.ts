@@ -19,7 +19,12 @@ import {
 } from "./domain/calendar";
 import { recordChanged, requireActiveRecord, type RecordId } from "./records";
 import { declinesForActivity } from "./planDeclines";
-import type { Pillar, Report } from "./domain/actions";
+import {
+  describeCriteria,
+  pillarLabels,
+  type Pillar,
+  type Report,
+} from "./domain/actions";
 import {
   activityFields,
   activityInputFields,
@@ -533,7 +538,11 @@ const entryArgs = {
   activityId: changeArgs.activityId,
 };
 const affectedPlans = v.array(
-  v.object({ id: v.id("plannedActivities"), type: v.string() }),
+  v.object({
+    id: v.id("plannedActivities"),
+    type: v.string(),
+    label: v.string(),
+  }),
 );
 
 async function matchedPlans(
@@ -547,7 +556,19 @@ async function matchedPlans(
       const planned = await ctx.db.get("plannedActivities", plannedId);
       if (planned?.recordId !== recordId)
         throw new ConvexError("INVALID_PLANNED_ACTIVITY");
-      return { id: plannedId, type: planned.effective.type };
+      const { type, pillar, date, localTime, criteria, times } =
+        planned.effective;
+      const label = [
+        type,
+        pillarLabels[pillar],
+        date ?? planned.effectiveWeek,
+        localTime,
+        describeCriteria(criteria),
+        times > 1 && `${times} times`,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      return { id: plannedId, type, label };
     }),
   );
 }

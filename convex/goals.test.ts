@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { api } from "./_generated/api";
-import { newPilot, startFixtureRecord } from "./test.setup";
+import { api, internal } from "./_generated/api";
+import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
 import { schedule } from "./reminderSchedule";
 import type { Pause, Goal } from "./goals";
 
@@ -541,4 +541,147 @@ test("a same-time walk can be paused by pillar and fallback independently", asyn
     { id: chosen, fallback: { type: "Indoor walk" } },
   ]);
   expect(overview.planned.filter((item) => !item.paused)).toHaveLength(2);
+});
+
+test("Coach and Week retain inactive support across moves and reactivation", async () => {
+  const f = await pauseFixture();
+  const { second: alice, recordId, id, today } = f;
+  await f.change("paused");
+  const week = "2026-W51";
+  const overview = () =>
+    alice.query(api.weekly.overview, { recordId, week, asOf: "2026-12-20" });
+  const revise = async (goalIds: (typeof id)[]) =>
+    alice.mutation(api.planChanges.apply, {
+      recordId,
+      revision: (await overview()).revision,
+      change: {
+        kind: "reviseActivity",
+        plannedId: today._id,
+        patch: { localTime: "14:00", goalIds },
+      },
+    });
+  await revise([id]);
+  const turn = { recordId, conversationId: "timing", turnId: "one" };
+  await startFixtureWork(alice, { ...turn, sequence: 1, consentVersion: 1 });
+  const proposal = await alice.mutation(internal.proposals.offer, {
+    ...turn,
+    reason: "Later",
+    change: {
+      kind: "reviseActivity",
+      plannedId: today._id,
+      patch: { localTime: "15:00" },
+    },
+  });
+  expect(
+    await alice.mutation(api.proposals.respond, {
+      recordId,
+      proposalId: proposal.id,
+      decision: "accept",
+    }),
+  ).toMatchObject({ state: "applied" });
+  await f.change("active");
+  expect((await f.preview()).actions).toContain(today._id);
+  await f.change("paused");
+  await revise([]);
+  await expect(revise([id])).rejects.toThrow("GOAL_UNAVAILABLE");
+});
+
+test("routine edits retain inactive support but cannot add it back", async () => {
+  const f = await pauseFixture();
+  const { second: alice, recordId, id } = f;
+  await f.change("retired");
+  const list = () => alice.query(api.routines.list, { recordId });
+  const edit = async (goalIds: (typeof id)[]) => {
+    const [routine] = await list();
+    return alice.mutation(api.routines.update, {
+      recordId,
+      id: routine.id,
+      revision: routine.revision,
+      plan: { ...routine.plan, localTime: "15:00", goalIds },
+    });
+  };
+  await edit([id]);
+  expect((await list())[0].plan.goalIds).toEqual([id]);
+  await edit([]);
+  await expect(edit([id])).rejects.toThrow("GOAL_UNAVAILABLE");
+});
+
+test("pause offers incompatible matches and flexible work after incomplete reps", async () => {
+  const { alice } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  const id = await alice.mutation(api.goals.create, {
+    recordId,
+    words: "Strength",
+    pillar: "movement",
+    revision: 0,
+  });
+  const week = "2026-W51",
+    asOf = "2026-12-20";
+  const plan = {
+    type: "Squat",
+    date: null,
+    goalIds: [id],
+    criteria: { kind: "strength", sets: 2, reps: 10 } as const,
+    schedule: "",
+  };
+  await alice.mutation(api.planChanges.apply, {
+    recordId,
+    revision: 0,
+    change: {
+      kind: "createWeek",
+      week,
+      activities: [
+        plan,
+        { ...plan, times: 3 },
+        plan,
+        { ...plan, date: "2026-12-19" },
+      ],
+    },
+  });
+  const overview = () =>
+    alice.query(api.weekly.overview, { recordId, week, asOf });
+  const [changed, multiple, single, past] = (await overview()).planned;
+  for (const item of [changed, multiple, single, past]) {
+    const activity = { type: "Squat", date: asOf, repsBySet: [10, 10] };
+    const { activityId } = await alice.mutation(api.activities.log, {
+      recordId,
+      plannedId: item.id,
+      submissionId: item.id,
+      activity,
+    });
+    await alice.mutation(api.activities.correct, {
+      recordId,
+      activityId,
+      expectedVersion: 1,
+      activity:
+        item === changed || item === past
+          ? { ...activity, type: "Press" }
+          : { ...activity, repsBySet: [10, null] },
+    });
+  }
+  const before = await overview();
+  expect(before.planned.map((p) => p.outcome.reason)).toEqual([
+    "incompatible_link",
+    "missing_reps",
+    "missing_reps",
+    "incompatible_link",
+  ]);
+  const { labels, ...selected } = await alice.query(api.goals.previewPause, {
+    recordId,
+    id,
+  });
+  expect(selected.actions).toEqual([changed.id, multiple.id]);
+  expect(labels[multiple.id]).toContain("3 remaining");
+  await alice.mutation(api.goals.change, {
+    recordId,
+    id,
+    status: "paused",
+    revision: selected.revision,
+    selected,
+  });
+  expect((await overview()).planned).toEqual(
+    before.planned.map((p) =>
+      selected.actions.includes(p.id) ? { ...p, paused: true } : p,
+    ),
+  );
 });

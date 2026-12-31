@@ -285,6 +285,9 @@ test("the four weekly views share outcomes and select just their own facts after
     planned: [
       {
         ...timing,
+        pillar: "movement",
+        times: 1,
+        fulfilledCount: 1,
         type: original.type,
         date,
         outcome: { status: "fulfilled" },
@@ -1104,4 +1107,80 @@ test("a timed strength session with unknown reps keeps the duration in Week, Coa
       planned: [{ outcome: { status: "unknown", reason: "missing_reps" } }],
     });
   }
+});
+
+test("readReview alone distinguishes two of three sleep actions from a lunch", async () => {
+  const { alice, recordId, plannedId, accept, checkIn } = await plannedWeek(
+    null,
+    {
+      type: "Phone away",
+      pillar: "sleep",
+      times: 3,
+      minutes: undefined,
+      intensity: undefined,
+      criteria: { kind: "done" },
+      fallback: undefined,
+    },
+  );
+  await accept({
+    kind: "addActivity",
+    week,
+    activity: {
+      type: "Lunch",
+      pillar: "nutrition",
+      date: null,
+      schedule: "",
+      criteria: { kind: "done" },
+    },
+  });
+  for (const submissionId of ["one", "two"])
+    await alice.mutation(api.activities.log, {
+      recordId,
+      plannedId,
+      submissionId,
+      activity: { type: "Phone away", pillar: "sleep", date: asOf },
+    });
+  expect((await checkIn()).planned).toMatchObject([
+    {
+      pillar: "sleep",
+      times: 3,
+      fulfilledCount: 2,
+      outcome: { status: "partial" },
+    },
+    {
+      pillar: "nutrition",
+      times: 1,
+      fulfilledCount: 0,
+      outcome: { status: "unknown" },
+    },
+  ]);
+});
+
+test("substitution follows timing changes but requires the approved action and measure", async () => {
+  const { alice, recordId, plannedId, accept, revise, details } =
+    await plannedWeek();
+  const { activityId } = await alice.mutation(api.activities.log, {
+    recordId,
+    submissionId: "dance",
+    activity: { type: "Dance", date: asOf, minutes: 20 },
+  });
+  await accept({
+    kind: "linkActivity",
+    basis: "substitution",
+    plannedId,
+    activityId,
+  });
+  await revise({ localTime: "10:00" });
+  expect((await details()).planned[0].outcome.status).toBe("fulfilled");
+  await revise({ minutes: 30 });
+  expect((await details()).planned[0].outcome.reason).toBe("incompatible_link");
+  await revise({
+    pillar: "nutrition",
+    type: "Lunch",
+    criteria: { kind: "done" },
+    fallback: null,
+  });
+  const after = await details();
+  expect(after.planned[0].outcome.reason).toBe("incompatible_link");
+  expect(after.activities).toMatchObject([{ id: activityId, type: "Dance" }]);
 });
