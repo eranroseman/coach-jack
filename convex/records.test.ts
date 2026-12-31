@@ -314,3 +314,72 @@ test("a revoked invitation blocks access to an existing record", async () => {
     alice.query(api.records.previewDeletion, { recordId }),
   ).rejects.toThrow("INVITATION_REQUIRED");
 });
+
+test("goals are private, invalidate deletion previews and are purged with their record", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+  try {
+    const { alice, bob, t } = await newPilot();
+    const recordId = await startFixtureRecord(alice);
+    const bobsRecordId = await startFixtureRecord(bob);
+    const preview = () =>
+      alice.query(api.records.previewDeletion, { recordId });
+    const before = await preview();
+    const args = {
+      recordId,
+      revision: before.revision,
+      words: "Wake up feeling rested",
+      pillar: "sleep",
+    } as const;
+    await expect(bob.mutation(api.goals.create, args)).rejects.toThrow(
+      "ACTIVE_RECORD_REQUIRED",
+    );
+    const id = await alice.mutation(api.goals.create, args);
+    await expect(
+      alice.mutation(api.records.confirmDeletion, {
+        recordId,
+        revision: before.revision,
+      }),
+    ).resolves.toBe("stale");
+    const afterCreate = await preview();
+    expect(afterCreate.counts.goals).toBe(1);
+
+    const focusArgs = { recordId, id, revision: afterCreate.revision };
+    await expect(bob.mutation(api.goals.focus, focusArgs)).rejects.toThrow(
+      "ACTIVE_RECORD_REQUIRED",
+    );
+    await alice.mutation(api.goals.focus, focusArgs);
+    await expect(
+      alice.mutation(api.records.confirmDeletion, {
+        recordId,
+        revision: afterCreate.revision,
+      }),
+    ).resolves.toBe("stale");
+    const otherGoal = await bob.mutation(api.goals.create, {
+      ...args,
+      recordId: bobsRecordId,
+      revision: (await bob.query(api.goals.list, { recordId: bobsRecordId }))
+        .revision,
+    });
+    const fresh = await preview();
+    expect(fresh.counts).toEqual(afterCreate.counts);
+    await expect(
+      alice.mutation(api.records.confirmDeletion, {
+        recordId,
+        revision: fresh.revision,
+      }),
+    ).resolves.toBe("deleting");
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    await expect(t.run(({ db }) => db.get("goals", id))).resolves.toBeNull();
+    await expect(
+      t.run(({ db }) => db.get("goals", otherGoal)),
+    ).resolves.toMatchObject({
+      recordId: bobsRecordId,
+    });
+    await expect(
+      t.run(({ db }) => db.get("records", recordId)),
+    ).resolves.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});

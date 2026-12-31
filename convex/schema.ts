@@ -1,6 +1,7 @@
 import { evidenceTables } from "./coachEvidenceTables";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+import { pillars } from "./domain/actions";
 
 export const activityFields = {
   type: v.string(),
@@ -156,6 +157,18 @@ export const mailRequest = v.object({
   occurrenceKey: v.string(),
 });
 
+export const goalFields = {
+  words: v.string(),
+  pillar: v.union(...pillars.map((pillar) => v.literal(pillar))),
+  status: v.union(
+    v.literal("active"),
+    v.literal("paused"),
+    v.literal("achieved"),
+    v.literal("retired"),
+  ),
+  version: v.number(),
+};
+
 export default defineSchema({
   ...evidenceTables(turnFields),
   coachPromptActivations: defineTable({
@@ -262,6 +275,10 @@ export default defineSchema({
     versions: v.array(v.object({ week: v.string(), version: v.number() })),
   }).index("by_record", ["recordId"]),
   users: defineTable({ verifiedEmail: v.optional(v.string()) }),
+  goals: defineTable({
+    recordId: v.id("records"),
+    ...goalFields,
+  }).index("by_record", ["recordId"]),
   records: defineTable({
     accountId: v.id("users"),
     state: v.union(v.literal("active"), v.literal("deleting")),
@@ -269,6 +286,8 @@ export default defineSchema({
     consent: v.optional(
       v.object({ selection: modelSelection, version: v.number() }),
     ),
+    focusId: v.optional(v.nullable(v.id("goals"))),
+    goalCount: v.optional(v.number()),
     completedActivityCount: v.optional(v.number()),
     timeZone: v.string(),
     reminders: v.optional(v.object(reminderFields)),

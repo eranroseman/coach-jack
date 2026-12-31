@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { getFunctionName } from "convex/server";
 import { ConvexError } from "convex/values";
 import { ACTIVITY_RECEIPT_BATCH_SIZE } from "../convex/domain/activityLimits";
+import type { Goal, GoalId } from "../convex/goals";
 import type { RecordId } from "../convex/records";
 import App from "./App";
 import { Coach } from "./Coach";
@@ -13,6 +14,9 @@ const send = vi.fn(),
   respond = vi.fn(),
   confirm = vi.fn(),
   resume = vi.fn();
+const createGoal = vi.fn();
+const focusGoal = vi.fn();
+let goalState: { goals: Goal[]; focusId: GoalId | null; revision: number };
 const removed = new Set<string>();
 const watch = vi.fn(
   (
@@ -39,6 +43,7 @@ let consentVersion: number | null;
 let record: { recordId: string; timeZone: string } | null;
 let deletionStatus: "deleting" | null;
 const queries = vi.fn((name: string) => {
+  if (name === "goals:list") return goalState;
   if (name === "pilot:viewer") return viewer;
   if (name === "records:deletionStatus") return deletionStatus;
   if (name === "records:current")
@@ -68,7 +73,11 @@ vi.mock("convex/react", () => ({
       ? confirm
       : getFunctionName(fn) === "proposals:respond"
         ? respond
-        : vi.fn(),
+        : getFunctionName(fn) === "goals:create"
+          ? createGoal
+          : getFunctionName(fn) === "goals:focus"
+            ? focusGoal
+            : vi.fn(),
   usePaginatedQuery: () => ({
     results: [],
     status: "Exhausted",
@@ -108,6 +117,9 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   window.history.replaceState(null, "", "/");
   send.mockReset();
+  createGoal.mockReset();
+  focusGoal.mockReset();
+  goalState = { goals: [], focusId: null, revision: 2 };
   confirm.mockReset();
   respond.mockReset();
   resume.mockReset();
@@ -1928,3 +1940,66 @@ test.each(["temporary", "revoked", "replacement"] as const)(
     expect(respond).toHaveBeenCalledTimes(1);
   },
 );
+
+test("Coach accepts a free-text goal before completing intake", async () => {
+  await render(null);
+  const words = container.querySelector<HTMLInputElement>(
+    'input[name="goalWords"]',
+  )!;
+  const pillar = container.querySelector<HTMLSelectElement>(
+    'select[name="goalPillar"]',
+  )!;
+  expect(
+    Array.from(pillar.options)
+      .slice(1)
+      .map((option) => option.text),
+  ).toEqual([
+    "Physical activity",
+    "Nutrition",
+    "Restorative sleep",
+    "Stress management",
+    "Positive social connection",
+    "Avoidance of risky substances",
+  ]);
+  words.value = "Wake up feeling rested";
+  pillar.value = "sleep";
+  await click("Add goal");
+  expect(createGoal).toHaveBeenCalledExactlyOnceWith({
+    recordId: "r",
+    words: "Wake up feeling rested",
+    pillar: "sleep",
+    revision: 2,
+  });
+  expect(send).not.toHaveBeenCalled();
+});
+
+test("Coach lets the person set and clear focus explicitly", async () => {
+  const goal: Goal = {
+    id: "sleep-goal" as GoalId,
+    words: "Wake up feeling rested",
+    pillar: "sleep",
+    status: "active",
+    version: 1,
+  };
+  goalState = { ...goalState, goals: [goal] };
+  await render();
+  expect(container.textContent).not.toContain("Current focus");
+  expect(focusGoal).not.toHaveBeenCalled();
+  await click("Choose as focus");
+  expect(focusGoal).toHaveBeenLastCalledWith({
+    recordId: "r",
+    id: goal.id,
+    revision: 2,
+  });
+
+  goalState = { ...goalState, focusId: goal.id, revision: 3 };
+  await render();
+  expect(container.textContent).toContain("Current focus");
+  await click("Clear focus");
+  expect(focusGoal).toHaveBeenLastCalledWith({
+    recordId: "r",
+    id: null,
+    revision: 3,
+  });
+  expect(createGoal).not.toHaveBeenCalled();
+});

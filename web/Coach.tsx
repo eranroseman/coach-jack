@@ -11,6 +11,7 @@ import type { RecordId } from "../convex/records";
 import { useConversation } from "./useConversation";
 import { ActivityLogDraft } from "./ActivityLogDraft";
 import { CoachReply } from "./CoachReply";
+import { Goals } from "./Goals";
 import { ProposalDecisionStatus } from "./ProposalDecisionStatus";
 import "./Coach.css";
 
@@ -558,6 +559,7 @@ function Conversation({
           </button>
         </form>
       )}
+      {active && <Goals recordId={recordId} />}
     </section>
   );
 }

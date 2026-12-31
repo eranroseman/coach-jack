@@ -60,6 +60,8 @@ export function requireConsent(
 }
 
 type RecordChange =
+  | { kind: "goalCreated" }
+  | { kind: "focusChanged"; focusId: Id<"goals"> | null }
   | { kind: "activityLogged" | "activityCorrected" | "activityRemoved" }
   | { kind: "coachingFact"; added: boolean }
   | { kind: "reflectionRemoved" }
@@ -77,6 +79,12 @@ export async function recordChanged(
   const revision = record.revision + 1;
   const patch: Partial<Doc<"records">> = { revision };
   switch (change.kind) {
+    case "goalCreated":
+      patch.goalCount = (record.goalCount ?? 0) + 1;
+      break;
+    case "focusChanged":
+      patch.focusId = change.focusId;
+      break;
     case "activityLogged":
     case "activityRemoved":
       patch.completedActivityCount = Math.max(
@@ -214,12 +222,16 @@ export const start = mutation({
       revision: 0,
       consent: { selection: current, version: 1 },
       timeZone: validateTimeZone(timeZone),
+      focusId: null,
     });
   },
 });
 
 function recordChildren(ctx: MutationCtx, recordId: RecordId) {
   return [
+    ctx.db
+      .query("goals")
+      .withIndex("by_record", (q) => q.eq("recordId", recordId)),
     ctx.db
       .query("activities")
       .withIndex("by_record_date", (q) => q.eq("recordId", recordId)),
@@ -287,6 +299,7 @@ export const previewDeletion = query({
       counts: {
         records: 1,
         activities: record.completedActivityCount ?? 0,
+        ...(record.goalCount ? { goals: record.goalCount } : {}),
         ...(record.coachingFactCount
           ? { coachingFacts: record.coachingFactCount }
           : {}),

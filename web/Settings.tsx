@@ -17,6 +17,7 @@ const countLabels: Record<string, string> = {
   coachingFacts: "Coaching profiles, weekly check-ins and self-reflections",
   records: "Coaching records",
   activities: "Completed activities",
+  goals: "Lifestyle goals",
   weeklyPlans: "Weekly plans",
   plannedActivities: "Planned activities",
   proposals: "Plan proposals",
