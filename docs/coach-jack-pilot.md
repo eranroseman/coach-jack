@@ -80,6 +80,12 @@ npm run verify:hosted -- --release <run-id> <attempt> <commit-ref>
 
 The verifier checks the workflow and hosted job, the exact app and prompt commits, the committed prompt fingerprint and case list, visibility, and the disposable decline migration. The first main push passed both reusable jobs and all 12 browser cases. Its migration replay inserted zero rows. Its baseline artifact contained JSON `null` and both calibrated review and production were skipped. [Release run](https://github.com/eranroseman/coach-jack/actions/runs/52609392202/attempts/1)
 
+### Browser failures and gaps
+
+Prompt comparison and release rehearsal record final failures and timeouts for required browser cases alongside gaps such as missing or duplicate results, skipped or interrupted cases, unknown statuses and invalid durations. Earlier attempts count as retries. With verified opening identity, closing readback and cleanup, an observed browser failure yields a failed result even when another result is missing. Unavailable opening or closing proof or unconfirmed cleanup blocks qualification and preserves the observed failures. An observed identity mismatch counts as a failed check.
+
+Passing release evidence requires one final pass with a valid duration for each required case and successful independent checks. Local browser smoke can judge final statuses without timing. Diagnostics use required case names and fixed reasons.
+
 ### Shadow rollout rehearsal
 
 [Rollout rehearsal #11](https://github.com/eranroseman/coach-jack/issues/11) is **blocked** pending an authorized isolated repository, disposable development deployment and scoped key. Keep `COACH_JACK_AUTOMATIC_PRODUCTION` unset or false in both repositories throughout. No production environment, credential, baseline write or arming is needed.
