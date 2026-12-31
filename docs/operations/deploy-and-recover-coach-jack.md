@@ -1,23 +1,34 @@
 # Deploy and recover Coach Jack
 
-Keep `COACH_JACK_AUTOMATIC_PRODUCTION` unset or false until the maintainer authorizes promotion. Qualify the candidate with [hosted release verification](run-hosted-tests-and-verify-releases.md#verify-a-release-attempt). Only the protected `production` job on an armed push promotes a candidate.
+Keep `COACH_JACK_AUTOMATIC_PRODUCTION` unset or false until the maintainer authorizes promotion. The protected `production` job promotes an armed push after strict release verification.
+
+- **Rollout** starts with [baseline prerequisites](#automatic-rollout-and-baseline). Verify the resulting [promotion](#check-a-promotion).
+- **Manual deployment** follows the [authorized deployment procedure](#authorized-manual-deployment). Use the [prompt operator](publish-and-roll-back-coaching-prompts.md) for standalone prompt publication.
+- **Recovery** starts with [reconciling live state](#recovery-and-verified-receipts).
+- **Rehearsal** exercises the release gates and recovery on an [isolated deployment](#shadow-rollout-rehearsal).
 
 ## Automatic rollout and baseline
 
 1. Establish [request-level provider attribution, dated retention approvals and independent reviewer calibration](run-hosted-tests-and-verify-releases.md#verify-provider-routing-and-retention).
 2. Before any production baseline write, including a compatible redeploy or first receipt, complete the [isolated rollout rehearsal](#shadow-rollout-rehearsal) and collect candidate browser, [paired prompt](run-hosted-tests-and-verify-releases.md#compare-two-prompts), and [two-session consent](run-hosted-tests-and-verify-releases.md#verify-consent-across-sessions) evidence.
 3. Restrict the GitHub `production` environment to `main` and store its deployment-scoped `CONVEX_DEPLOY_KEY` there. Keep hosted test credentials in `hosted-acceptance`. Confirm authorization for the app, prompt, and any outstanding [legacy decline migration](#carry-forward-historical-substitution-declines).
-4. [Verify the production baseline](#verify-the-production-baseline) and confirm its receipt. From reviewed `main`, dispatch [strict Release](run-hosted-tests-and-verify-releases.md#verify-a-release-attempt) with `gh workflow run release.yml --ref main -f prompt_evidence=true`.
+4. [Verify the production baseline](#verify-the-production-baseline) and confirm its receipt. Run [strict Release](run-hosted-tests-and-verify-releases.md#verify-a-release-attempt) on reviewed `main` and verify the exact attempt.
 5. [Record the handoff](#maintainer-handoff). Get separate maintainer approval before setting `COACH_JACK_AUTOMATIC_PRODUCTION` to `true`. A later release push supplies fresh hosted and prompt evidence.
 
-## Verify the production baseline
+## Manual production preflight
 
-Before any manual production operation, including standalone prompt publication, **disarm automation and drain queued and running production jobs**. Keep one authorized writer. Confirm the deployment name, site URL, and cloud URL in the [configured binding](../../scripts/convex-target.mjs) against Convex before writing.
+Before any manual production operation, **disarm automation and drain queued and running production jobs**. Keep one authorized writer. Resolve the configured deployment, site URL, and cloud URL. Compare all three with Convex and confirm the exact target name. [Configured binding](../../scripts/convex-target.mjs)
 
 ```sh
 node --input-type=module -e 'import {liveConvexTarget} from "./scripts/convex-target.mjs"; console.log(liveConvexTarget())'
 npm run prompt -- status --live
 ```
+
+Check that prompt status reports the confirmed target. If a missing revision blocks status, confirm the target in the Convex dashboard and [reconcile the activation](publish-and-roll-back-coaching-prompts.md#reconcile-an-uncertain-activation) before writing.
+
+## Verify the production baseline
+
+Complete the [manual production preflight](#manual-production-preflight).
 
 Once authorized to verify production, create `.local/approved-rollout-baseline.json` from the recorded approval. Include `expectedAppCommit` (full SHA) and `approvedPrompt` with `activationId`, `revisionId`, `sourceCommit` (full SHA), `fingerprint`, `model`, and `providers` (array). Keep the prompt source commit available locally. Run from reviewed `main` with the authenticated GitHub CLI and an existing Convex login or matching scoped key.
 
@@ -42,19 +53,18 @@ Ask an independent reviewer to check passing and blocked examples against the ex
 
 Under the `coach-jack-production` lock, the job revalidates the attempt's evidence, checks live state, and confirms the candidate remains eligible on remote `main`. Documentation-only descendants preserve eligibility.
 
-| Release               | What to verify                                                                                                                                                                                                                 |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Prompt only           | The deployed app SHA stays the same and the [active prompt passes verification](publish-and-roll-back-coaching-prompts.md#verify-the-activation).                                                                              |
-| App change            | The served marker and assets match the app SHA. If the receipt lacks migration proof, check the run summary for the [decline migration](#carry-forward-historical-substitution-declines) and proof attempt.                    |
-| App and prompt change | The [transition check](run-hosted-tests-and-verify-releases.md#verify-a-release-attempt) covered the candidate app with the prior prompt on a separate deployment. The app upload and static checks precede prompt activation. |
+1. Match the served marker and assets and the [active prompt](publish-and-roll-back-coaching-prompts.md#verify-the-activation) to the verified receipt. For a prompt-only release, confirm the receipt retains the prior deployed app SHA.
+2. For an app change, confirm [decline migration](#carry-forward-historical-substitution-declines) proof in the receipt or the run summary and proof attempt.
+3. If both changed, confirm the [transition check](run-hosted-tests-and-verify-releases.md#verify-a-release-attempt) covered the candidate app with the prior prompt on a separate deployment. Verify that the upload and static checks passed before prompt activation.
 
-Compare the served app and active prompt with the verified receipt. If the receipt disagrees, [reconcile live state](#recovery-and-verified-receipts).
+If any observation disagrees with the receipt, [reconcile live state](#recovery-and-verified-receipts).
 
 ## Authorized manual deployment
 
-Follow the [manual production preflight](#verify-the-production-baseline) and confirm the Google callback, origin, provider settings, and invitations. Run `npm run deploy:live` from a clean checkout of the accepted commit with an authorized Convex login or matching deployment key. The command verifies hosting URLs before deploying. If it cannot confirm revocation of a temporary key, reconcile the key in Convex before continuing.
-
-Run any authorized [decline migration](#carry-forward-historical-substitution-declines). If the release includes a prompt change, [publish the reviewed prompt](publish-and-roll-back-coaching-prompts.md#publish). [Verify the served release and record the receipt](#record-a-verified-receipt).
+1. Complete the [manual production preflight](#manual-production-preflight) and confirm the Google callback, origin, provider settings, and invitations.
+2. Run `npm run deploy:live` from a clean checkout of the accepted commit with an authorized Convex login or matching deployment key. Require a successful deploy. If the command cannot confirm revocation of a temporary key, reconcile the key in Convex before continuing.
+3. Run any authorized [decline migration](#carry-forward-historical-substitution-declines). If the release includes a prompt change, [publish and verify the reviewed prompt](publish-and-roll-back-coaching-prompts.md#publish).
+4. [Verify the served release, record the receipt and read it back](#record-a-verified-receipt).
 
 ### Carry forward historical substitution declines
 
@@ -68,7 +78,7 @@ While `isDone` is false, pass `continueCursor` as `paginationOpts.cursor` and ke
 
 ## Recovery and verified receipts
 
-Follow the [manual production preflight](#verify-the-production-baseline). GitHub and Convex record app, prompt and receipt changes separately. A prior marker can coexist with an updated backend. Stop on unexplained drift or incompatible schema changes.
+Complete the [manual production preflight](#manual-production-preflight). GitHub and Convex record app, prompt and receipt changes separately. A prior marker can coexist with an updated backend. Stop on unexplained drift or incompatible schema changes.
 
 1. Compare the latest successful `production-verified` deployment (task `coach-jack-release`) with live `/release.json`, the served shell, activation history, and rejected candidate. For publication mismatches or failed prompt checks, consult the production job summary for both previous and observed activation and revision IDs.
 2. Compare the latest [app attempt](../../scripts/release-receipt.mts) (`production-app-attempt`, task `coach-jack-app-attempt`) with the receipt's `resolvedAppAttemptId`. The workflow records and confirms the attempt before deploying. An unresolved attempt blocks prompt-only promotion and promotion of a different app SHA.
@@ -109,7 +119,7 @@ For the passing push, confirm `web` and `browser-smoke` pass before `hosted`. Co
 
 ### Isolated deployment and recovery
 
-Set `mode` for each dispatch. Identify the exact run by ID or by SHA, event, and creation time. Keep the SHA for retries. Watch the run, inspect the attempt, and download the result when available.
+Set `mode` for each dispatch and record its fixture SHA for retries. Identify the exact run and [watch it through completion](run-hosted-tests-and-verify-releases.md#track-a-workflow-attempt) with `GH_REPO` set to the isolated repository. Download the result for that attempt when available.
 
 ```sh
 gh workflow run release-rehearsal.yml -R "$repo" --ref main -f mode="$mode"

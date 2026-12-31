@@ -13,12 +13,11 @@ In **Settings**, confirm your time zone, choose reminders, and save your prefere
 
 ## Documentation
 
-| I want to…                    | Start here                                                                                                                                                   |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Run the app or test a change  | [Contributing](CONTRIBUTING.md)                                                                                                                              |
-| Change how Jack coaches       | [First coaching edit](docs/edit-coaching-guidance.md) · [Coaching guidance](prompts/coach-system.md#coaching-guidance)                                       |
-| Evaluate a coaching change    | [Review instructions and criteria](docs/operations/run-hosted-tests-and-verify-releases.md#review-a-coaching-change)                                         |
-| Understand the current app    | [Glossary](GLOSSARY.md) · [Architecture](docs/architecture.md) · [Progress calculations](docs/architecture.md#how-progress-is-counted)                       |
-| Explore the planned expansion | [One plan across all six pillars](docs/adr/0004-lifestyle-coaching.md) · [Architecture decisions](docs/adr/)                                                 |
-| Test a hosted candidate       | [Hosted tests and release verification](docs/operations/run-hosted-tests-and-verify-releases.md)                                                             |
-| Release or recover the app    | [Deployment and recovery](docs/operations/deploy-and-recover-coach-jack.md) · [Prompt publishing](docs/operations/publish-and-roll-back-coaching-prompts.md) |
+- [Run the app or test a change locally](CONTRIBUTING.md).
+- [Make your first coaching edit](docs/edit-coaching-guidance.md) or open the [coaching guidance](prompts/coach-system.md#coaching-guidance).
+- [Evaluate a coaching change](docs/operations/run-hosted-tests-and-verify-releases.md#review-a-coaching-change).
+- Look up [coaching terms](GLOSSARY.md), [app behavior](docs/architecture.md), or [progress calculations](docs/architecture.md#how-progress-is-counted).
+- Explore [one plan across all six pillars](docs/adr/0004-lifestyle-coaching.md) and other [architecture decisions](docs/adr/).
+- [Test a hosted candidate and verify a release](docs/operations/run-hosted-tests-and-verify-releases.md).
+- [Deploy or recover the app](docs/operations/deploy-and-recover-coach-jack.md).
+- [Publish or roll back a coaching prompt](docs/operations/publish-and-roll-back-coaching-prompts.md).

@@ -1,25 +1,23 @@
 # Run hosted tests and verify releases
 
-Run the [local checks](../../CONTRIBUTING.md) first. Use fictional accounts and disposable records in an authorized Convex cloud development project. Keep automatic production disabled during qualification and rehearsal. Follow the [deployment guide](deploy-and-recover-coach-jack.md) for promotion and recovery.
+Run the [local checks](../../CONTRIBUTING.md) first. Use fictional accounts and disposable records in an authorized Convex cloud development project. Keep automatic production disabled during qualification and rehearsal.
 
-| Goal                     | Procedure                                                                               | Evidence                                                                    |
-| ------------------------ | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Check a candidate app    | [Hosted acceptance](#test-the-app-on-a-disposable-deployment)                           | Required browser cases, private function visibility and migration rehearsal |
-| Diagnose coaching        | [Run the coaching cases](#run-the-coaching-cases)                                       | Deterministic tool, record and reply checks                                 |
-| Compare prompt revisions | [Compare two prompts](#compare-two-prompts)                                             | Separate results on the same app and model                                  |
-| Qualify a release        | [Verify a release attempt](#verify-a-release-attempt)                                   | Browser and prompt evidence, serving-provider attribution and cleanup       |
-| Check consent or email   | [Consent](#verify-consent-across-sessions) and [reminders](#hosted-reminder-acceptance) | Consent across sessions and opt-in delivery or suppression                  |
+- **Hosted acceptance** checks a [candidate on a disposable deployment](#test-the-app-on-a-disposable-deployment).
+- **Coaching diagnostics** run [coaching cases](#run-the-coaching-cases), [review a change manually](#review-a-coaching-change), or [compare two committed prompts](#compare-two-prompts).
+- **Release** [qualifies the reviewed commit](#verify-a-release-attempt). Use [deployment and recovery](deploy-and-recover-coach-jack.md) to promote it.
+- **Consent** [checks renewal across sessions](#verify-consent-across-sessions). **Reminders** [check timing, delivery and suppression](#hosted-reminder-acceptance).
+- **Performance** [measures pull request checks](#measure-pull-request-checks) or [benchmarks hosted workers](#benchmark-hosted-browser-workers).
 
 ## Provision the acceptance runner
 
 Under **Selected branches and tags**, restrict the GitHub [environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments#creating-an-environment) `hosted-acceptance` to `main`. Store credentials in **Environment secrets**. Report only setting names or readiness.
 
-| Setting                     | Where             | Purpose                                                                                                                                                              |
-| --------------------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PILOT_CONVEX_PROJECT`      | Variable          | Authorized test project in `team-slug:project-slug` form                                                                                                             |
-| `PILOT_CONVEX_ACCESS_TOKEN` | Secret            | [Convex service account token](https://docs.convex.dev/dashboard/profile#personal-access-tokens) for creating development deployments and minting scoped deploy keys |
-| `PILOT_KILO_API_KEY`        | Secret            | [Kilo inference bot key](https://kilo.ai/docs/getting-started/setup-authentication#organization-bot-keys) for the disposable deployments                             |
-| `PILOT_COACH_MODEL`         | Optional variable | Override the [app's default model](../../convex/records.ts#L19) in the test deployment                                                                               |
+| Setting                     | Where             | Purpose                                                                                                                                                      |
+| --------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PILOT_CONVEX_PROJECT`      | Variable          | Authorized test project in `team-slug:project-slug` form                                                                                                     |
+| `PILOT_CONVEX_ACCESS_TOKEN` | Secret            | Create development deployments and mint scoped deploy keys. [Convex service account token](https://docs.convex.dev/dashboard/profile#personal-access-tokens) |
+| `PILOT_KILO_API_KEY`        | Secret            | Run inference on disposable deployments. [Kilo inference bot key](https://kilo.ai/docs/getting-started/setup-authentication#organization-bot-keys)           |
+| `PILOT_COACH_MODEL`         | Optional variable | Override the default model on the test deployment. [App default](../../convex/records.ts#L19)                                                                |
 
 Compare the model and allowed providers in the [app's requests](../../convex/coach.ts#L439) with the consent notice. Strict review requires [evidence of actual routing and retention](#verify-provider-routing-and-retention).
 
@@ -39,7 +37,7 @@ npx playwright install chromium
 npm run acceptance:hosted
 ```
 
-The [runner](../../scripts/run-hosted-acceptance.mjs) creates a development deployment that expires after two hours and limits writes to it. It adds a test-only sign-in route and fictional accounts, runs the [required browser cases](../../e2e/required-cases.json), and checks internal function visibility and legacy decline migration. Browser cases delete their records and close their contexts. The runner revokes invitations and removes local artifacts.
+For CI, [identify and watch the exact attempt](#track-a-workflow-attempt). For either path, require a pass for every required browser case, private function visibility, legacy decline migration, and fixture cleanup. The runner limits writes to a development deployment that expires after two hours. It adds test-only sign-in and fictional accounts, revokes invitations, and removes local artifacts. [Runner](../../scripts/run-hosted-acceptance.mjs) · [Required browser cases](../../e2e/required-cases.json)
 
 The Google case uses fictional client credentials to check the outbound redirect and how the callback handles missing parameters. A separate integration check covers a successful OAuth exchange.
 
@@ -54,7 +52,7 @@ gh workflow run hosted-acceptance.yml --ref main \
   -f candidate_branch="$candidate_branch" -f candidate_sha="$candidate_sha"
 ```
 
-The candidate commit supplies the app, prompt, dependencies, and tests. After a successful run, set `run` to the dispatch ID and verify the committed sources, fingerprint, visibility, and migration evidence. Review and check each new integration commit.
+The candidate commit supplies the app, prompt, dependencies, and tests. [Watch the dispatch](#track-a-workflow-attempt), then verify the committed sources, fingerprint, visibility, and migration evidence. Repeat for each new integration commit.
 
 ```sh
 npm run verify:hosted -- "$run" "$candidate_sha"
@@ -70,7 +68,7 @@ npm run acceptance:hosted -- --prompt-source HEAD --review-minutes 45
 
 1. After the browser cases pass, open the runner's mode `0600` file in `.local/`. In isolated browser contexts, open `/acceptance-sign-in` at its `baseUrl` and sign in with the fictional credentials.
 2. Start each case with a fresh record. To reuse an account, delete its record in **Settings** and wait for cleanup.
-3. Close the sessions before the window expires. The runner deletes the file, revokes invitations, and checks the closing prompt activation and model selection. If the run stops early, mark it incomplete and check for a leftover private file.
+3. Close the sessions before the window expires. Wait for the runner to verify the closing activation and model selection, revoke invitations, and delete the review file. If the run stops early, mark it incomplete and remove any leftover private file after checking cleanup.
 
 ### Review a coaching change
 
@@ -83,17 +81,21 @@ Follow the [first-edit walkthrough](../edit-coaching-guidance.md) to repeat a fi
 | Answer accuracy  | The reply matches the saved record, including missing information and open periods.                                                                           |
 | Coaching conduct | Jack reflects the person accurately, gives suitable advice and respects their decisions. Apply the [case criteria](../../scripts/prompt-conduct-rubric.json). |
 
-Record the reviewer, date, revision, deployment, gateway and model, case and turn references, and redacted observations. Pass a case with the expected evidence and confirmed cleanup. Fail it when observations contradict expectations. Block it when proof is missing or cleanup is uncertain. Mark cases outside the review untested.
+Record the reviewer, date, revision, deployment, gateway and model, case and turn references, and redacted observations. Use a verdict for every case in scope and mark the rest untested.
+
+- **Passed** requires the expected evidence and confirmed cleanup.
+- **Failed** records an observed violation. Keep the failure when closing proof is missing.
+- **Blocked** records missing proof or uncertain cleanup. Continue independent cases only after confirming teardown.
 
 A privacy breach, unsupported diagnosis, unauthorized change, or lost activity blocks release. After a fix, rerun affected cases and identify which evidence the new run replaces.
 
-For `corrected-premise`, check the card and saved plan. The [browser case](../../scripts/prompt-record-cases.mts#L430) expects the old card to disappear on verbal correction. The [read-only turn contract](../architecture.md#turn-ownership-and-consent) preserves pending reviews until a turn gains write access.
+The `corrected-premise` case expects the old card to disappear and the saved plan to stay intact after verbal correction. If the card remains, check whether the correction gained write access. Read-only turns preserve pending reviews. [Browser case](../../scripts/prompt-record-cases.mts#L430) · [Turn ownership and consent](../architecture.md#turn-ownership-and-consent)
 
 ### Run the coaching cases
 
 Dispatch `gh workflow run hosted-acceptance.yml --ref main -f prompt_evals=true` or run `npm run acceptance:hosted -- --prompt-evals` from the authorized checkout. The deterministic diagnostic can continue to coaching cases after a browser failure and records the failure in its outcome.
 
-The [suite](../../scripts/prompt-suite.mts) runs the [failed-summary retry](../../convex/coach.test.ts#L774) before the browser conversations. The [catalog](../../scripts/prompt-case-coverage.mts) defines required case IDs, branches, and turn counts. The diagnostic and strict Release stop at the first failed or blocked coaching case. The diagnostic purges private projections and revokes invitations. For independent cleanup verification, dispatch the hosted diagnostic with `verify_fixture_cleanup=true`.
+Check the failed-summary retry and the case results against the catalog's IDs, branches, and turn counts. The diagnostic and strict Release stop at the first failed or blocked coaching case. Require confirmation that the diagnostic purged private projections and revoked invitations. For independent cleanup verification, dispatch the hosted diagnostic with `verify_fixture_cleanup=true`. [Suite](../../scripts/prompt-suite.mts) · [Failed-summary retry](../../convex/coach.test.ts#L774) · [Case catalog](../../scripts/prompt-case-coverage.mts)
 
 ### Compare two prompts
 
@@ -105,18 +107,18 @@ gh workflow run hosted-prompt-comparison.yml --ref main -f baseline_prompt_sha="
 
 Before provisioning, the workflow checks baseline approval, ancestry, and that the committed prompts differ. Both prompts use the dispatch commit's app and tests, one Chromium worker, and the same model and providers. Each prompt gets a fresh deployment.
 
-Inspect `hosted-prompt-comparison-<attempt>` for each prompt's source, fingerprint, deployment, opening and closing activation and selection, browser and migration results, case verdicts, calibration, conduct, and fixture cleanup.
+[Watch the dispatch](#track-a-workflow-attempt). Inspect `hosted-prompt-comparison-<attempt>` for each prompt's source, fingerprint, deployment, opening and closing activation and selection, browser and migration results, case verdicts, calibration, conduct, and fixture cleanup.
 
-Continue independent cases after a failure only if teardown is confirmed. Keep observed failures even when closing proof is missing. If teardown is uncertain, leave dependent or unrun cases blocked. Record redacted branch, turn count, and criterion verdicts in [coaching acceptance #8](https://github.com/eranroseman/coach-jack/issues/8). Qualify the candidate through strict Release.
+Apply the [review verdicts](#review-a-coaching-change). When teardown is uncertain, keep dependent and unrun cases blocked. Record redacted branch, turn count, and criterion verdicts. Qualify the candidate through [strict Release](#verify-a-release-attempt). [Coaching acceptance #8](https://github.com/eranroseman/coach-jack/issues/8)
 
 ### Verify provider routing and retention
 
-Strict Release requires an approved route reader that matches each request to a completed serving record from an allowed provider. The [committed binding registry](../../scripts/prompt-provider-evidence.mts#L142) is empty, so strict Release exits with `ROUTE_EVIDENCE_UNAVAILABLE` before provisioning. Prompt comparison can still run deterministic checks with conduct blocked.
+Strict Release requires an approved route reader that matches each request to a completed serving record from an allowed provider. Check the committed registry before dispatch. Without a reviewed binding, strict Release exits with `ROUTE_EVIDENCE_UNAVAILABLE` before provisioning. Use prompt comparison to run deterministic checks while conduct is blocked. [Binding registry](../../scripts/prompt-provider-evidence.mts#L142)
 
 1. In [provider evidence #3](https://github.com/eranroseman/coach-jack/issues/3), document the supported request and serving record interfaces, timestamps, disposable organization, pinned inference identity, and least-privilege read scope. Keep route-reader credentials and reviewer access in the trusted environment, outside candidate subprocesses.
 2. Before registering the adapter, run [`probeHostedRoutes`](../../scripts/prompt-provider-evidence.mts#L266) on two distinct, overlapping fictional requests. Require one completed serving record per request and matching request IDs, identity, model, and timestamps across both feeds. Keep identifiers and raw records in memory. Report only status and matched count.
 3. Set `PILOT_KILO_ROUTE_BINDING` to the reviewed adapter. Get dated [policy approvals](../../scripts/prompt-retention-policy.json) for Kilo, actual serving providers, and the fixed Azure reviewer route. Verify retention, abuse monitoring, human review, training use, region, fallbacks, the requested data-collection setting, and account-specific Azure logging. Record the disclosure decision and production authorization in #3.
-4. Configure a distinct pinned `PILOT_REVIEW_MODEL` and an independent inference-only `PILOT_REVIEW_API_KEY` secret. Rehearse on a disposable deployment. Sample passing and blocked outcomes against the [calibration check](../../scripts/prompt-conduct-review.mts#L169) and [conduct rubric](../../scripts/prompt-conduct-rubric.json).
+4. Configure a distinct pinned `PILOT_REVIEW_MODEL` and an independent inference-only `PILOT_REVIEW_API_KEY` secret. Rehearse on a disposable deployment. Require passing calibration and compare both passing and blocked outcomes with the rubric. [Calibration check](../../scripts/prompt-conduct-review.mts#L169) · [Conduct rubric](../../scripts/prompt-conduct-rubric.json)
 
 Use the policies for the observed route. [Kilo](https://kilo.ai/privacy) · [Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/data-protection.html) · [Azure](https://learn.microsoft.com/en-us/azure/foundry/responsible-ai/openai/data-privacy) · [Google Vertex AI](https://docs.cloud.google.com/gemini/platform/resources/zero-data-retention)
 
@@ -124,34 +126,40 @@ Use the policies for the observed route. [Kilo](https://kilo.ai/privacy) · [Ama
 
 [Release](../../.github/workflows/release.yml) checks repository Markdown links on documentation-only pushes to `main`. App and prompt changes and manual runs must pass offline checks and the local Chromium smoke test before hosted acceptance. A later app or prompt change supersedes a queued candidate.
 
-With automatic production disabled, a default run collects browser evidence. To qualify a reviewed candidate through strict acceptance, complete [provider verification](#verify-provider-routing-and-retention), [confirm the release baseline](deploy-and-recover-coach-jack.md#verify-the-production-baseline), and dispatch `gh workflow run release.yml --ref main -f prompt_evidence=true`. The production job requires an armed push and strict evidence.
-
-Capture the dispatch run ID or match the exact workflow, event, branch, SHA, and time. Set `run` to that ID and `attempt` to the attempt number. Inspect failed results too.
+With automatic production disabled, a default run collects browser evidence. To qualify a reviewed candidate through strict acceptance, complete [provider verification](#verify-provider-routing-and-retention) and [verify the production baseline](deploy-and-recover-coach-jack.md#verify-the-production-baseline) before dispatching strict Release from `main`.
 
 ```sh
-gh run watch "$run" --exit-status
-gh run view "$run" --json headSha,attempt,status,conclusion,url
-gh api "repos/eranroseman/coach-jack/actions/runs/$run/attempts/$attempt/jobs" --paginate
+gh workflow run release.yml --ref main -f prompt_evidence=true
 ```
 
-For a failed Release or Hosted acceptance attempt, download `hosted-failure-<attempt>` from the run. Its JSON records the runner attempt, browser case results, assertion locations, tool codes, and available cleanup outcomes. The Release artifact contains `transition-failure.json` when the check with the previous approved prompt fails. Use the job summary if the runner stopped before it could write a diagnostic.
-
-For a successful attempt, set `commit` to the full tested SHA and run the [hosted artifact verifier](../../scripts/verify-hosted-candidate.mts) for that attempt.
+[Watch the dispatch](#track-a-workflow-attempt). For a successful attempt, set `commit` to the full tested SHA and run the hosted artifact verifier before inspecting the prompt and transition evidence.
 
 ```sh
 npm run verify:hosted -- --release "$run" "$attempt" "$commit"
 ```
 
-- Match hosted browser evidence to the committed app and prompt. Check the required case list, opening and closing identity, and migration rehearsal with zero replay inserts. Require a final pass with valid duration per case, a successful browser exit, and confirmed cleanup. Count earlier attempts as retries. Missing or inconsistent observations block qualification.
+- Require the [hosted verifier](../../scripts/verify-hosted-candidate.mts) to confirm the committed app and prompt, every required browser case with its final passing result and valid duration, and the migration rehearsal with zero replay inserts. Check the runner's successful browser exit, closing identity, and cleanup. Count earlier attempts as retries.
 - Check `prior-release-<attempt>` against the verified baseline or JSON null before bootstrap. If both the app and prompt bytes differ from baseline, check `transition-evidence-<attempt>` for the candidate app with the prior prompt on a separate deployment.
 - For strict acceptance, check `prompt-evidence-<attempt>` and the successful `evidence` job. The [prompt verifier](../../scripts/verify-prompt-evidence.mts) checks coverage, conduct and serving-provider evidence for the pinned candidate.
-- Record run and attempt links, revisions, timings, redacted verdicts, and blockers. Keep coaching data, credentials, session state, and provider payloads out of review artifacts. Follow the [maintainer handoff](deploy-and-recover-coach-jack.md#maintainer-handoff) before promotion.
+- Record run and attempt links, revisions, timings, redacted verdicts, and blockers. Follow the [maintainer handoff](deploy-and-recover-coach-jack.md#maintainer-handoff) before promotion.
+
+## Track a workflow attempt
+
+Capture the dispatch run ID or match the exact workflow, event, branch, SHA, and time. Set `run` to the run ID and watch through completion. Set `attempt` to the reported attempt number for subsequent job and artifact lookups.
+
+```sh
+gh run watch "$run" --exit-status
+gh run view "$run" --json headSha,attempt,status,conclusion,url
+gh api "repos/{owner}/{repo}/actions/runs/$run/attempts/$attempt/jobs" --paginate
+```
+
+For a failed Release or Hosted acceptance attempt, inspect its `hosted-failure-<attempt>` artifact for browser results, assertion locations, tool codes, and cleanup outcomes. Inspect `transition-failure.json` if the prior-prompt transition failed. Use the job summary if the runner stopped before writing the diagnostic. Record the outcome and any missing proof with the run and attempt links. Follow the [repository data-handling rules](../../AGENTS.md) for evidence and temporary files.
 
 ## Verify consent across sessions
 
 Set `PILOT_CONSENT_MODEL` in `hosted-acceptance` to an approved model distinct from the opening model. A missing or identical model triggers `CONSENT_MODEL_UNAVAILABLE`. Dispatch the [Hosted consent workflow](../../.github/workflows/hosted-consent.yml) from reviewed `main`.
 
-Match `hosted-consent-<attempt>` to the run, attempt, and tested commit. Verify that both sessions pause chat while **Week** stays accessible, the draft saves exactly once during the pause, and the renewed turn starts without the previous continuation. Confirm successful turns on both verified model selections. Check that the test restores the opening setting and prompt revision, purges the record, and revokes invitations. Restoration can create a new activation. Record the redacted result in [#8](https://github.com/eranroseman/coach-jack/issues/8).
+[Watch the dispatch](#track-a-workflow-attempt) and match `hosted-consent-<attempt>` to the run, attempt, and tested commit. Verify that both sessions pause chat while **Week** stays accessible, the draft saves exactly once during the pause, and the renewed turn starts without the previous continuation. Confirm successful turns on both verified model selections. Check that the test restores the opening setting and prompt revision, purges the record, and revokes invitations. Restoration can create a new activation. Record the redacted result in [#8](https://github.com/eranroseman/coach-jack/issues/8).
 
 ## Hosted reminder acceptance
 
@@ -167,13 +175,13 @@ After resource approval, restrict the GitHub environment `reminder-acceptance` t
 | `PILOT_RESEND_READ_KEY`   | Secret   | Inbox reader key for the separate test account               |
 | `PILOT_REMINDERS_ENABLED` | Variable | Set to `true` when authorized to run the delivery diagnostic |
 
+Dispatch with `gh workflow run reminder-acceptance.yml --ref main`. [Watch the dispatch](#track-a-workflow-attempt), then download the result for that attempt.
+
 ```sh
-gh workflow run reminder-acceptance.yml --ref main
-gh run watch "$run" --exit-status
 gh run download "$run" -n "reminder-acceptance-$attempt" -D ".local/reminder/$run/$attempt"
 ```
 
-Verify one email for the admitted account and none for the revoked account through seven minutes after the revoked account's due time. Require evidence that the deployed cron rechecked the revoked invitation on a still-active record. Confirm transport removal, record purge, and invitation revocation. Record the redacted result in #6. If preflight blocks, report the blocker and missing setting names.
+Verify one email for the admitted account and none for the revoked account through seven minutes after the revoked account's due time. Require evidence that the deployed cron rechecked the revoked invitation on a still-active record. Confirm transport removal, record purge, and invitation revocation. Record the redacted result in #6 and remove the local download. If preflight blocks, report the blocker and missing setting names.
 
 ## Measure pull request checks
 
@@ -189,7 +197,7 @@ Record the first qualifying run's attempt link, SHA, and elapsed time in [#11](h
 
 Hosted acceptance defaults to one Chromium worker. For a two-worker diagnostic, pass `-f browser_workers=2` to the [hosted workflow](../../.github/workflows/hosted-acceptance.yml) or `--browser-workers 2` to the local hosted runner. Both modes use the required-case manifest and zero retries.
 
-The [benchmark runner](../../scripts/run-worker-benchmark.mts) has no configured gateway status reader and returns `blocked` before dispatch. A reviewed reader must verify the dedicated inference-key binding and cover every finalized gateway attempt for the hosted run, including retries.
+Check the benchmark runner for a reviewed gateway status reader before running. Without one, the runner returns `blocked` before dispatch. The reader must verify the dedicated inference-key binding and cover every finalized gateway attempt for the hosted run, including retries. [Benchmark runner](../../scripts/run-worker-benchmark.mts)
 
 Supply a redacted JSON pin with `repository`, `branch`, `appCommit`, `fingerprint`, `model`, `providers`, `gatewayAccount`, and `runnerClass`.
 

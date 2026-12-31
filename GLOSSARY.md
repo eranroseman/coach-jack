@@ -1,6 +1,6 @@
 # Lifestyle coaching
 
-Lifestyle coaching helps people build lasting habits as their circumstances and goals change. It combines behavior change support, evidence-based education, and practical suggestions.
+Coach Jack helps people choose, try, and review actions that support lasting habits and lifestyle goals. This glossary covers the physical activity pilot and the approved six-pillar design.
 
 ## Language
 
@@ -10,17 +10,17 @@ Lifestyle coaching helps people build lasting habits as their circumstances and 
 One of six areas a person can explore with Coach Jack. The pillars of lifestyle medicine are physical activity, nutrition centered on whole plant foods, restorative sleep, stress management, positive social connection, and avoidance of risky substances.
 
 **Lifestyle goal**:
-A behavior the person wants to adopt or maintain, an ability they want to develop, or an outcome they want. Examples include walking regularly, being able to hike with friends, and waking up rested.
+A behavior the person wants to adopt or maintain, an ability they want to develop, or an outcome they want, such as waking up rested.
 _Avoid_: Target
 
 **Goal status**:
 Whether the person is pursuing a goal (active), has set it aside for now (paused), has reached it (achieved), or has chosen to leave it behind (retired).
 
 **Current focus**:
-The one change the person prioritizes now. Changing focus preserves their other goals and agreed actions.
+The one change the person chooses to prioritize now.
 
 **Motivation**:
-The person's drive to make or sustain a change. It can vary over time and reflect enjoyment, personal values, social support, or outside pressure.
+The person's reasons and drive for making or sustaining a change.
 
 **Self-efficacy**:
 The person's confidence that they can carry out a particular action in their circumstances.
@@ -29,10 +29,10 @@ The person's confidence that they can carry out a particular action in their cir
 A circumstance that makes an action harder to carry out, such as an unpredictable shift schedule.
 
 **Weekly action plan**:
-The planned actions the person chooses for a week to pursue lifestyle goals or maintain habits.
+The set of planned actions the person chooses for a week to pursue lifestyle goals or maintain habits.
 
 **Planned action**:
-A step the person agrees to take once or several times that week, such as putting their phone away before bed on three nights to wake up rested. One action can support several goals.
+A step the person commits to taking once or several times that week. It can support more than one lifestyle goal.
 
 **Completion criteria**:
 What the person agrees will fulfill a planned action, such as a 20-minute walk or two sets of ten repetitions of a strength exercise.
@@ -41,7 +41,7 @@ What the person agrees will fulfill a planned action, such as a 20-minute walk o
 A planned action for a particular day or time, such as calling a sibling on Wednesday.
 
 **Flexible action**:
-A planned action with an agreed weekly frequency and a choice of days, such as preparing three homemade lunches.
+A planned action with an agreed number of times to do it that week and a choice of days, such as preparing three homemade lunches.
 
 **Routine**:
 A planned action that repeats at a regular time or in response to a familiar cue, such as reading before bed each evening.
@@ -55,14 +55,14 @@ A change the person tries for a limited time to learn from experience, such as p
 **Planned activity**:
 A planned action involving physical activity, such as a walk after lunch on Wednesday.
 
-**Proposed plan or goal change**:
-A suggested change to a weekly action plan or lifestyle goal that gives a reason and awaits the person's agreement. If its underlying facts or decisions change, the proposal becomes stale and the person needs a fresh review.
+**Proposal**:
+A suggested change to a plan, a goal, or how an action counts toward the plan. It gives a reason and awaits the person's decision.
+
+**Stale proposal**:
+A proposal that needs fresh review because the facts or decisions it relies on have changed.
 
 **Superseded proposal**:
-A proposal that closes when Coach starts a newer log draft or coaching record change in the same conversation. A log status question alone leaves a pending proposal open.
-
-**FITT**:
-A framework for describing physical activity by frequency, intensity, time (duration), and type.
+A pending proposal closed because Coach began work on another log draft or record change in the same conversation.
 
 **Coping plan**:
 A plan for handling an expected barrier to an action.
@@ -76,10 +76,7 @@ An alternative action the person agrees to in advance as part of a coping plan, 
 Something the person did, including actions outside the weekly action plan. A person can complete their bedtime routine even if they wake up tired.
 
 **Weekly count**:
-The number of times the person reports doing an action that week, including occasions they already logged. Some or all dates may be unknown.
-
-**Shared completion**:
-One completed action the person agrees can count toward several planned actions. Coach Jack assesses each planned action separately. A short walk with a friend can fulfill a plan to spend time together and partly fulfill a planned walk.
+The total number of times the person reports doing an action in a week, including occasions already logged. Individual dates may be unknown.
 
 **Completed activity**:
 A completed action involving physical activity, such as walking to work.
@@ -89,7 +86,7 @@ To save a completed action, such as a walk, to the coaching record.
 _Avoid_: Record (as a verb)
 
 **Log draft**:
-One or more completed actions the person can review, correct, or remove before choosing to log them together. The draft includes any suggested matches to planned actions.
+One or more completed actions and any suggested matches presented together for review before logging.
 
 **Log confirmation**:
 A message confirming that a completed action was logged or removed.
@@ -98,8 +95,17 @@ _Avoid_: Activity receipt
 **Log status question**:
 A question about whether a completed action has been logged, such as “Did you save my walk?”
 
+**Match**:
+A pairing of a completed action with a planned action for assessing that commitment.
+
 **Attempt at a planned action**:
 A completed action of the agreed type that the person says they did to fulfill a specific commitment. For example, “I went out for Wednesday's 30-minute walk and managed ten minutes.”
+
+**Shared completion**:
+One completed action the person agrees to match to several planned actions, each assessed separately.
+
+**Substitution**:
+An agreed match in which a different action counts toward the plan, such as counting dancing toward a planned walk.
 
 **Planned action status**:
 The current assessment of a planned action. It can be fulfilled, partial, skipped, or unknown.
@@ -108,27 +114,27 @@ The current assessment of a planned action. It can be fulfilled, partial, skippe
 An attempt that meets only part of a planned action's completion criteria, such as walking for 10 of the planned 30 minutes or finishing one of two agreed sets.
 
 **Rescheduled action**:
-A planned action whose latest agreed timing differs from its original schedule. A call moved from Sunday to the following Monday remains the same commitment and counts toward plan progress only in the new week.
-
-**Substitution**:
-A different activity the person agrees can fulfill a planned activity, such as counting a dance session toward a planned walk.
+A planned action with revised agreed timing, such as the same call moved from Sunday to the following Monday.
 
 **Plan progress**:
 The status of each planned action that week, including unknown outcomes. A person can complete every planned action and still be working toward their lifestyle goal.
 _Avoid_: Plan adherence
 
 **Recorded week**:
-A week with an original weekly action plan, a planned action currently assigned to it, or a completed action logged for it. One unplanned action counts even if the person remembers only the week.
+A week with an original weekly action plan, a planned action currently assigned to it, or a completed action logged for it.
 _Avoid_: Planning history
 
 **Planned activity follow-up**:
 A question about what happened to a particular planned activity.
 
 **Total physical activity**:
-All physical activity the person did, planned or unplanned. This includes movement at work, during household chores, in active travel, and at leisure.
+All physical activity the person did, including planned exercise and movement at work, at home, in active travel, or during leisure.
+
+**Activity totals**:
+Measures of logged physical activity over a date range, such as activity count, active days, and reported minutes.
 
 **Consistency**:
-How regularly the person stays active and how they resume after interruptions.
+The pattern of activity across weeks, including returns after an interruption.
 
 ### Coaching conversations
 
@@ -145,10 +151,10 @@ A collaborative, goal-oriented conversation that draws out the person's reasons 
 Learning about the person's circumstances, motivations, and lifestyle goals to help them make their first weekly action plan. Intake can span several conversations.
 
 **Lifestyle review**:
-An optional, private reflection on satisfaction across the six pillars. The person can skip any pillar and choose which answers to discuss with Coach.
+An optional, private reflection on satisfaction across the six pillars, with each pillar rated separately at the person's discretion.
 
 **Satisfaction rating**:
-The person's satisfaction with one pillar during a lifestyle review, rated on Coach Jack's 1–10 scale for personal reflection.
+The person's 1–10 rating of satisfaction with one pillar in a lifestyle review.
 
 **Knowledge library**:
 Reviewed, evidence-based resources that people can explore directly and Coach uses for health education across the six pillars.
@@ -171,21 +177,21 @@ The person's saved answers from a weekly check-in, such as what helped or got in
 ### Coaching record and consent
 
 **Coaching record**:
-Information saved to support coaching over time, including the person's circumstances, motivations, preferences, goals, weekly action plans, logged actions, weekly check-in responses, and self-reflections.
+The person's saved information for coaching over time, including goals, plans, logged actions, and weekly check-in responses.
 
 **Saved coaching fact**:
 A detail the person agrees to keep in their coaching record, such as a preference for winding down after work.
 
 **Permission to share a rating**:
-The person's choice to let Coach use one satisfaction rating in the current conversation alone or in this and future conversations until they withdraw permission. They can also keep the rating private in their history.
+The person's permission for Coach to use one satisfaction rating in the current conversation alone or in this and future conversations until withdrawn.
 
 **Consent to start a coaching record**:
 The person's agreement to create a coaching record after learning how Coach Jack stores and shares their information.
 _Avoid_: First-save consent
 
 **Consent to continue coaching chat**:
-The person's agreement to resume chat after reviewing a change to the AI model or the set of providers allowed to process their coaching information. Sharing a rating requires a separate choice.
+The person's agreement to resume chat after reviewing a change to the AI model or the set of providers allowed to process their coaching information.
 _Avoid_: Renewed consent
 
 **Deletion preview**:
-A summary of what Coach Jack will delete if the person confirms deletion of their coaching record.
+A summary of the effects of deleting a log entry or the coaching record, presented for the person's confirmation.

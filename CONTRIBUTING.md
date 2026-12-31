@@ -1,6 +1,6 @@
 # Develop and test Coach Jack
 
-Run commands from the repository root with Node.js 24. Use fictional accounts and disposable records. Follow the [data-handling rules](AGENTS.md) for captures.
+Run commands from the repository root with the Node.js version pinned in the [Tests workflow](.github/workflows/tests.yml). Follow the [data-handling rules](AGENTS.md#data-handling) for fixtures and captures.
 
 ## Verify locally
 
@@ -9,14 +9,14 @@ npm ci
 npm run verify
 ```
 
-Verification covers documentation links, formatting, linting, tests, type checks, and the production build. Run `npm run verify:docs` to check repository paths, heading links, and source line links after editing documentation. Apply formatting with `npm run format`. On pull requests, the [Tests workflow](.github/workflows/tests.yml) runs verification and a browser smoke check.
+For Markdown changes, run `npm run verify:docs` to check repository paths, heading links, and source line links. Apply formatting with `npm run format`. Pull requests also run the browser smoke check.
 
 ## Run the app locally
 
-1. In a fresh checkout, run `npm ci`, start `npx convex dev`, and choose anonymous local development.
-2. In another terminal, use `npx convex env set` with fictional values for `AUTH_GOOGLE_CLIENT_ID` and `AUTH_GOOGLE_CLIENT_SECRET` on the local deployment. Wait for the Convex watcher to finish.
-3. Run `npm run dev` and open Vite’s URL. Look for **Continue with Google** on the sign-in page.
-4. At the local HTTP Actions URL, typically `http://127.0.0.1:3211`, open `/oauth/google/callback` without parameters. Expect a callback error. Use the browser smoke check to test signed-in flows.
+1. Run `npm ci` in a fresh checkout. Start `npx convex dev` and choose anonymous local development. Keep the watcher running after the functions are ready.
+2. In another terminal, use `npx convex env set` to set fictional values for `AUTH_GOOGLE_CLIENT_ID` and `AUTH_GOOGLE_CLIENT_SECRET` on the local deployment.
+3. Run `npm run dev` and open Vite’s URL. Verify that the sign-in page shows **Continue with Google**.
+4. Open `/oauth/google/callback` at the local HTTP Actions URL, typically `http://127.0.0.1:3211`. Expect a callback error with no parameters. Use the [browser smoke check](#check-the-browser-and-coaching-tools) for signed-in flows.
 
 ## Check the browser and coaching tools
 
@@ -27,9 +27,9 @@ npx playwright install --with-deps chromium
 npm run acceptance:local
 ```
 
-The smoke check tests account access, consent renewal, reviewed activity saves, and progress comparisons. It uses a fresh loopback backend, fictional sign-in, and a scripted gateway. The first run may download the Convex binary.
+The smoke check uses a fresh loopback backend, fictional sign-in, and a scripted gateway. The first run may download the Convex binary.
 
-Run `npm run verify:acceptance` when you change the staged acceptance app, fixture functions, or build. List the hosted browser cases offline with `npm run e2e:pilot -- --list`. To run the cases, follow the [hosted test runbook](docs/operations/run-hosted-tests-and-verify-releases.md).
+Run `npm run verify:acceptance` after changing the staged acceptance app, fixture functions, or build. List cases offline with `npm run e2e:pilot -- --list`. For cloud runs, follow [hosted acceptance](docs/operations/run-hosted-tests-and-verify-releases.md#test-the-app-on-a-disposable-deployment).
 
 ## Review a coaching change
 
