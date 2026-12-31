@@ -105,6 +105,7 @@ const inputPolicy = {
     dates: Array.isArray(activities) ? projectDates(activities) : [],
   }),
   readGoals: noInput,
+  readResource: noInput,
   readAnswers: noInput,
   saveAnswers: noInput,
   readReview: (input: InputFields, output: InputFields) =>

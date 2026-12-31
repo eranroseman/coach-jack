@@ -25,6 +25,7 @@ import type * as domain_activityLimits from "../domain/activityLimits.js";
 import type * as domain_calendar from "../domain/calendar.js";
 import type * as domain_coachPrompt from "../domain/coachPrompt.js";
 import type * as domain_isoCalendar from "../domain/isoCalendar.js";
+import type * as domain_library from "../domain/library.js";
 import type * as domain_outcomes from "../domain/outcomes.js";
 import type * as domain_weeklyCounts from "../domain/weeklyCounts.js";
 import type * as goals from "../goals.js";
@@ -68,6 +69,7 @@ declare const fullApi: ApiFromModules<{
   "domain/calendar": typeof domain_calendar;
   "domain/coachPrompt": typeof domain_coachPrompt;
   "domain/isoCalendar": typeof domain_isoCalendar;
+  "domain/library": typeof domain_library;
   "domain/outcomes": typeof domain_outcomes;
   "domain/weeklyCounts": typeof domain_weeklyCounts;
   goals: typeof goals;

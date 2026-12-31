@@ -1,0 +1,123 @@
+[
+  {
+    "id": "walk-after-lunch",
+    "pillar": "movement",
+    "title": "Fit a walk into your workday",
+    "education": "If you spend much of the day sitting and rarely exercise, even short stretches of light activity in place of sitting can benefit your health.",
+    "suggestion": "If walking suits you, pick a short route near work and try it at a comfortable pace after lunch. Build up gradually.",
+    "example": "I’ll walk around the courtyard after lunch on three workdays this week.",
+    "boundary": "If you have a chronic condition, ask your clinician what kind and amount of activity fit your abilities.",
+    "sources": [
+      {
+        "title": "U.S. Department of Health and Human Services, Physical Activity Guidelines for Americans",
+        "edition": "2nd edition (2018)",
+        "section": "Chapter 4, Active Adults, and Chapter 7, Active and Safe",
+        "population": "U.S. adults ages 18–64",
+        "url": "https://odphp.health.gov/sites/default/files/2019-09/Physical_Activity_Guidelines_2nd_edition.pdf"
+      }
+    ],
+    "reviewedOn": "2026-12-31"
+  },
+  {
+    "id": "bean-salad",
+    "pillar": "nutrition",
+    "title": "Pack a lunch with whole plant foods",
+    "education": "Beans, peas and lentils provide plant protein. A bean salad can bring protein and a variety of vegetables together in one dish.",
+    "suggestion": "Start with cooked beans you like. Add chopped vegetables and a dressing you enjoy.",
+    "example": "I’ll pack a chickpea and cucumber salad for lunch on Tuesday and Thursday.",
+    "boundary": "Choose ingredients that fit your dietary restrictions. If you have a chronic condition, check with your clinician about changes to your eating plan.",
+    "sources": [
+      {
+        "title": "USDA and HHS, Dietary Guidelines for Americans",
+        "edition": "2025–2030",
+        "section": "Prioritize Protein Foods at Every Meal (p. 2), Eat Vegetables & Fruits Throughout the Day (p. 3) and Individuals with Chronic Disease (p. 9)",
+        "population": "U.S. population across life stages, applied here to adults",
+        "url": "https://www.realfood.gov/documents/DGA.pdf#page=3"
+      }
+    ],
+    "reviewedOn": "2026-12-31"
+  },
+  {
+    "id": "phone-before-bed",
+    "pillar": "sleep",
+    "title": "Wind down before bed",
+    "education": "Evening habits can help you sleep better. CDC suggests switching off electronics at least half an hour before bed.",
+    "suggestion": "Choose a spot to leave your phone when you switch it off for the evening.",
+    "example": "For one week, I’ll turn off my phone at 10 and leave it on the dresser before my 10:30 bedtime.",
+    "boundary": "Talk with a health care professional if you regularly have trouble sleeping.",
+    "sources": [
+      {
+        "title": "CDC, About Sleep",
+        "edition": "May 15, 2024",
+        "section": "What to do and Management",
+        "population": "General public, applied here to adults",
+        "url": "https://www.cdc.gov/sleep/about/index.html"
+      }
+    ],
+    "reviewedOn": "2026-12-31"
+  },
+  {
+    "id": "quiet-break",
+    "pillar": "stress",
+    "title": "Make space to unwind after work",
+    "education": "A steady stream of upsetting news can add to stress. Taking a break from the news is one way to give yourself time to unwind.",
+    "suggestion": "Try spending a few minutes after work on a quiet activity you enjoy before checking the headlines.",
+    "example": "When I get home on Friday, I’ll sit outside with a cup of tea before I check the news.",
+    "boundary": "If stress feels hard to manage, reach out for professional support.",
+    "sources": [
+      {
+        "title": "CDC, Managing Stress",
+        "edition": "May 12, 2026",
+        "section": "Healthy ways to cope with stress",
+        "population": "General public, applied here to adults managing everyday stress",
+        "url": "https://www.cdc.gov/mental-health/living-with/index.html"
+      },
+      {
+        "title": "CDC, Improving Social Connectedness",
+        "edition": "May 15, 2024",
+        "section": "Seek help if feeling disconnected, lonely, or stressed",
+        "population": "General public, applied here to adults",
+        "url": "https://www.cdc.gov/social-connectedness/improving/index.html"
+      }
+    ],
+    "reviewedOn": "2026-12-31"
+  },
+  {
+    "id": "invite-a-friend",
+    "pillar": "connection",
+    "title": "Reconnect with a friend",
+    "education": "A brief check-in can show a friend you’re thinking of them. An activity you already do can give you a chance to spend time together.",
+    "suggestion": "Think of someone you trust. Invite them along and give them room to decline.",
+    "example": "I’ll text a friend today and ask, “Want to join me for a walk on Wednesday? No worries if you’re busy.”",
+    "boundary": "If loneliness is weighing on you, a health professional can help you explore support.",
+    "sources": [
+      {
+        "title": "CDC, Improving Social Connectedness",
+        "edition": "May 15, 2024",
+        "section": "Laying the groundwork and Making social connections",
+        "population": "General public, applied here to adults",
+        "url": "https://www.cdc.gov/social-connectedness/improving/index.html"
+      }
+    ],
+    "reviewedOn": "2026-12-31"
+  },
+  {
+    "id": "smoking-quitline",
+    "pillar": "substances",
+    "title": "Find support for quitting smoking",
+    "education": "In the United States, a quitline offers free, confidential coaching by phone. A coach can help you make a plan to quit smoking.",
+    "suggestion": "If you’re considering quitting, you can call 1-800-QUIT-NOW and ask what support is available.",
+    "example": "I’ll call the quitline on my Thursday break and ask how a coach could help me plan.",
+    "boundary": "Ask a qualified health professional about medication or treatment choices.",
+    "sources": [
+      {
+        "title": "CDC, How to Quit Smoking",
+        "edition": "May 15, 2024",
+        "section": "Counseling, Medications and Get help quitting today",
+        "population": "U.S. adults who smoke and are considering quitting",
+        "url": "https://www.cdc.gov/tobacco/about/how-to-quit.html"
+      }
+    ],
+    "reviewedOn": "2026-12-31"
+  }
+]

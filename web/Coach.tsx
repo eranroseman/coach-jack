@@ -1,3 +1,4 @@
+import { KnowledgeLibrary } from "./KnowledgeLibrary";
 import { LifestyleReview } from "./LifestyleReview";
 import {
   Fragment,
@@ -686,6 +687,7 @@ function Conversation({
         />
       )}
       {active && <Goals recordId={recordId} />}
+      {active && <KnowledgeLibrary />}
     </section>
   );
 }

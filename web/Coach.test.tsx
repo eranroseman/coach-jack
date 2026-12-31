@@ -2638,3 +2638,50 @@ test.each([null, "Skip this topic"])(
     );
   },
 );
+
+test("browsing each reviewed article outside chat sends nothing while consent is paused", async () => {
+  await render(null);
+  await click("Knowledge library");
+  const { pillars } = await import("../convex/domain/actions");
+  const { resourcesFor } = await import("../convex/domain/library");
+  for (const article of pillars.flatMap(resourcesFor)) {
+    await click(article.title);
+    const opened = container.querySelector(
+      "article[aria-label='Library article']",
+    )!;
+    expect(opened.closest('form,[role="log"]')).toBeNull();
+    for (const value of [
+      article.education,
+      article.suggestion,
+      article.example,
+      article.boundary,
+      article.reviewedOn,
+      ...article.sources.flatMap((s) => [
+        s.title,
+        s.edition,
+        s.section,
+        s.population,
+      ]),
+    ]) {
+      expect(opened.textContent).toContain(value);
+    }
+    for (const source of article.sources) {
+      if (source.url)
+        expect([...opened.querySelectorAll("a")].map((a) => a.href)).toContain(
+          source.url,
+        );
+    }
+  }
+  for (const write of [
+    send,
+    resume,
+    confirm,
+    confirmFacts,
+    cancelFacts,
+    respond,
+    createGoal,
+    focusGoal,
+    changeGoal,
+  ])
+    expect(write).not.toHaveBeenCalled();
+});

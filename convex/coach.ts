@@ -1,3 +1,4 @@
+import { resource, resourceIndex } from "./domain/library";
 import { createOpenAI } from "@ai-sdk/openai";
 import { generateText, isStepCount, tool } from "ai";
 import { ConvexError, v } from "convex/values";
@@ -87,6 +88,7 @@ const readToolNames = [
   "readWeek",
   "readProgress",
   "readGoals",
+  "readResource",
   "readAnswers",
   "readReview",
   "readReflections",
@@ -184,6 +186,14 @@ function coachTools(
       (input) =>
         ctx.runQuery(internal.coachTurns.progress, { ...input, asOf, ...turn }),
       "Read current totals and weekly rows for up to 84 inclusive dates, including empty weeks. completedCount covers all pillars. Physical activity, active days and duration metrics cover movement only. Disclose excludedUndatedCount when partial weeks omit actions of unknown date. If the person asks to save first, defer this lookup in draftActivities.reads. Calling it now would omit the new activity.",
+    ),
+    readResource: operation(
+      z.strictObject({ id: z.string() }),
+      async ({ id }) => {
+        await ctx.runQuery(internal.coachTurns.checkAccess, turn);
+        return resource(id);
+      },
+      `Read a reviewed library article by ID. Available articles: ${JSON.stringify(resourceIndex)}`,
     ),
     readAnswers: operation(
       z.object({ topics: z.array(z.enum(profileTopics)) }),

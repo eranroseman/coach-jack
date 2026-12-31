@@ -4031,3 +4031,37 @@ test.each(["empty", "invalid", "before proposal", "after proposal"])(
     );
   },
 );
+
+test("opening an article sends nothing and the tool returns the same sources", async () => {
+  const { pillars } = await import("./domain/actions");
+  const { resourcesFor } = await import("./domain/library");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+  const articles = pillars.flatMap(resourcesFor);
+  for (const article of [...articles, null]) {
+    const { send, alice, turn } = await setup();
+    const before = await alice.query(api.records.previewDeletion, {
+      recordId: turn.recordId,
+    });
+    const requests = script(
+      { name: "readResource", args: { id: article?.id ?? "absent" } },
+      "Done.",
+    );
+    await send("Show me that library article.");
+    const first = JSON.parse(String(requests.mock.calls[0][1].body));
+    const tool = first.tools.find(
+      (t: { function: { name: string } }) => t.function.name === "readResource",
+    ).function;
+    if (article) {
+      expect(tool.description).toContain(article.id);
+      expect(tool.description).toContain(article.title);
+    }
+    const second = JSON.parse(String(requests.mock.calls[1][1].body));
+    expect(JSON.parse(second.messages.at(-1).content)).toEqual(article);
+    expect(
+      await alice.query(api.records.previewDeletion, {
+        recordId: turn.recordId,
+      }),
+    ).toEqual(before);
+  }
+});

@@ -98,6 +98,10 @@ test.each([
       const modules = await readdir(join(directory, "convex"));
       expect(modules).toContain("acceptanceAuth.ts");
       expect(modules).toContain("actionTools.ts");
+      const file = "convex/domain/resources.json";
+      expect(await readFile(join(directory, file), "utf8")).toEqual(
+        await readFile(file, "utf8"),
+      );
       expect(modules.includes("acceptanceEvidence.ts")).toBe(capture);
       expect(await buildHasSignInRoute(directory)).toBe(true);
     });
@@ -115,3 +119,19 @@ test("the production app excludes fixture sign-in and private evidence", async (
     expect(schema.tables).not.toHaveProperty("acceptanceTurns");
   });
 }, 30000);
+
+test("resource diagnostics disclose neither the requested topic nor the article", async () => {
+  const { projectStep } = await import(
+    "./hosted-acceptance/convex/acceptanceProjection"
+  );
+  const call = { toolName: "readResource", toolCallId: "one" };
+  expect(
+    projectStep({
+      stepNumber: 0,
+      response: { id: "test" },
+      finishReason: "tool-calls",
+      toolCalls: [{ ...call, input: { id: "private" } }],
+      toolResults: [{ ...call, output: { education: "private" } }],
+    }).tools,
+  ).toEqual([{ name: "readResource", code: "ok", dates: [] }]);
+});
