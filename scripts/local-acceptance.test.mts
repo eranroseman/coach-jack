@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseEnv, promisify } from "node:util";
 import { expect, test } from "vitest";
+import type { ReportedPromptCase } from "./prompt-playwright.mts";
 import {
   localConvexTarget,
   withLocalServices,
@@ -401,3 +402,60 @@ test("isolates concurrent acceptance runs, checks reports and cleans up on inter
     await rm(fixture, { recursive: true, force: true });
   }
 }, 15_000);
+
+test("cancellation drains the worker before verified purge", async () => {
+  const { finishLocalPilot } = await import("./local-acceptance.mts");
+  for (const [signal, late, drained] of [
+    ["SIGTERM", false, true],
+    ["SIGHUP", false, true],
+    ["SIGTERM", true, true],
+    ["SIGTERM", false, false],
+  ] as const) {
+    const controller = new AbortController();
+    const events: string[] = [];
+    const failed: ReportedPromptCase = {
+      caseId: "consent-first-log",
+      turns: [],
+      failures: [],
+      cleanupConfirmed: drained,
+      verdict: {
+        caseId: "consent-first-log",
+        outcome: late ? "passed" : "failed",
+      },
+    };
+    const cases = signal === "SIGHUP" ? [] : [failed];
+    let readVerdict: string | undefined;
+    const outcome = await finishLocalPilot(
+      controller.signal,
+      async () => {
+        if (!late) controller.abort(signal);
+        events.push("worker exit");
+        return {
+          status: late ? "completed" : "interrupted",
+          drained,
+          cases,
+        };
+      },
+      async (run) => {
+        readVerdict = run.cases[0]?.verdict.outcome;
+        events.push("read");
+      },
+      async () => {
+        events.push("purge");
+        controller.abort(signal);
+        await Promise.resolve();
+        return { clean: true };
+      },
+    );
+    expect(readVerdict).toBe(
+      signal === "SIGHUP" ? undefined : late ? "passed" : "failed",
+    );
+    expect(events).toEqual(["worker exit", "read", "purge"]);
+    expect(events.indexOf("worker exit")).toBeLessThan(events.indexOf("purge"));
+    expect(outcome).toMatchObject({
+      status: "interrupted",
+      drained,
+      purged: true,
+    });
+  }
+});

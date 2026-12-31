@@ -8,6 +8,7 @@ import {
 import { caseVerdict } from "../../scripts/prompt-evals.mts";
 import { caseEvidence } from "../../scripts/prompt-suite.mts";
 import {
+  finishCoachingCase,
   parseCoachingInput,
   workerContext,
 } from "../../scripts/prompt-playwright.mts";
@@ -34,6 +35,7 @@ for (const caseId of browserCaseIds.filter((id) =>
   test(caseId, async ({ browser }, info) => {
     const ctx = workerContext(input, caseId);
     const scenario = new Scenario(ctx, browser, caseId);
+    let outcome: "passed" | "failed" | "blocked" = "blocked";
     try {
       try {
         const result = await observeBrowserCase(scenario);
@@ -47,8 +49,7 @@ for (const caseId of browserCaseIds.filter((id) =>
           contentType: "application/json",
           body: Buffer.from(JSON.stringify({ ...result, verdict })),
         });
-        if (input.mode === "strict" && verdict.outcome !== "passed")
-          throw Error();
+        outcome = verdict.outcome;
       } finally {
         try {
           await discardScenario(scenario, new AbortController().signal);
@@ -62,6 +63,7 @@ for (const caseId of browserCaseIds.filter((id) =>
           description: "confirmed",
         });
       }
+      finishCoachingCase(input.mode, outcome, true, info);
     } catch {
       throw new Error("Coaching scenario did not pass.");
     }

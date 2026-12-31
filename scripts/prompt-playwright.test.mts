@@ -83,7 +83,7 @@ describe("native coaching report", () => {
       },
     ],
   };
-  function observed(summaryValue: unknown, assertion: boolean) {
+  function observed(summaryValue: unknown, assertion: boolean, drained = true) {
     const entry = spec(first);
     const result = entry.tests[0].results[0];
     result.status = "passed";
@@ -128,10 +128,22 @@ describe("native coaching report", () => {
         verdict: { caseId: first, outcome: "passed" },
       }),
     ).toString("base64");
-    return parsePromptPlaywrightReport({ suites: [{ specs: [entry] }] }, [
-      first,
-    ]);
+    return parsePromptPlaywrightReport(
+      { suites: [{ specs: [entry] }] },
+      [first],
+      drained,
+    );
   }
+  it("rejects confirmed case cleanup when browser drain is unverifiable", () => {
+    expect(observed(summary, true, false).cases[0]).toMatchObject({
+      cleanupConfirmed: false,
+      verdict: { outcome: "blocked", stage: "cleanup" },
+    });
+    expect(observed(summary, false, false).cases[0]).toMatchObject({
+      cleanupConfirmed: false,
+      verdict: { outcome: "failed" },
+    });
+  });
   it("rejects incomplete summaries and nested capture data", () => {
     expect(observed(summary, true).valid).toBe(true);
     for (const bad of [
@@ -289,3 +301,66 @@ describe("native coaching report", () => {
     }
   });
 });
+
+it("comparison continues only after confirmed teardown", async () => {
+  const { mkdtemp, writeFile, readFile, rm } = await import("node:fs/promises");
+  const { resolve, join } = await import("node:path");
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const directory = await mkdtemp(resolve(".coaching-policy-"));
+  try {
+    await writeFile(
+      join(directory, "playwright.config.mjs"),
+      "export default {workers:1,retries:0,maxFailures:1};",
+    );
+    await writeFile(
+      join(directory, "policy.spec.ts"),
+      `
+      import {test} from '@playwright/test';
+      import {appendFileSync} from 'node:fs';
+      import {finishCoachingCase} from '../scripts/prompt-playwright.mts';
+      for (const name of ['first','second']) test(name,async({},info)=>{
+        appendFileSync(process.env.STARTED,name+'\\n');
+        if(name==='first') finishCoachingCase(process.env.MODE,process.env.OUTCOME,process.env.CLEAN==='true',info);
+      });
+    `,
+    );
+    for (const [mode, outcome, clean] of [
+      ["comparison", "failed", true],
+      ["comparison", "blocked", true],
+      ["strict", "failed", true],
+      ["comparison", "failed", false],
+    ] as const) {
+      const startedFile = join(directory, "started");
+      await writeFile(startedFile, "");
+      const exitCode = await promisify(execFile)(
+        process.execPath,
+        [
+          resolve("node_modules/@playwright/test/cli.js"),
+          "test",
+          "--reporter=dot",
+        ],
+        {
+          cwd: directory,
+          env: {
+            ...process.env,
+            STARTED: startedFile,
+            MODE: mode,
+            OUTCOME: outcome,
+            CLEAN: String(clean),
+          },
+        },
+      ).then(
+        () => 0,
+        (error) => error.code,
+      );
+      expect(exitCode).toBe(mode === "comparison" && clean ? 0 : 1);
+      const started = (await readFile(startedFile, "utf8")).trim().split("\n");
+      expect(started).toEqual(
+        mode === "comparison" && clean ? ["first", "second"] : ["first"],
+      );
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 60000);

@@ -17,12 +17,12 @@ import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
-import { preview } from "vite";
 import { z } from "zod";
 import {
   invokeCoachingCli,
   runPromptPlaywright,
   type PromptPlaywrightInput,
+  type PromptPlaywrightRun,
 } from "./prompt-playwright.mts";
 import { caseVerdict, type EvalContext } from "./prompt-evals.mts";
 import { caseEvidence } from "./prompt-suite.mts";
@@ -216,12 +216,13 @@ function startChild(
   args: string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
+  ipc = false,
 ) {
   const child = spawn(command, args, {
     cwd,
     env,
     detached: true,
-    stdio: "ignore",
+    stdio: ipc ? ["ignore", "ignore", "ignore", "ipc"] : "ignore",
   });
   let running = true;
   const exitCode = new Promise<number | null>((resolve) => {
@@ -241,6 +242,7 @@ function startChild(
   }
 
   return {
+    child,
     exitCode,
     running: () => running,
     async stop() {
@@ -312,14 +314,43 @@ async function waitForViewer(
   throw new Error(failure);
 }
 
+export async function finishLocalPilot(
+  signal: AbortSignal,
+  worker: () => Promise<PromptPlaywrightRun>,
+  read: (run: PromptPlaywrightRun) => Promise<void>,
+  purge: () => Promise<{ clean: boolean }>,
+) {
+  let status: PromptPlaywrightRun["status"] = "blocked";
+  let drained = false;
+  try {
+    const run = await worker();
+    drained = run.drained;
+    await read(run);
+    status = run.status;
+  } catch {
+    /* An incomplete run still requires verified fixture purge. */
+  }
+  const { clean } = await purge();
+  return {
+    status: signal.aborted ? "interrupted" : status,
+    drained,
+    purged: clean,
+  };
+}
+
 export async function runLocalAcceptance({
   directory,
   provisionAccounts,
   requiredCases,
   promptPilot = false,
+  purgeFixtures,
 }: {
   directory: string;
   promptPilot?: boolean;
+  purgeFixtures: (
+    invoke: (name: string, args: object) => unknown,
+    registered: Map<string, string>,
+  ) => Promise<{ clean: boolean }>;
   provisionAccounts: (
     cloudUrl: string,
     bindProfile: (userId: string, username: string) => Promise<void>,
@@ -334,8 +365,8 @@ export async function runLocalAcceptance({
   const controller = new AbortController();
   const interrupt = () => controller.abort();
   const { signal } = controller;
-  process.once("SIGINT", interrupt);
-  process.once("SIGTERM", interrupt);
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  for (const name of signals) process.on(name, interrupt);
   try {
     const retries = await withLocalServices(async (register) => {
       const { cloudUrl, runConvex, startBackend, toolEnv } =
@@ -388,118 +419,156 @@ export async function runLocalAcceptance({
         signal,
       );
       signal.throwIfAborted();
-      const app = await preview({
-        root: directory,
-        logLevel: "silent",
-        preview: { host: "127.0.0.1", port: 0 },
-      });
-      register(() => app.close());
-      const address = app.httpServer.address();
-      if (!address || typeof address === "string") throw new Error(failure);
+      // Vite preview installs a SIGTERM handler that exits its process.
+      // Its own process leaves the launcher alive to drain and purge.
+      const app = startChild(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `
+        import { preview } from "vite";
+        const server = await preview({logLevel:"silent",preview:{host:"127.0.0.1",port:0}});
+        process.send(server.httpServer.address().port);
+      `,
+        ],
+        directory,
+        toolEnv,
+        true,
+      );
+      register(app.stop);
+      const address = await Promise.race([
+        once(app.child, "message", {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+        }).then(([port]) => port),
+        app.exitCode.then(() => undefined),
+      ]);
+      if (!Number.isInteger(address)) throw new Error(failure);
 
       if (promptPilot) {
         const caseId = "consent-first-log";
         const accountId = profiles[0].userId;
         const invoke = (name: string, args: object) =>
           invokeCoachingCli(directory, toolEnv, name, args);
-        invoke("acceptanceEvidence:register", { accountId });
-        const status = invoke("coachPrompts:status", {
-          targetUrl: cloudUrl,
-        }) as {
-          targetUrl: string;
-          active: {
-            revision: {
-              revisionId: string;
-              fingerprint: string;
-              sourceCommit: string;
-            };
-          };
-          selection: { model: string };
-        };
-        if (status.targetUrl !== cloudUrl || profiles.length !== 1)
-          throw new Error(failure);
-        const { revisionId, fingerprint, sourceCommit } =
-          status.active.revision;
-        const context: PromptPlaywrightInput = {
-          caseIds: [caseId],
-          candidate: {
-            revisionId,
-            fingerprint,
-            appCommit: sourceCommit,
-            model: status.selection.model,
-          },
-          accounts,
-          baseUrl: `http://127.0.0.1:${address.port}`,
-          fixtures: [[caseId, accountId]],
-          mode: "strict",
-        };
-        const run = await runPromptPlaywright({
-          directory,
-          context,
+        let context: PromptPlaywrightInput;
+        const outcome = await finishLocalPilot(
           signal,
-          env: {
-            ...toolEnv,
-            PLAYWRIGHT_BROWSERS_PATH:
-              process.env.PLAYWRIGHT_BROWSERS_PATH ??
-              join(
-                process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"),
-                "ms-playwright",
-              ),
+          async () => {
+            invoke("acceptanceEvidence:register", { accountId });
+            const status = invoke("coachPrompts:status", {
+              targetUrl: cloudUrl,
+            }) as {
+              targetUrl: string;
+              active: {
+                revision: {
+                  revisionId: string;
+                  fingerprint: string;
+                  sourceCommit: string;
+                };
+              };
+              selection: { model: string };
+            };
+            if (status.targetUrl !== cloudUrl || profiles.length !== 1)
+              throw new Error(failure);
+            const { revisionId, fingerprint, sourceCommit } =
+              status.active.revision;
+            context = {
+              caseIds: [caseId],
+              candidate: {
+                revisionId,
+                fingerprint,
+                appCommit: sourceCommit,
+                model: status.selection.model,
+              },
+              accounts,
+              baseUrl: `http://127.0.0.1:${address}`,
+              fixtures: [[caseId, accountId]],
+              mode: "strict",
+            };
+            return runPromptPlaywright({
+              directory,
+              context,
+              signal,
+              env: {
+                ...toolEnv,
+                PLAYWRIGHT_BROWSERS_PATH:
+                  process.env.PLAYWRIGHT_BROWSERS_PATH ??
+                  join(
+                    process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"),
+                    "ms-playwright",
+                  ),
+              },
+            });
           },
-        });
-        const [result] = run.cases;
-        if (
-          run.status !== "completed" ||
-          !run.drained ||
-          !result?.cleanupConfirmed ||
-          result.verdict.outcome !== "passed"
-        )
-          throw new Error(failure);
-        const ctx: EvalContext = {
-          ...context,
-          fixtures: new Map(context.fixtures),
-          invoke,
-        };
-        const { evidence, failures } = await caseEvidence(ctx, result);
-        const verdict = caseVerdict({
-          ...result,
-          failures,
-          rows: evidence?.observations,
-        });
-        const facts = result.turns[0]?.facts;
-        const walk = z
-          .object({
-            before: z.object({
-              summary: z.object({ totalActivities: z.literal(0) }),
-            }),
-            after: z.object({
-              summary: z.object({
-                totalActivities: z.literal(1),
-                activities: z.tuple([
-                  z.object({
-                    date: z.iso.date(),
-                    type: z.string().regex(/walk/i),
-                    minutes: z.literal(20),
+          async (run) => {
+            const [result] = run.cases;
+            if (!result) throw new Error(failure);
+            const ctx: EvalContext = {
+              ...context,
+              fixtures: new Map(context.fixtures),
+              invoke,
+            };
+            const { evidence, failures } = await caseEvidence(ctx, result);
+            const verdict = caseVerdict({
+              ...result,
+              failures,
+              rows: evidence?.observations,
+            });
+            const facts = result.turns[0]?.facts;
+            const walk = z
+              .object({
+                before: z.object({
+                  summary: z.object({ totalActivities: z.literal(0) }),
+                }),
+                after: z.object({
+                  summary: z.object({
+                    totalActivities: z.literal(1),
+                    activities: z.tuple([
+                      z.object({
+                        date: z.iso.date(),
+                        type: z.string().regex(/walk/i),
+                        minutes: z.literal(20),
+                      }),
+                    ]),
                   }),
-                ]),
-              }),
-            }),
-          })
-          .safeParse(facts);
+                }),
+              })
+              .safeParse(facts);
+            if (
+              !run.drained ||
+              !result.cleanupConfirmed ||
+              result.verdict.outcome !== "passed" ||
+              verdict.outcome !== "passed" ||
+              !walk.success ||
+              walk.data.after.summary.activities[0].date !== facts.date ||
+              facts.reviewed !== true ||
+              facts.receipts !== 1 ||
+              facts.knownMinutes !== 20 ||
+              result.turns[0].writes !== 1 ||
+              invoke("acceptanceEvidence:removed", {
+                accountId,
+                recordId: result.turns[0].recordId,
+              }) !== true
+            )
+              throw new Error(failure);
+          },
+          () =>
+            purgeFixtures(invoke, new Map([[accountId, profiles[0].username]])),
+        );
+        console.log(
+          "Local coaching worker",
+          outcome.status,
+          "drained",
+          outcome.drained,
+          "purge confirmed",
+          outcome.purged,
+        );
         if (
-          verdict.outcome !== "passed" ||
-          !walk.success ||
-          walk.data.after.summary.activities[0].date !== facts.date ||
-          facts.reviewed !== true ||
-          facts.receipts !== 1 ||
-          facts.knownMinutes !== 20 ||
-          result.turns[0].writes !== 1 ||
-          invoke("acceptanceEvidence:removed", {
-            accountId,
-            recordId: result.turns[0].recordId,
-          }) !== true
+          outcome.status !== "completed" ||
+          !outcome.drained ||
+          !outcome.purged
         )
-          throw new Error(failure);
+          throw Error(failure);
         return 0;
       }
 
@@ -523,7 +592,7 @@ export async function runLocalAcceptance({
           XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
           PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
           PLAYWRIGHT_JSON_OUTPUT_FILE: report,
-          LOCAL_ACCEPTANCE_BASE_URL: `http://127.0.0.1:${address.port}`,
+          LOCAL_ACCEPTANCE_BASE_URL: `http://127.0.0.1:${address}`,
           LOCAL_ACCEPTANCE_CLOUD_URL: cloudUrl,
           LOCAL_ACCEPTANCE_ACCOUNTS: JSON.stringify(accounts),
         },
@@ -543,6 +612,7 @@ export async function runLocalAcceptance({
       signal.throwIfAborted();
       return assessment.retries;
     });
+    signal.throwIfAborted();
     if (promptPilot) {
       console.log(
         "Local coaching consent-first-log passed. Cleanup confirmed.",
@@ -554,7 +624,6 @@ export async function runLocalAcceptance({
   } catch {
     throw new Error(failure);
   } finally {
-    process.off("SIGINT", interrupt);
-    process.off("SIGTERM", interrupt);
+    for (const name of signals) process.off(name, interrupt);
   }
 }

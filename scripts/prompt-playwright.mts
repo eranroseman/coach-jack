@@ -2,6 +2,7 @@ import { spawn, execFileSync } from "node:child_process";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { pillars } from "../convex/domain/actions.ts";
 import type { readCoachWeek } from "../convex/weekly.ts";
@@ -353,6 +354,7 @@ const spec = z.object({
 export function parsePromptPlaywrightReport(
   report: unknown,
   expected: readonly BrowserCaseId[],
+  drained = true,
 ): { cases: ReportedPromptCase[]; valid: boolean } {
   let valid = true;
   const cases: ReportedPromptCase[] = [];
@@ -411,20 +413,22 @@ export function parsePromptPlaywrightReport(
       (a) => a.type === "coaching-cleanup",
     );
     const cleanupConfirmed =
-      cleanup.length === 1 && cleanup[0].description === "confirmed";
+      drained && cleanup.length === 1 && cleanup[0].description === "confirmed";
     if (
       result.status === "interrupted" ||
       result.status === "timedOut" ||
       (data.verdict.outcome === "passed" && result.status !== "passed")
     )
       valid = false;
+    const item = { ...data, cleanupConfirmed };
+    if (!cleanupConfirmed) unconfirmCleanup(item);
     const earlier = cases.find((c) => c.caseId === title);
-    if (!earlier) cases.push({ ...data, cleanupConfirmed });
+    if (!earlier) cases.push(item);
     else if (
       earlier.verdict.outcome !== "failed" &&
       data.verdict.outcome === "failed"
     )
-      Object.assign(earlier, data, { cleanupConfirmed });
+      Object.assign(earlier, item);
   }
   function suites(raw: unknown) {
     if (!Array.isArray(raw)) {
@@ -461,6 +465,46 @@ export function parsePromptPlaywrightReport(
   return { cases, valid };
 }
 
+function unconfirmCleanup(item: ReportedPromptCase) {
+  item.cleanupConfirmed = false;
+  item.failures.push({
+    caseId: item.caseId,
+    stage: "cleanup",
+    outcome: "blocked",
+  });
+  if (item.verdict.outcome !== "failed") item.verdict = caseVerdict(item);
+}
+
+export function finishCoachingCase(
+  mode: PromptPlaywrightInput["mode"],
+  outcome: CaseOutcome["outcome"],
+  confirmed: boolean,
+  info: { fail(condition: boolean, description: string): void },
+) {
+  if (confirmed && outcome === "passed") return;
+  if (confirmed && mode === "comparison")
+    info.fail(true, "Continue after confirmed case teardown");
+  throw new Error("Coaching scenario did not pass.");
+}
+
+function liveProcesses() {
+  return execFileSync("ps", ["-axo", "pid=,ppid=,pgid=,stat="], {
+    encoding: "utf8",
+  })
+    .trim()
+    .split("\n")
+    .map((line) => {
+      const [pid, ppid, pgid, state] = line.trim().split(/\s+/);
+      return {
+        pid: Number(pid),
+        ppid: Number(ppid),
+        pgid: Number(pgid),
+        state,
+      };
+    })
+    .filter((p) => !p.state.startsWith("Z"));
+}
+
 export async function runPromptPlaywright({
   directory,
   env,
@@ -475,6 +519,8 @@ export async function runPromptPlaywright({
   const input = parseCoachingInput(context);
   const path = join(directory, "prompt-report.json");
   await rm(path, { force: true });
+  if (signal.aborted)
+    return { status: "interrupted", drained: true, cases: [] };
   const child = spawn(
     process.execPath,
     [
@@ -495,23 +541,92 @@ export async function runPromptPlaywright({
         PLAYWRIGHT_JSON_OUTPUT_FILE: path,
       },
       stdio: "ignore",
-      signal,
+      detached: true,
     },
   );
-  await new Promise<void>((resolve) => {
-    child.on("error", () => {});
-    child.once("close", () => resolve());
+  const groups = new Set<number>();
+  if (child.pid) groups.add(child.pid);
+  let verified = Boolean(child.pid);
+  let timer: NodeJS.Timeout | undefined;
+  let finishWait: () => void;
+  const closed = new Promise<void>((resolve) => {
+    finishWait = resolve;
+    child.on("error", () => {
+      verified = false;
+    });
+    child.once("close", (code, exitSignal) => {
+      if (exitSignal || code === null) verified = false;
+      resolve();
+    });
   });
+  function discover() {
+    if (!child.pid) return;
+    const descendants = new Set([child.pid]);
+    const rows = liveProcesses();
+    for (let size = 0; size !== descendants.size; ) {
+      size = descendants.size;
+      for (const row of rows) {
+        if (descendants.has(row.ppid) || groups.has(row.pgid)) {
+          descendants.add(row.pid);
+          groups.add(row.pgid);
+        }
+      }
+    }
+    return rows.some((row) => groups.has(row.pgid));
+  }
+  function forceStop() {
+    verified = false;
+    try {
+      discover();
+    } catch {
+      /* Kill the known groups. */
+    }
+    for (const group of groups) {
+      try {
+        process.kill(-group, "SIGKILL");
+      } catch {
+        /* Already exited. */
+      }
+    }
+  }
+  function interrupt() {
+    try {
+      discover();
+    } catch {
+      verified = false;
+    }
+    child.kill("SIGINT");
+    timer = setTimeout(() => {
+      forceStop();
+      timer = setTimeout(finishWait, 1000);
+    }, 45_000);
+  }
+  signal.addEventListener("abort", interrupt, { once: true });
+  if (signal.aborted) interrupt();
+  await closed;
+  signal.removeEventListener("abort", interrupt);
+  clearTimeout(timer);
+  try {
+    if (discover()) {
+      forceStop();
+      const deadline = Date.now() + 1000;
+      while (discover() && Date.now() < deadline) await delay(50);
+    }
+  } catch {
+    verified = false;
+  }
   const parsed = await readFile(path, "utf8")
-    .then((raw) => parsePromptPlaywrightReport(JSON.parse(raw), input.caseIds))
+    .then((raw) =>
+      parsePromptPlaywrightReport(JSON.parse(raw), input.caseIds, verified),
+    )
     .catch(() => ({ valid: false, cases: [] }));
   return {
     cases: parsed.cases,
     status: signal.aborted
       ? "interrupted"
-      : parsed.valid
+      : parsed.valid && verified
         ? "completed"
         : "blocked",
-    drained: true,
+    drained: verified,
   };
 }
