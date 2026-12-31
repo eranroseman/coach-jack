@@ -147,6 +147,16 @@ export function assessOutcome(
     activityId,
   };
   if (completed.id !== activityId) return incompatible;
+  if (planned.repeat?.kind === "experiment") {
+    const { through } = planned.repeat;
+    // A week-only report gives no evidence of which day it happened.
+    if (
+      completed.date === null
+        ? completed.week > weekOf(through)
+        : completed.date > through
+    )
+      return incompatible;
+  }
   if (link.basis === "shared") {
     return planned.pillar !== "movement" &&
       planned.criteria.kind === "done" &&

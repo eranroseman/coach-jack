@@ -253,7 +253,13 @@ export function PlanForm({
     setFailed(false);
     try {
       if (routine)
-        await update({ recordId, id: routine.id, revision, plan: activity });
+        await update({
+          recordId,
+          id: routine.id,
+          revision,
+          expectedWeek: week,
+          plan: activity,
+        });
       else await apply({ recordId, change, revision });
       close(true);
     } catch {

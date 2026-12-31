@@ -21,13 +21,19 @@ export function RoutineEditor({
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
         Manage routines and experiments
       </button>
-      {open && <Templates key={week} recordId={recordId} />}
+      {open && <Templates key={week} recordId={recordId} currentWeek={week} />}
     </>
   );
 }
 
-function Templates({ recordId }: { recordId: RecordId }) {
-  const routines = useQuery(api.routines.list, { recordId });
+function Templates({
+  recordId,
+  currentWeek,
+}: {
+  recordId: RecordId;
+  currentWeek: IsoWeek;
+}) {
+  const routines = useQuery(api.routines.list, { recordId, currentWeek });
   const update = useMutation(api.routines.update);
   const [editing, setEditing] = useState<Routine>();
   const [failed, setFailed] = useState(false);
@@ -50,8 +56,8 @@ function Templates({ recordId }: { recordId: RecordId }) {
       {routines.map((row) => (
         <div key={row.id}>
           <h4>
-            {row.plan.type} ·{" "}
-            {row.paused ? "Paused" : `Next week of ${formatWeek(row.nextWeek)}`}
+            {row.plan.type} · {row.paused ? "Resume in" : "Next"}{" "}
+            {formatWeek(row.nextWeek)}
           </h4>
           {editing?.id === row.id ? (
             <PlanForm

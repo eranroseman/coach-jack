@@ -229,8 +229,13 @@ export const ensureCurrent = mutation({
   },
 });
 
+function editableWeek(row: Doc<"routines">, currentWeek: IsoWeek) {
+  return row.paused && row.nextWeek <= currentWeek
+    ? following(currentWeek)
+    : row.nextWeek;
+}
 export const list = query({
-  args: { recordId: v.id("records") },
+  args: { recordId: v.id("records"), currentWeek: v.optional(v.string()) },
   returns: v.array(
     v.object({
       id: v.id("routines"),
@@ -240,22 +245,34 @@ export const list = query({
       nextWeek: v.string(),
     }),
   ),
-  handler: async (ctx, { recordId }) => {
+  handler: async (ctx, { recordId, currentWeek }) => {
     const record = await requireActiveRecord(ctx, recordId);
     if (!record.routineCount) return [];
     const templates = await ctx.db
       .query("routines")
       .withIndex("by_record_due", (q) => q.eq("recordId", recordId))
       .take(record.routineCount);
-    return templates
-      .filter((r) => r.paused || r.nextDue !== undefined)
-      .map(({ _id, revision, plan, paused, nextWeek }) => ({
-        id: _id,
-        revision,
-        plan: onWeek(plan, nextWeek),
-        paused,
-        nextWeek,
-      }));
+    return templates.flatMap((row) => {
+      if (!row.paused && row.nextDue === undefined) return [];
+      const nextWeek = currentWeek
+        ? editableWeek(row, currentWeek)
+        : row.nextWeek;
+      const plan = onWeek(row.plan, nextWeek);
+      if (
+        plan.repeat?.kind === "experiment" &&
+        plan.repeat.through < (plan.date ?? weekBounds(nextWeek).start)
+      )
+        return [];
+      return [
+        {
+          id: row._id,
+          revision: row.revision,
+          plan,
+          paused: row.paused,
+          nextWeek,
+        },
+      ];
+    });
   },
 });
 
@@ -272,15 +289,16 @@ export const update = mutation({
     id: v.id("routines"),
     revision: v.number(),
     plan: v.nullable(plannedDraftValidator),
+    expectedWeek: v.optional(v.string()),
   },
   returns: v.null(),
-  handler: async (ctx, { recordId, id, revision, plan }) => {
+  handler: async (ctx, { recordId, id, revision, plan, expectedWeek }) => {
     const record = await requireActiveRecord(ctx, recordId);
     const row = await ctx.db.get("routines", id);
     if (row?.recordId !== recordId || row.revision !== revision)
       throw new ConvexError("STALE_ROUTINE");
     // A template editor must never revise or drop a week that already started.
-    if (row.nextDue !== undefined && row.nextDue <= Date.now())
+    if (!row.paused && (row.nextDue === undefined || row.nextDue <= Date.now()))
       throw new ConvexError("STALE_ROUTINE");
     if (plan === null) {
       if (row.paused) return null;
@@ -289,17 +307,20 @@ export const update = mutation({
       validatePlannedDraft(plan);
       await validateGoals(ctx, recordId, plan);
       const current = weekOf(localDateAt(Date.now(), record.timeZone));
-      const nextWeek =
-        row.paused && row.nextWeek <= current
-          ? following(current)
-          : row.nextWeek;
-      validateRepeat(onWeek(plan, nextWeek), nextWeek);
+      const nextWeek = editableWeek(row, current);
+      if (
+        (expectedWeek !== undefined && expectedWeek !== nextWeek) ||
+        (plan.date !== null && weekOf(plan.date) !== nextWeek) ||
+        (row.paused && plan.date === null && !expectedWeek) ||
+        (row.paused && due(row.plan, nextWeek, record.timeZone) === undefined)
+      )
+        throw new ConvexError("STALE_ROUTINE");
+      validateRepeat(plan, nextWeek);
       const nextDue = due(plan, nextWeek, record.timeZone);
       if (nextDue === undefined) throw new ConvexError("INVALID_ROUTINE");
-      const proposed = onWeek(plan, nextWeek);
       if (
         !row.paused &&
-        JSON.stringify(convexToJson(proposed)) ===
+        JSON.stringify(convexToJson(plan)) ===
           JSON.stringify(convexToJson(onWeek(row.plan, nextWeek)))
       )
         return null;

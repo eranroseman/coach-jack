@@ -10,6 +10,7 @@ import { api } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import type { CompletedActivity, WeekOverview } from "../convex/weekly";
 import { PlanEditor } from "./PlanEditor";
+import { RoutineEditor } from "./RoutineEditor";
 import { ThisWeek, WeekDetails } from "./ThisWeek";
 
 const { query, useQuery, useMutation, usePaginatedQuery } = vi.hoisted(() => ({
@@ -1213,4 +1214,64 @@ test("Week asks what helped without judging the result of an experiment", () => 
   );
   expect(html).toContain("Morning energy");
   expect(html).toContain("What helped");
+});
+
+test("the resume editor previews and submits the same next local week", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const save = vi.fn();
+  useMutation.mockReturnValue(save);
+  useQuery.mockImplementation((op) =>
+    getFunctionName(op) === "goals:list"
+      ? { goals: [] }
+      : [
+          {
+            id: "walk",
+            revision: 2,
+            paused: true,
+            nextWeek: "2027-W06",
+            plan: {
+              date: "2027-02-08",
+              goalIds: [],
+              type: "Walk",
+              pillar: "movement",
+              criteria: { kind: "done" },
+              times: 1,
+              schedule: "",
+              repeat: { kind: "routine", cue: "Lunch", ongoing: true },
+            },
+          },
+        ],
+  );
+  try {
+    await act(async () =>
+      root.render(<RoutineEditor recordId={recordId} week="2027-W05" />),
+    );
+    await act(async () => container.querySelector("button")!.click());
+    expect(useQuery.mock.calls.at(-1)?.[1]).toEqual({
+      recordId,
+      currentWeek: "2027-W05",
+    });
+    await act(async () =>
+      Array.from(container.querySelectorAll("button"))
+        .find((b) => b.textContent === "Edit and resume")!
+        .click(),
+    );
+    const day =
+      container.querySelector<HTMLInputElement>('input[name="date"]')!;
+    expect([day.value, day.min, day.max]).toEqual([
+      "2027-02-08",
+      "2027-02-08",
+      "2027-02-14",
+    ]);
+    await act(async () => container.querySelector("form")!.requestSubmit());
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedWeek: "2027-W06" }),
+    );
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
 });

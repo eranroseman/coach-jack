@@ -753,7 +753,7 @@ export function ThisWeek({
                   week={week}
                   summary={visibleSummary}
                 />
-                <RoutineEditor recordId={recordId} week={week} />
+                <RoutineEditor recordId={recordId} week={currentWeek} />
               </>
             }
             plannedActions={(item, available) => {

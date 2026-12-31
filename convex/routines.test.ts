@@ -240,3 +240,114 @@ test("only designated routines continue and saving identical future weeks leaves
     "Walk",
   ]);
 });
+
+test("resume uses the next local week and rechecks the reviewed week across Monday", async () => {
+  const { alice, recordId, rollover, overview } = await fixture();
+  await alice.mutation(api.planChanges.apply, {
+    recordId,
+    revision: 0,
+    change: { kind: "createWeek", week, activities: [walk] },
+  });
+  const [row] = await alice.query(api.routines.list, { recordId });
+  await alice.mutation(api.routines.update, {
+    recordId,
+    id: row.id,
+    revision: row.revision,
+    plan: null,
+  });
+  vi.setSystemTime(new Date("2027-02-01T05:59Z"));
+  const [paused] = await alice.query(api.routines.list, {
+    recordId,
+    currentWeek: "2027-W04",
+  });
+  expect(paused.plan.date).toBe("2027-02-01");
+  const save = {
+    recordId,
+    id: row.id,
+    revision: paused.revision,
+    expectedWeek: paused.nextWeek,
+    plan: paused.plan,
+  };
+  vi.setSystemTime(new Date("2027-02-01T06:00Z"));
+  await expect(alice.mutation(api.routines.update, save)).rejects.toThrow(
+    "STALE_ROUTINE",
+  );
+  await expect(
+    alice.mutation(api.routines.update, {
+      ...save,
+      plan: { ...paused.plan, date: null },
+    }),
+  ).rejects.toThrow("STALE_ROUTINE");
+  await expect(
+    alice.mutation(api.routines.update, { ...save, expectedWeek: "2027-W06" }),
+  ).rejects.toThrow("STALE_ROUTINE");
+  const [latest] = await alice.query(api.routines.list, {
+    recordId,
+    currentWeek: "2027-W05",
+  });
+  await alice.mutation(api.routines.update, {
+    ...save,
+    expectedWeek: latest.nextWeek,
+    plan: latest.plan,
+  });
+  expect(await rollover()).toBe(0);
+  vi.setSystemTime(new Date("2027-02-08T06:00Z"));
+  expect(await rollover()).toBe(1);
+  expect((await overview("2027-02-08")).planned[0].date).toBe("2027-02-08");
+});
+
+test("an ended experiment cannot be reopened as an ongoing routine", async () => {
+  const { alice, recordId, t, rollover } = await fixture();
+  await alice.mutation(api.planChanges.apply, {
+    recordId,
+    revision: 0,
+    change: {
+      kind: "createWeek",
+      week,
+      activities: [
+        { ...bedtime, repeat: { ...bedtime.repeat, through: "2027-01-06" } },
+      ],
+    },
+  });
+  vi.setSystemTime(new Date("2027-02-01T06:00Z"));
+  expect(await rollover()).toBe(1);
+  const row = await t.run(({ db }) => db.query("routines").unique());
+  await expect(
+    alice.mutation(api.routines.update, {
+      recordId,
+      id: row!._id,
+      revision: row!.revision,
+      plan: { ...row!.plan, repeat: walk.repeat },
+    }),
+  ).rejects.toThrow("STALE_ROUTINE");
+  expect(await rollover()).toBe(0);
+});
+
+test("late reporting respects the inclusive experiment end and keeps week-only counts", async () => {
+  const { alice, recordId, overview } = await fixture();
+  await alice.mutation(api.planChanges.apply, {
+    recordId,
+    revision: 0,
+    change: {
+      kind: "createWeek",
+      week,
+      activities: [
+        { ...bedtime, repeat: { ...bedtime.repeat, through: "2026-12-30" } },
+      ],
+    },
+  });
+  const plannedId = (await overview()).planned[0].id;
+  for (const date of ["2026-12-31", "2026-12-30", null]) {
+    await alice.mutation(api.activities.log, {
+      recordId,
+      submissionId: date ?? "undated",
+      activity: { date, week, type: bedtime.type, pillar: "sleep" },
+      plannedId,
+      requirePlannedMatch: true,
+    });
+  }
+  expect((await overview()).planned[0]).toMatchObject({
+    fulfilledCount: 2,
+    outcome: { status: "partial" },
+  });
+});
