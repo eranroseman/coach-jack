@@ -1,3 +1,4 @@
+import type { Doc } from "./_generated/dataModel";
 import { catchUp, rezone } from "./routines";
 import { Temporal } from "@js-temporal/polyfill";
 import { ConvexError, v, type Infer } from "convex/values";
@@ -6,6 +7,7 @@ import {
   env,
   internalMutation,
   internalQuery,
+  type QueryCtx,
   mutation,
   query,
 } from "./_generated/server";
@@ -239,6 +241,35 @@ const uncertain = {
   request: undefined,
 } as const;
 
+// Provider retries must reuse the original key and generic body. A reviewed
+// pause may remove part of that coverage, but never its last live invitation.
+async function retryCovered(
+  ctx: QueryCtx,
+  row: Doc<"reminderDeliveries">,
+  due: Awaited<ReturnType<typeof schedule>>["slots"],
+) {
+  const live = new Set(
+    due
+      .filter((s) => s.saved?.deliveryId === row._id)
+      .map((s) => s.occurrenceId),
+  );
+  if (!row.slots.some((id) => live.has(id))) return false;
+  for (const id of row.slots) {
+    if (live.has(id)) continue;
+    const slot = await ctx.db
+      .query("reminderSlots")
+      .withIndex("by_record_slot", (q) =>
+        q.eq("recordId", row.recordId).eq("occurrenceId", id),
+      )
+      .unique();
+    if (!slot?.plannedId || slot.deliveryId !== row._id) return false;
+    if (slot.paused) continue;
+    const item = await ctx.db.get("plannedActivities", slot.plannedId);
+    if (item?.recordId !== row.recordId || item.state !== "paused")
+      return false;
+  }
+  return true;
+}
 export const prepare = internalMutation({
   args: { recordId: v.id("records"), deliveryId: v.optional(deliveryId) },
   returns: v.union(pending, v.null()),
@@ -263,11 +294,7 @@ export const prepare = internalMutation({
         !row.request ||
         row.request.to !== pilot.verifiedEmail ||
         now >= row.deadline ||
-        !row.slots.every((id) =>
-          due.some(
-            (s) => s.occurrenceId === id && s.saved?.deliveryId === deliveryId,
-          ),
-        )
+        !(await retryCovered(ctx, row, due))
       ) {
         await ctx.db.patch("reminderDeliveries", deliveryId, uncertain);
         return null;

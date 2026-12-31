@@ -79,6 +79,7 @@ const outcomeFields = {
 const planValidator = v.array(
   v.object({
     id: v.id("plannedActivities"),
+    paused: v.optional(v.boolean()),
     routineId: v.optional(v.id("routines")),
     ...plannedFields,
     fulfilledCount: v.number(),
@@ -157,6 +158,7 @@ export const checkInValidator = v.object({
   planned: v.array(
     v.object({
       ...timing,
+      paused: v.optional(v.boolean()),
       repeat: plannedFields.repeat,
       type: v.string(),
       outcome: v.object(outcomeFields),
@@ -272,12 +274,14 @@ export async function readFollowUps(
 ) {
   weekBounds(week);
   const planned = await plannedOutcomes(ctx, recordId, week);
-  return planned.map(({ row, outcome: { status, reason } }) => ({
-    id: row._id,
-    date: row.effective.date,
-    localTime: row.effective.localTime,
-    outcome: { status, reason },
-  }));
+  return planned
+    .filter(({ row }) => row.state !== "paused")
+    .map(({ row, outcome: { status, reason } }) => ({
+      id: row._id,
+      date: row.effective.date,
+      localTime: row.effective.localTime,
+      outcome: { status, reason },
+    }));
 }
 
 export function completedIn(
@@ -374,7 +378,8 @@ async function recordedWeek(
 
 function outcomeCounts(planned: Awaited<ReturnType<typeof plannedOutcomes>>) {
   const counts = { fulfilled: 0, partial: 0, skipped: 0, unknown: 0 };
-  for (const { outcome } of planned) counts[outcome.status]++;
+  for (const { row, outcome } of planned)
+    if (row.state !== "paused") counts[outcome.status]++;
   return counts;
 }
 
@@ -504,6 +509,7 @@ export async function readCheckIn(
         type,
         schedule,
         localTime,
+        paused: row.state === "paused" || undefined,
         repeat: row.effective.repeat,
         originalTiming: originalTiming(row),
         outcome: { status, reason },
@@ -547,6 +553,7 @@ async function weekDetails(
     id: row._id,
     routineId: row.routineId,
     ...row.effective,
+    paused: row.state === "paused" || undefined,
     fulfilledCount,
     outcome,
   }));

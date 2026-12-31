@@ -32,7 +32,11 @@ const activityPageSize = 20;
 const loadingActivities = "Loading more activities…";
 
 function upcoming(item: PlannedActivity, start: string, today: string) {
-  return item.outcome.reason === "no_link" && (item.date ?? start) > today;
+  return (
+    !item.paused &&
+    item.outcome.reason === "no_link" &&
+    (item.date ?? start) > today
+  );
 }
 
 function plannedActivityStatusLabel(
@@ -40,6 +44,7 @@ function plannedActivityStatusLabel(
   start: string,
   today: string,
 ) {
+  if (item.paused) return "Paused";
   if (upcoming(item, start, today)) return "Upcoming";
   const { status, reason } = item.outcome;
   if (reason === "missing_reps") return "Repetition counts incomplete";
@@ -759,6 +764,7 @@ export function ThisWeek({
             plannedActions={(item, available) => {
               const canLog =
                 available &&
+                !item.paused &&
                 item.outcome.status !== "skipped" &&
                 item.outcome.status !== "fulfilled" &&
                 !upcoming(item, start, today);
@@ -770,7 +776,7 @@ export function ThisWeek({
                 : `${item.type}, flexible day`;
               return (
                 <>
-                  {available && (
+                  {available && !item.paused && (
                     <PlanEditor
                       recordId={recordId}
                       week={week}

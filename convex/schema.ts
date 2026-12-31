@@ -82,6 +82,7 @@ const planned = v.object({
 });
 
 const planState = v.union(
+  v.literal("paused"),
   v.literal("active"),
   v.literal("skipped"),
   v.literal("removed"),
@@ -259,6 +260,7 @@ export default defineSchema({
     date: v.string(),
     plannedId: v.optional(v.id("plannedActivities")),
     until: v.optional(v.string()),
+    paused: v.optional(v.boolean()),
     postponedEnd: v.optional(v.string()),
     deliveryId: v.optional(v.id("reminderDeliveries")),
   })

@@ -174,7 +174,11 @@ export async function prepare(
 
   const { plannedId } = change;
   const planned = await ctx.db.get("plannedActivities", plannedId);
-  if (planned?.recordId !== recordId || planned.state === "removed") {
+  if (
+    planned?.recordId !== recordId ||
+    planned.state === "removed" ||
+    planned.state === "paused"
+  ) {
     throw new ConvexError("INVALID_PLANNED_ACTIVITY");
   }
   weeks.add(planned.originalWeek).add(planned.effectiveWeek);
@@ -487,3 +491,21 @@ export const apply = mutation({
     return null;
   },
 });
+
+export async function pauseAction(
+  ctx: MutationCtx,
+  row: Doc<"plannedActivities">,
+) {
+  const revision = {
+    state: "paused" as const,
+    version: row.version + 1,
+    effective: row.effective,
+    effectiveWeek: row.effectiveWeek,
+  };
+  await ctx.db.patch("plannedActivities", row._id, revision);
+  await ctx.db.insert("planRevisions", {
+    recordId: row.recordId,
+    plannedId: row._id,
+    ...revision,
+  });
+}

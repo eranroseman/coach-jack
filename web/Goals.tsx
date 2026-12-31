@@ -1,9 +1,9 @@
-import { useMutation, useQuery } from "convex/react";
+import { useConvex, useMutation, useQuery } from "convex/react";
 import { ConvexError } from "convex/values";
 import { type FormEvent, type ReactElement, useId, useState } from "react";
 import { api } from "../convex/_generated/api";
 import { pillars } from "../convex/domain/actions";
-import type { GoalId } from "../convex/goals";
+import type { GoalId, Goal, PausePreview } from "../convex/goals";
 import type { RecordId } from "../convex/records";
 
 import { pillarLabels } from "./formatSchedule";
@@ -12,6 +12,9 @@ export function Goals({ recordId }: { recordId: RecordId }): ReactElement {
   const heading = useId();
   const state = useQuery(api.goals.list, { recordId });
   const create = useMutation(api.goals.create);
+  const client = useConvex();
+  const change = useMutation(api.goals.change);
+  const [review, setReview] = useState<{ id: GoalId; preview: PausePreview }>();
   const focus = useMutation(api.goals.focus);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
@@ -22,6 +25,13 @@ export function Goals({ recordId }: { recordId: RecordId }): ReactElement {
     try {
       await write();
     } catch (failure) {
+      if (failure instanceof ConvexError && failure.data === "STALE_PREVIEW") {
+        setReview(undefined);
+        setError(
+          "Your plan or reminder times changed. Review your choices again.",
+        );
+        return;
+      }
       setError(
         failure instanceof ConvexError && failure.data === "STALE_GOALS"
           ? "Your goals changed in another tab. Review the current goals and try again."
@@ -54,6 +64,45 @@ export function Goals({ recordId }: { recordId: RecordId }): ReactElement {
     void save(() => focus({ recordId, id, revision: state.revision }));
   }
 
+  function update(id: GoalId, status: Goal["status"]) {
+    if (!state || saving) return;
+    setReview(undefined);
+    void save(async () => {
+      if (status === "paused") {
+        const preview = await client.query(api.goals.previewPause, {
+          recordId,
+          id,
+        });
+        setReview({ id, preview });
+      } else await change({ recordId, id, status, revision: state.revision });
+    });
+  }
+
+  function confirm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!review || saving) return;
+    const {
+      id,
+      preview: { revision, actions, routines, reminders },
+    } = review;
+    const choices = new FormData(event.currentTarget);
+    const checked = (value: string) => choices.has(value);
+    void save(async () => {
+      await change({
+        recordId,
+        id,
+        status: "paused",
+        revision,
+        selected: {
+          revision,
+          actions: actions.filter(checked),
+          routines: routines.filter(checked),
+          reminders: reminders.filter(checked),
+        },
+      });
+      setReview(undefined);
+    });
+  }
   return (
     <section aria-labelledby={heading}>
       <h3 id={heading}>Lifestyle goals</h3>
@@ -87,6 +136,85 @@ export function Goals({ recordId }: { recordId: RecordId }): ReactElement {
                     </button>
                   ) : (
                     <span>{goal.status}</span>
+                  )}
+                  {review?.id === goal.id ? (
+                    <form onSubmit={confirm}>
+                      <fieldset disabled={saving}>
+                        <legend>Pause {goal.words}</legend>
+                        <p>
+                          Leave everything unchecked to pause only this goal.
+                          Pausing an action stops its reminder. Shared actions
+                          and weekly check-ins stay in place.
+                        </p>
+                        {(["actions", "routines", "reminders"] as const).map(
+                          (group) =>
+                            review.preview[group].length > 0 && (
+                              <fieldset key={group}>
+                                <legend>
+                                  {
+                                    {
+                                      actions: "Upcoming actions",
+                                      routines: "Future repeats",
+                                      reminders: "Reminders",
+                                    }[group]
+                                  }
+                                </legend>
+                                {review.preview[group].map((key) => (
+                                  <label key={key}>
+                                    <input type="checkbox" name={key} />
+                                    {review.preview.labels[key]}
+                                  </label>
+                                ))}
+                              </fieldset>
+                            ),
+                        )}
+                        <button type="submit">Confirm pause</button>
+                        <button
+                          type="button"
+                          onClick={() => setReview(undefined)}
+                        >
+                          Cancel pause
+                        </button>
+                      </fieldset>
+                    </form>
+                  ) : (
+                    <>
+                      {goal.status === "active" ? (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => update(goal.id, "paused")}
+                        >
+                          Pause goal
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => update(goal.id, "active")}
+                        >
+                          Reactivate goal
+                        </button>
+                      )}
+                      {goal.status !== "achieved" && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => update(goal.id, "achieved")}
+                        >
+                          Mark achieved
+                        </button>
+                      )}
+                      {goal.status !== "retired" && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => update(goal.id, "retired")}
+                        >
+                          Retire goal
+                        </button>
+                      )}
+                    </>
                   )}
                 </li>
               ))}

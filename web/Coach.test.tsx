@@ -17,6 +17,7 @@ const send = vi.fn(),
 const countReview = vi.fn();
 const createGoal = vi.fn();
 const focusGoal = vi.fn();
+const changeGoal = vi.fn();
 let goalState: { goals: Goal[]; focusId: GoalId | null; revision: number };
 const removed = new Set<string>();
 const watch = vi.fn(
@@ -78,7 +79,9 @@ vi.mock("convex/react", () => ({
           ? createGoal
           : getFunctionName(fn) === "goals:focus"
             ? focusGoal
-            : vi.fn(),
+            : getFunctionName(fn) === "goals:change"
+              ? changeGoal
+              : vi.fn(),
   usePaginatedQuery: () => ({
     results: [],
     status: "Exhausted",
@@ -2165,4 +2168,40 @@ test("same-name flexible commitments show their own pillar and frequency before 
       decision: { basis: "shared", targetPillar: "connection" },
     },
   ]);
+});
+
+test("Coach can cancel a pause or confirm just the selected invitations", async () => {
+  const id = "walk" as GoalId;
+  goalState = {
+    goals: [
+      { id, words: "Walk", pillar: "movement", version: 1, status: "active" },
+    ],
+    revision: 2,
+    focusId: id,
+  };
+  countReview.mockResolvedValue({
+    revision: 2,
+    actions: ["a"],
+    routines: ["b"],
+    reminders: ["c"],
+    labels: { a: "Walk today", b: "Repeat on Fridays", c: "Email tomorrow" },
+  });
+  await render();
+  await click("Pause goal");
+  expect(container.textContent).toContain("Repeat on Fridays");
+  await click("Cancel pause");
+  expect(changeGoal).not.toHaveBeenCalled();
+  await click("Pause goal");
+  const checkbox = [...container.querySelectorAll("label")]
+    .find((l) => l.textContent?.includes("Email tomorrow"))!
+    .querySelector("input")!;
+  await updateView(() => checkbox.click());
+  await click("Confirm pause");
+  expect(changeGoal).toHaveBeenCalledExactlyOnceWith({
+    recordId: "r",
+    id,
+    status: "paused",
+    revision: 2,
+    selected: { revision: 2, actions: [], routines: [], reminders: ["c"] },
+  });
 });

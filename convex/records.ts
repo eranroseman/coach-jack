@@ -61,7 +61,7 @@ export function requireConsent(
 
 type RecordChange =
   | { kind: "goalCreated" }
-  | { kind: "focusChanged"; focusId: Id<"goals"> | null }
+  | { kind: "focusChanged" | "goalChanged"; focusId: Id<"goals"> | null }
   | { kind: "activityLogged" | "activityCorrected" | "activityRemoved" }
   | { kind: "coachingFact"; added: boolean }
   | { kind: "reflectionRemoved" }
@@ -87,6 +87,7 @@ export async function recordChanged(
     case "goalCreated":
       patch.goalCount = (record.goalCount ?? 0) + 1;
       break;
+    case "goalChanged":
     case "focusChanged":
       patch.focusId = change.focusId;
       break;

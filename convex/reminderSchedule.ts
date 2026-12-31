@@ -33,7 +33,7 @@ export async function schedule(
   ctx: QueryCtx,
   record: Doc<"records">,
   now: number,
-  scope: "dispatch" | "coach" = "dispatch",
+  scope: "dispatch" | "coach" | { pauseWeeks: Set<string> } = "dispatch",
 ) {
   const { _id: recordId, timeZone, reminders } = record;
   const slots: Slot[] = [];
@@ -56,9 +56,13 @@ export async function schedule(
     .query("reminderSlots")
     .withIndex("by_record_end", (q) => {
       const active = q.eq("recordId", recordId).gte("postponedEnd", today);
-      return scope === "coach" ? active : active.lte("postponedEnd", horizon);
+      return scope !== "dispatch"
+        ? active
+        : active.lte("postponedEnd", horizon);
     });
   const weeks = new Set([weekOf(today)]);
+  if (typeof scope === "object")
+    for (const week of scope.pauseWeeks) weeks.add(week);
   if (scope === "coach") weeks.add(weekOf(nextMonday.toString()));
   for await (const slot of postponed) weeks.add(weekOf(slot.date));
 
@@ -69,6 +73,7 @@ export async function schedule(
         q.eq("recordId", recordId).eq("occurrenceId", identity.occurrenceId),
       )
       .unique();
+    if (saved?.paused) return;
     if (saved?.until) {
       const [day, time] = saved.until.split("T");
       const replacement = Temporal.PlainDate.from(day);
@@ -107,7 +112,7 @@ export async function schedule(
       }
     }
   }
-  if (weekly.enabled) {
+  if (weekly.enabled && typeof scope === "string") {
     weeks.add(weekOf(monday.subtract({ weeks: 1 }).toString()));
     for (const week of weeks) {
       if (record.firstWeeklyWeek && week < record.firstWeeklyWeek) continue;

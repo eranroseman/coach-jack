@@ -966,3 +966,88 @@ test("delivery prepares Monday routines in the new zone before the rollover work
     await t.mutation(internal.routines.rollover, { now: Date.now() }),
   ).toBe(0);
 });
+
+test.each([true, false])(
+  "retry after a goal pause respects remaining weekly coverage %s",
+  async (weekly) => {
+    const {
+      t,
+      alice,
+      recordId,
+      fridayId,
+      update,
+      settings,
+      tick,
+      mail,
+      deliveries,
+    } = await setup();
+    const id = await alice.mutation(api.goals.create, {
+      recordId,
+      words: "Walk",
+      pillar: "movement",
+      revision: (await alice.query(api.goals.list, { recordId })).revision,
+    });
+    await alice.mutation(api.planChanges.apply, {
+      recordId,
+      revision: 0,
+      change: {
+        kind: "reviseActivity",
+        plannedId: fridayId,
+        patch: { goalIds: [id] },
+      },
+    });
+    await update({
+      ...settings,
+      weekly: { ...settings.weekly, enabled: weekly },
+    });
+    const pending = await t.mutation(internal.reminders.prepare, { recordId });
+    const history = () =>
+      t.run(({ db }) => db.query("reminderSlots").collect());
+    const reserved = await history();
+    const { labels, ...selected } = await alice.query(api.goals.previewPause, {
+      recordId,
+      id,
+    });
+    expect(selected.actions).toEqual([fridayId]);
+    await alice.mutation(api.goals.change, {
+      recordId,
+      id,
+      status: "paused",
+      revision: selected.revision,
+      selected,
+    });
+    expect(await history()).toEqual(reserved);
+    await tick("2026-12-18T14:10Z");
+    expect(mail).toHaveBeenCalledTimes(weekly ? 1 : 0);
+    if (weekly)
+      expect(mail.mock.calls[0][1].body).toEqual(pending!.request.body);
+    expect((await deliveries())[0]).toMatchObject({
+      _id: pending!.deliveryId,
+      status: weekly ? "sent" : "uncertain",
+    });
+  },
+);
+
+test("a suppressed daily slot alone leaves a weekly retry on its original key", async () => {
+  const { t, recordId, fridayId, update, tick, mail } = await setup();
+  await update();
+  const pending = await t.mutation(internal.reminders.prepare, { recordId });
+  await t.run(async ({ db }) => {
+    const slot = await db
+      .query("reminderSlots")
+      .withIndex("by_record_slot", (q) =>
+        q
+          .eq("recordId", recordId)
+          .eq("occurrenceId", `daily:${fridayId}:2026-12-18`),
+      )
+      .unique();
+    await db.patch("reminderSlots", slot!._id, { paused: true });
+  });
+  await tick("2026-12-18T14:10Z");
+  expect(mail).toHaveBeenCalledTimes(1);
+  const wire = mail.mock.calls[0][1];
+  expect(new Headers(wire.headers).get("Idempotency-Key")).toEqual(
+    pending!.deliveryId,
+  );
+  expect(wire.body).toEqual(pending!.request.body);
+});
