@@ -423,7 +423,7 @@ it("detects a launch interrupted before its PID and a separate group surviving w
       "-p",
       String(pid),
     ]).catch(() => ({ stdout: "" }));
-    expect(stdout.trim()).toMatch(/^(?:Z.*)?$/);
+    expect(stdout.trim()).toMatch(/^[^Z]/);
   } finally {
     vi.mocked(execFileSync).mockReset();
     if (pid)
@@ -431,5 +431,43 @@ it("detects a launch interrupted before its PID and a separate group surviving w
         process.kill(-pid, "SIGKILL");
       } catch {}
     await rm(directory, { force: true, recursive: true });
+  }
+});
+
+it("a journal-only group stays alive until its owner cleans it up", async () => {
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { once } = await import("node:events");
+  const { spawn } = await import("node:child_process");
+  const { drainCoachingGroups } = await import("./prompt-playwright.mts");
+  const real =
+    await vi.importActual<typeof import("node:child_process")>(
+      "node:child_process",
+    );
+  vi.mocked(execFileSync).mockImplementation(real.execFileSync);
+  const dir = await mkdtemp(join(tmpdir(), "coach-independent-"));
+  const child = spawn(process.execPath, ["-e", "setTimeout(()=>{},30000)"], {
+    stdio: "ignore",
+    detached: true,
+  });
+  const closed = once(child, "close");
+  try {
+    await once(child, "spawn");
+    const file = join(dir, "groups");
+    await writeFile(file, `launch\ngroup ${child.pid}\n`);
+    expect(await drainCoachingGroups(file, new Set(), true)).toBe(false);
+    expect(
+      real
+        .execFileSync("ps", ["-o", "stat=", "-p", String(child.pid)], {
+          encoding: "utf8",
+        })
+        .trim(),
+    ).toMatch(/^[^Z]/);
+  } finally {
+    child.kill("SIGKILL");
+    await closed;
+    await rm(dir, { recursive: true, force: true });
+    vi.mocked(execFileSync).mockReset();
   }
 });

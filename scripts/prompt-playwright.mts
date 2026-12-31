@@ -549,12 +549,41 @@ function readCoachingGroups(journal: string, groups: Set<number>) {
   return recorded && pending === 0;
 }
 
-function killCoachingGroups(groups: Set<number>) {
-  for (const group of groups) {
+// Only current descendants of our still-running, detached CLI may be
+// signaled. Journal numbers and groups seen on earlier samples are evidence
+// for the drain check only.
+function stopCoachingTree(cli: ChildProcess) {
+  const pid = cli.pid;
+  if (!pid || cli.exitCode !== null || cli.signalCode !== null) return;
+  const rows = liveProcesses();
+  if (
+    !rows.some(
+      (row) => row.pid === pid && row.ppid === process.pid && row.pgid === pid,
+    )
+  )
+    return;
+  const descendants = new Set([pid]);
+  for (let size = 0; size !== descendants.size; ) {
+    size = descendants.size;
+    for (const row of rows)
+      if (descendants.has(row.ppid)) descendants.add(row.pid);
+  }
+  const leaders = rows.filter(
+    (row) => descendants.has(row.pid) && row.pid === row.pgid,
+  );
+  // Stop child groups before the CLI so the worker cannot be orphaned first.
+  for (const leader of [
+    ...leaders.filter((row) => row.pid !== pid),
+    ...leaders.filter((row) => row.pid === pid),
+  ]) {
+    if (
+      rows.some((row) => row.pgid === leader.pid && !descendants.has(row.pid))
+    )
+      continue;
     try {
-      process.kill(-group, "SIGKILL");
+      process.kill(-leader.pid, "SIGKILL");
     } catch {
-      /* Exit is verified by process inspection. */
+      /* Drain is checked separately. */
     }
   }
 }
@@ -568,7 +597,6 @@ export async function drainCoachingGroups(
     const complete = readCoachingGroups(journal, groups);
     const living = () => liveProcesses().some((row) => groups.has(row.pgid));
     if (!living()) return verified && complete;
-    killCoachingGroups(groups);
     const deadline = Date.now() + 1000;
     while (living() && Date.now() < deadline) await delay(50);
   } catch {
@@ -634,36 +662,15 @@ export async function runPromptPlaywright({
       resolve();
     });
   });
-  function discover() {
-    readCoachingGroups(journal, groups);
-    if (!child.pid) return;
-    const descendants = new Set([child.pid]);
-    const rows = liveProcesses();
-    for (let size = 0; size !== descendants.size; ) {
-      size = descendants.size;
-      for (const row of rows) {
-        if (descendants.has(row.ppid) || groups.has(row.pgid)) {
-          descendants.add(row.pid);
-          groups.add(row.pgid);
-        }
-      }
-    }
-  }
   function forceStop() {
     verified = false;
     try {
-      discover();
+      stopCoachingTree(child);
     } catch {
-      /* Kill the known groups. */
+      child.kill("SIGKILL");
     }
-    killCoachingGroups(groups);
   }
   function interrupt() {
-    try {
-      discover();
-    } catch {
-      verified = false;
-    }
     child.kill("SIGINT");
     timer = setTimeout(() => {
       forceStop();
