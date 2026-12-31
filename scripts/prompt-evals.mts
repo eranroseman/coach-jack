@@ -173,7 +173,7 @@ export function reviewedCapture(
     : appended.length === 0;
 }
 
-function retryOutcome(directory: string): CheckStatus {
+export function retryOutcome(directory: string): CheckStatus {
   const name = "a failed summary read retries with the saved untimed activity";
   const temp = mkdtempSync(join(tmpdir(), "retry-"));
   const file = join(temp, "result.json");
@@ -209,10 +209,6 @@ function retryOutcome(directory: string): CheckStatus {
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
-}
-
-export function retryPassed(directory: string) {
-  return retryOutcome(directory) === "passed";
 }
 
 function markDates(text: string) {
@@ -546,32 +542,29 @@ export async function checkPromptSuite(
   ctx: EvalContext,
   directory: string,
   { includePilot = true } = {},
-) {
+): Promise<CaseOutcome[]> {
   const { runBrowserCases, browserCaseIds } = await loadPromptBrowser();
   if (!validateCaseAssignments([...browserCaseIds, "failed-summary-retry"]))
     throw new Error("Incomplete prompt catalog.");
-  const retry = retryPassed(directory);
+  const retry = retryOutcome(directory);
   const turns = await runBrowserCases(ctx);
+  if (turns.some((turn) => turn.caseId === "failed-summary-retry"))
+    throw new Error("Unexpected retry browser turn.");
   const observations = await collectPromptObservations(ctx, turns, {
     includePilot,
-  });
+  }).catch(() => undefined);
   const outcomes = requiredCaseIds.map((caseId) => {
-    const rows = observations.filter((row) => row.caseId === caseId);
-    const checks = rows.map(evaluateDeterministic);
-    if (caseId === "failed-summary-retry" && !rows.length)
-      checks.push(retry ? "passed" : "blocked");
-    if (!observedCoverage(caseId, rows)) checks.push("blocked");
-    return {
+    if (caseId === "failed-summary-retry")
+      return caseVerdict({ caseId, retry });
+    return caseVerdict({
       caseId,
-      outcome: checks.includes("failed")
-        ? "failed"
-        : !checks.length || checks.includes("blocked")
-          ? "blocked"
-          : "passed",
-    };
+      turns: turns.filter((turn) => turn.caseId === caseId),
+      failures: [],
+      rows: observations?.filter((row) => row.caseId === caseId),
+    });
   });
   console.log("Prompt deterministic checks", JSON.stringify(outcomes));
-  if (outcomes.some((row) => row.outcome !== "passed"))
+  if (!observations || outcomes.some((row) => row.outcome !== "passed"))
     throw new Error("Incomplete prompt checks.");
   await ctx.onObservations?.(observations);
   return outcomes;
@@ -612,81 +605,113 @@ export function hasFailedAssertion(turns: readonly BrowserTurn[]) {
   return turns.some((turn) => turn.assertions.includes(false));
 }
 
+export type BrowserCaseId = Exclude<CaseId, "failed-summary-retry">;
+export type ScenarioResult = {
+  caseId: BrowserCaseId;
+  turns: BrowserTurn[];
+  failures: CaseFailure[];
+};
+export type CaseEvidence =
+  | (ScenarioResult & { rows?: PromptObservation[] })
+  | { caseId: "failed-summary-retry"; retry: CheckStatus };
+
+export function caseVerdict(input: CaseEvidence): CaseOutcome {
+  const { caseId } = input;
+  if (input.caseId === "failed-summary-retry")
+    return input.retry === "passed"
+      ? { caseId, outcome: "passed" }
+      : { caseId, outcome: input.retry, stage: "scenario" };
+  const { turns, rows, failures } = input;
+  const knownFailure = failures.find(
+    (f) => f.outcome === "failed" && f.stage !== "cleanup",
+  );
+  if (knownFailure) return projectFailure(knownFailure);
+  if (hasFailedAssertion(turns))
+    return {
+      caseId,
+      outcome: "failed",
+      stage: "scenario",
+      reason: "case-assertion",
+    };
+  const checks = rows?.map(evaluateDeterministic);
+  if (checks?.includes("failed"))
+    return { caseId, outcome: "failed", stage: "scenario", reason: "verdict" };
+  const interruption =
+    failures.find((f) => f.stage !== "cleanup") ?? failures[0];
+  if (interruption) return projectFailure(interruption);
+  if (
+    !rows ||
+    rows.length !== turns.length ||
+    !observedCoverage(caseId, rows) ||
+    !checks?.every((check) => check === "passed")
+  )
+    return {
+      caseId,
+      outcome: "blocked",
+      stage: turns.length ? "scenario" : "setup",
+      reason: "capture-incomplete",
+    };
+  return { caseId, outcome: "passed" };
+}
+
+function projectFailure({
+  caseId,
+  outcome,
+  stage,
+  reason,
+}: CaseFailure): CaseOutcome {
+  return { caseId, outcome, stage, ...(reason && { reason }) };
+}
+
 export async function diagnosticCaseOutcomes(
   ctx: EvalContext,
   run: DiagnosticRun,
   retry: CheckStatus,
 ): Promise<CaseOutcome[]> {
+  if (run.turns.some((turn) => turn.caseId === "failed-summary-retry"))
+    throw new Error("Unexpected retry browser turn.");
   const cases: CaseOutcome[] = [];
   const accountIds = [...ctx.fixtures.values()];
   for (const caseId of requiredCaseIds) {
-    const failure = run.failed.find(
-      (row) => row.caseId === caseId && row.stage !== "cleanup",
-    );
-    if (failure) {
-      cases.push(failure);
-      continue;
-    }
-    const cleanupFailed = run.failed.some(
-      (row) => row.caseId === caseId && row.stage === "cleanup",
-    );
     if (caseId === "failed-summary-retry") {
-      cases.push({
-        caseId,
-        outcome: retry,
-        ...(retry === "passed" ? {} : { stage: "scenario" as const }),
-      });
+      cases.push(caseVerdict({ caseId, retry }));
       continue;
     }
-    const turns = run.turns.filter((row) => row.caseId === caseId);
+    const turns = run.turns.filter((turn) => turn.caseId === caseId);
+    const failures = run.failed.filter((row) => row.caseId === caseId);
     const account = ctx.fixtures.get(caseId);
-    const failedAssertion = hasFailedAssertion(turns);
-    let outcome: CheckStatus = failedAssertion ? "failed" : "blocked";
-    let reason: CaseFailureReason = failedAssertion
-      ? "case-assertion"
-      : "capture-incomplete";
     const uniqueAccount =
       !!account &&
       accountIds.indexOf(account) === accountIds.lastIndexOf(account);
-    if (uniqueAccount && turns.length) {
+    if (!uniqueAccount && !failures.length)
+      failures.push({
+        caseId,
+        outcome: "blocked",
+        stage: "setup",
+        reason: "capture-incomplete",
+      });
+    const rows =
+      uniqueAccount &&
+      turns.length &&
+      !failures.some((f) => f.stage !== "cleanup")
+        ? await collectPromptObservations(
+            { ...ctx, fixtures: new Map([[caseId, account]]) },
+            turns,
+            { includePilot: false },
+          ).catch(() => undefined)
+        : undefined;
+    const outcome = caseVerdict({ caseId, turns, failures, rows });
+    if (rows) {
       try {
-        const rows = await collectPromptObservations(
-          { ...ctx, fixtures: new Map([[caseId, account]]) },
-          turns,
-          { includePilot: false },
-        );
-        const checks = rows.map(evaluateDeterministic);
-        if (checks.includes("failed")) {
-          outcome = "failed";
-          if (!failedAssertion) reason = "verdict";
-        } else if (
-          observedCoverage(caseId, rows) &&
-          checks.every((verdict) => verdict === "passed")
-        )
-          outcome = "passed";
         await ctx.onObservations?.(rows);
       } catch {
-        if (outcome !== "failed") outcome = "blocked";
+        if (outcome.outcome === "passed") {
+          cases.push(caseVerdict({ caseId, turns, failures }));
+          continue;
+        }
       }
     }
-    if (cleanupFailed && outcome !== "failed") outcome = "blocked";
-    cases.push({
-      caseId,
-      outcome,
-      ...(outcome === "passed"
-        ? {}
-        : {
-            stage:
-              outcome === "failed"
-                ? "scenario"
-                : cleanupFailed
-                  ? "cleanup"
-                  : uniqueAccount && turns.length
-                    ? "scenario"
-                    : "setup",
-            reason,
-          }),
-    });
+    cases.push(outcome);
   }
   return cases;
 }
@@ -694,7 +719,7 @@ export async function diagnosticCaseOutcomes(
 export async function checkDiagnosticSuite(
   ctx: EvalContext,
   directory: string,
-) {
+): Promise<{ cases: CaseOutcome[]; cleanupConfirmed: boolean }> {
   const { browserCaseIds, withPrivateBrowser, runDiagnosticScenarios } =
     await loadPromptBrowser();
   if (!validateCaseAssignments([...browserCaseIds, "failed-summary-retry"]))

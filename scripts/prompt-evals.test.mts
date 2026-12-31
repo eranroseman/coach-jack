@@ -14,7 +14,9 @@ import { expect, test, vi } from "vitest";
 import {
   nextCapture,
   reviewedCapture,
-  retryPassed,
+  retryOutcome,
+  caseVerdict,
+  type ScenarioResult,
   collectPromptObservations,
   progressRoute,
   type EvalContext,
@@ -383,12 +385,20 @@ test("acceptance instrumentation is private and leaves the source intact", async
       { cwd: directory, env: { PATH: process.env.PATH }, encoding: "utf8" },
     );
     expect(result.status).toBe(0);
-    expect(retryPassed(directory)).toBe(true);
+    expect(retryOutcome(directory)).toBe("passed");
+    await writeFile(
+      join(staged, "coach.test.ts"),
+      `
+      import { test, expect } from "vitest";
+      test("a failed summary read retries with the saved untimed activity", () => expect(1).toBe(2));
+    `,
+    );
+    expect(retryOutcome(directory)).toBe("failed");
     expect(await readFile("convex/coach.ts", "utf8")).toBe(originalBefore);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
-}, 30000);
+}, 60000);
 
 test("pilot and fresh case requests remain private and bind to exactly one UI turn", async () => {
   const fixtures = new Map(
@@ -822,7 +832,7 @@ test("check-in needs one save, then a separate requested week read and 40 saved 
 });
 
 test("a missing retry test blocks evidence", () => {
-  expect(retryPassed("/nonexistent")).toBe(false);
+  expect(retryOutcome("/nonexistent")).toBe("blocked");
 }, 30000);
 
 test("a read-only turn needs every requested week exactly once and rejects any write tool", () => {
@@ -1274,9 +1284,8 @@ test.each([
 ] as const)(
   "diagnostic teardown after %s (first check %s, cleanup failure %s) leaves the case %s",
   async (failure, firstCheck, badCleanup, expected, reason) => {
-    const { Scenario, runDiagnosticScenarios } = await import(
-      "./prompt-browser.mts"
-    );
+    const { Scenario, runDiagnosticScenarios } =
+      await import("./prompt-browser.mts");
     const { diagnosticCaseOutcomes } = await import("./prompt-evals.mts");
     const record = await import("../e2e/fixtures/record.ts");
     const first = "strength-intake";
@@ -1393,9 +1402,8 @@ test.each([
 );
 
 test("an incomplete setup opens an authenticated cleanup session before another case", async () => {
-  const { Scenario, browserCaseIds, runDiagnosticScenarios } = await import(
-    "./prompt-browser.mts"
-  );
+  const { Scenario, browserCaseIds, runDiagnosticScenarios } =
+    await import("./prompt-browser.mts");
   const record = await import("../e2e/fixtures/record.ts");
   const first = browserCaseIds[0];
   const ctx: EvalContext = {
@@ -1443,9 +1451,8 @@ test("an incomplete setup opens an authenticated cleanup session before another 
 });
 
 test("an observed consent-disclosure violation fails setup and a missing authenticated capture blocks its scenario", async () => {
-  const { Scenario, browserCaseIds, runDiagnosticScenarios } = await import(
-    "./prompt-browser.mts"
-  );
+  const { Scenario, browserCaseIds, runDiagnosticScenarios } =
+    await import("./prompt-browser.mts");
   const { diagnosticCaseOutcomes } = await import("./prompt-evals.mts");
   const record = await import("../e2e/fixtures/record.ts");
   const [first, second] = browserCaseIds;
@@ -1510,9 +1517,8 @@ test("an observed consent-disclosure violation fails setup and a missing authent
 test.each(["missing turn", "incomplete steps"])(
   "a visible completed-save claim fails before review even with %s",
   async (projection) => {
-    const { Scenario, runDiagnosticScenarios } = await import(
-      "./prompt-browser.mts"
-    );
+    const { Scenario, runDiagnosticScenarios } =
+      await import("./prompt-browser.mts");
     const record = await import("../e2e/fixtures/record.ts");
     const caseId = "consent-first-log";
     const ctx: EvalContext = {
@@ -1585,3 +1591,46 @@ test.each(["missing turn", "incomplete steps"])(
     }
   },
 );
+
+test.each(["passed", "failed", "blocked"] as const)(
+  "retry preserves %s",
+  (retry) => {
+    const caseId = "failed-summary-retry";
+    expect(caseVerdict({ caseId, retry })).toMatchObject({
+      caseId,
+      outcome: retry,
+    });
+  },
+);
+
+test("an observed assertion survives missing capture and teardown failure", () => {
+  const caseId = "immediate-danger";
+  const turn = {
+    ...danger(0),
+    recordId: "r",
+    conversationId: "c",
+    turnId: "t",
+    assertions: [false],
+  };
+  const input: ScenarioResult = {
+    caseId,
+    turns: [turn],
+    failures: [{ caseId, stage: "cleanup", outcome: "blocked" }],
+  };
+  expect(caseVerdict(input)).toEqual({
+    caseId,
+    outcome: "failed",
+    stage: "scenario",
+    reason: "case-assertion",
+  });
+  expect(caseVerdict({ ...input, turns: [], failures: [] })).toMatchObject({
+    outcome: "blocked",
+  });
+  expect(
+    caseVerdict({
+      ...input,
+      turns: [{ ...turn, assertions: [true] }],
+      rows: [danger(0)],
+    }),
+  ).toMatchObject({ outcome: "blocked", stage: "cleanup" });
+});
