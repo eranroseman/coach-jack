@@ -63,6 +63,13 @@ export function Consent(props: Props) {
           ? "Review your chat settings"
           : "Your private coaching record"}
       </h2>
+      {!renewing && (
+        <p className="consent-intro">
+          Start with movement, nutrition, sleep, stress, social connection or
+          substance use. You can stay with one topic, skip questions or log an
+          action before talking with Jack.
+        </p>
+      )}
       {renewing && (
         <p className="consent-intro">
           Review the updated model and providers to resume chat. You can still

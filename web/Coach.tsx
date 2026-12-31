@@ -1,3 +1,4 @@
+import { pillars, pillarLabels, type Pillar } from "../convex/domain/actions";
 import { KnowledgeLibrary } from "./KnowledgeLibrary";
 import { LifestyleReview } from "./LifestyleReview";
 import {
@@ -26,13 +27,14 @@ const ProposalCard = lazy(() =>
   })),
 );
 
-const starters = [
-  { label: "Plan my week", message: "Can we make a plan for this week?" },
-  {
-    label: "Talk through a setback",
-    message: "Can you help me get moving after a setback?",
-  },
-];
+const starters: Record<Pillar, string> = {
+  movement: "I'd like to talk about being active.",
+  nutrition: "I'd like to talk about what I eat.",
+  sleep: "I'd like to talk about my sleep.",
+  stress: "I'd like to talk about handling stress.",
+  connection: "I'd like to talk about connecting with people.",
+  substances: "I'd like to talk about reducing risks from substance use.",
+};
 const TRANSCRIPT_PAGE_SIZE = 30;
 
 type Props = {
@@ -272,7 +274,8 @@ function Conversation({
       </div>
       {!latestTurn && consentVersion !== null && (
         <p className="coach-intro">
-          Tell me how you’d like to be more active or what’s getting in the way.
+          Choose a topic or tell me in your own words what matters to you. You
+          can also log an action right away.
         </p>
       )}
       <p className="muted coach-data-note">
@@ -590,13 +593,13 @@ function Conversation({
         >
           {!latestTurn && (
             <div className="coach-starters">
-              {starters.map(({ label, message }) => (
+              {pillars.map((pillar) => (
                 <button
                   type="button"
-                  key={label}
-                  onClick={() => offerStarter(message)}
+                  key={pillar}
+                  onClick={() => offerStarter(starters[pillar])}
                 >
-                  {label}
+                  {pillarLabels[pillar]}
                 </button>
               ))}
             </div>

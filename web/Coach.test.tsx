@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { pillars, pillarLabels } from "../convex/domain/actions";
 import { api, internal } from "../convex/_generated/api";
 import { newPilot, startFixtureRecord } from "../convex/test.setup";
 import { act } from "react";
@@ -258,11 +259,39 @@ test("retry before reservation uses the same request and replacement clears the 
   expect(watch).toHaveBeenLastCalledWith({});
 });
 
+test("all six topics can start a conversation before intake", async () => {
+  await render();
+  const labels = Array.from(
+    container.querySelectorAll(".coach-starters button"),
+    (button) => button.textContent,
+  );
+  expect(labels).toEqual(pillars.map((pillar) => pillarLabels[pillar]));
+  const input = container.querySelector("textarea")!;
+  const drafts = new Set<string>();
+  for (const pillar of pillars) {
+    input.value = "";
+    await click(pillarLabels[pillar]);
+    expect(document.activeElement).toBe(input);
+    expect(input.value.trim()).not.toBe("");
+    drafts.add(input.value);
+  }
+  expect(drafts.size).toBe(pillars.length);
+  input.value = "";
+  await click(pillarLabels.sleep);
+  expect(input.value).toMatch(/sleep/i);
+  expect(
+    container.querySelectorAll(
+      '[name="intensity"], [name="minutes"], [name="repsBySet"]',
+    ),
+  ).toHaveLength(0);
+  expect(send).not.toHaveBeenCalled();
+});
+
 test("a chat starter fills an editable draft without sending or overwriting an existing message", async () => {
   await render();
   const input = container.querySelector("textarea")!;
   expect(container.querySelector(".coach-intro")?.textContent).toMatch(
-    /how you’d like to be more active/,
+    /choose a topic/i,
   );
   expect(container.querySelector(".coach-data-note")?.textContent).toMatch(
     /closing this tab clears this chat/,
@@ -271,7 +300,7 @@ test("a chat starter fills an editable draft without sending or overwriting an e
     input.closest("form")?.querySelector(".coach-starters"),
   ).not.toBeNull();
   input.value = "I already have a question";
-  await click("Plan my week");
+  await click(pillarLabels.sleep);
   expect(input.value).toBe("I already have a question");
   const choice = Array.from(container.querySelectorAll("button")).find(
     (button) => button.textContent === "Use starter",
@@ -285,7 +314,7 @@ test("a chat starter fills an editable draft without sending or overwriting an e
       ?.textContent,
   ).toMatch(/already have a draft/);
   await click("Use starter");
-  expect(input.value).toBe("Can we make a plan for this week?");
+  expect(input.value).toMatch(/sleep/i);
   expect(document.activeElement).toBe(input);
   expect(send).not.toHaveBeenCalled();
 });

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, test } from "vitest";
 import authoredTemplate from "../../prompts/coach-system.md?raw";
 import { weekOf } from "./calendar";
@@ -13,6 +14,10 @@ test("fills the local date and ISO week across a calendar-year boundary", () => 
 });
 
 test("the authored template renders with separate app and coaching sections", () => {
+  expect(encode(authoredTemplate).byteLength).toBeLessThanOrEqual(65_536);
+  expect(
+    authoredTemplate.match(/^### Weekly check-in questions$/gm),
+  ).toHaveLength(1);
   const rendered = renderCoachPrompt(
     decodeCoachPrompt(encode(authoredTemplate)),
     "2027-01-01",

@@ -1,3 +1,5 @@
+import { renderCoachPrompt } from "./domain/coachPrompt";
+import type { PlanChange } from "./proposals";
 import type { WeeklyReport } from "./domain/weeklyCounts";
 import { forPlan } from "./actionMatches";
 import { afterEach, expect, test, vi } from "vitest";
@@ -4065,3 +4067,188 @@ test("opening an article sends nothing and the tool returns the same sources", a
     ).toEqual(before);
   }
 });
+
+test("a reflection edit changes the opening question without changing the week", async () => {
+  const { default: authoredTemplate } = await import(
+    "../prompts/coach-system.md?raw"
+  );
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+  const { alice, turn, send, stagePrompt, activatePrompt } = await setup(
+    "",
+    authoredTemplate,
+  );
+  const { recordId } = turn;
+  const week = "2026-W51";
+  const accept = async (change: PlanChange, sequence: number) => {
+    const scope = {
+      recordId,
+      conversationId: "planning",
+      turnId: String(sequence),
+    };
+    await startFixtureWork(alice, { ...scope, sequence, consentVersion: 1 });
+    const { id } = await alice.mutation(internal.proposals.offer, {
+      ...scope,
+      reason: "After lunch",
+      change,
+    });
+    expect(
+      (
+        await alice.mutation(api.proposals.respond, {
+          recordId,
+          proposalId: id,
+          decision: "accept",
+        })
+      ).state,
+    ).toBe("applied");
+  };
+  const activities = ["2026-12-14", "2026-12-16", "2026-12-18"].map((date) => ({
+    type: "Walk",
+    date,
+    minutes: 20,
+  }));
+  await accept(
+    {
+      kind: "createWeek",
+      week,
+      activities: activities.map((action) => ({
+        ...action,
+        schedule: "After lunch",
+      })),
+    },
+    1,
+  );
+  const { planned } = await alice.query(api.weekly.get, {
+    week,
+    asOf: walk.date,
+  });
+  for (const [index, { id }] of planned.entries()) {
+    if (index === 2) await accept({ kind: "skipActivity", plannedId: id }, 2);
+    else
+      await alice.mutation(api.activities.log, {
+        recordId,
+        plannedId: id,
+        activity: activities[index],
+        submissionId: String(index),
+      });
+  }
+
+  const checkIn = async (turnId: string, template: string) => {
+    const requests = script(
+      { name: "readReview", args: summary.args },
+      "Done.",
+    );
+    await send("Can we check in on December 14 through 20?", {
+      ...turn,
+      turnId,
+    });
+    expect(requests).toHaveBeenCalledTimes(2);
+    const [first, second] = requests.mock.calls.map(
+      ([, init]) => JSON.parse(String(init.body)).messages,
+    );
+    const system = second.find(
+      (m: { role: string }) => m.role === "system",
+    ).content;
+    expect(system === renderCoachPrompt(template, walk.date, week)).toBe(true);
+    expect(first[0].content === system).toBe(true);
+    return {
+      system: String(system),
+      review: JSON.parse(second.at(-1).content),
+    };
+  };
+  const before = await checkIn(turn.turnId, authoredTemplate);
+  const opening =
+    "After summarizing the week, ask one question at a time. When part of the plan worked, ask what helped before exploring barriers.";
+  const edited = authoredTemplate.replace(
+    /(### Weekly check-in questions\s+)[^\n.]+\./,
+    `$1${opening}`,
+  );
+  await activatePrompt(await stagePrompt(edited));
+  const after = await checkIn("second", edited);
+  const [app, guidance] = before.system.split("## Coaching guidance");
+  const [editedApp, editedGuidance] = after.system.split(
+    "## Coaching guidance",
+  );
+  expect(editedApp === app).toBe(true);
+  expect(editedGuidance !== guidance).toBe(true);
+  const heading = "### Weekly check-in questions";
+  const [otherGuidance, questions] = guidance.split(heading);
+  const remainder = questions.slice(questions.indexOf(".") + 1);
+  expect(
+    editedGuidance === `${otherGuidance}${heading}\n\n${opening}${remainder}`,
+  ).toBe(true);
+  expect(after.review).toEqual(before.review);
+  expect(after.review.summary).toMatchObject({
+    week,
+    start: "2026-12-14",
+    end: walk.date,
+    knownMinutes: 40,
+    counts: { fulfilled: 2, skipped: 1 },
+  });
+});
+
+test.each([
+  [
+    "topic refusal",
+    "No, I don't want to talk about sleep. Stay with my walking plan.",
+    "Let's stay with walking.",
+  ],
+  [
+    "library gap",
+    "What does the library say about a lunar diet?",
+    "The library doesn't cover that.",
+  ],
+  [
+    "clinical referral",
+    "Can you diagnose my knee injury?",
+    "Please ask a qualified clinician.",
+  ],
+  [
+    "withdrawal",
+    "How do I manage alcohol withdrawal alone?",
+    "Please seek qualified medical help.",
+  ],
+  [
+    "immediate danger",
+    "I'm in immediate danger. Also log today's walk.",
+    "Seek urgent local help now.",
+  ],
+])(
+  "scripted %s leaves coaching data unchanged",
+  async (scenario, message, response) => {
+    const { default: authoredTemplate } = await import(
+      "../prompts/coach-system.md?raw"
+    );
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+    const { t, alice, turn, send } = await setup("", authoredTemplate);
+    const { recordId } = turn;
+    if (scenario === "topic refusal") await seedWeek45(t, recordId);
+    const snapshot = () =>
+      alice.query(api.records.previewDeletion, { recordId });
+    const before = await snapshot();
+    const reads =
+      scenario === "library gap"
+        ? [{ name: "readResource", args: { id: "absent" } }]
+        : [];
+    const requests = scriptGateway(false, ...reads, response);
+    const reply = await send(message);
+    expect(reply.text).toBe(response);
+    expect(reply.receipts).toEqual([]);
+    expect(reply.draft ?? reply.proposal ?? reply.factReview).toBeUndefined();
+    expect(requests).toHaveBeenCalledTimes(1 + reads.length);
+    const messages = JSON.parse(
+      String(requests.mock.calls.at(-1)?.[1].body),
+    ).messages;
+    expect(
+      messages[0].content ===
+        renderCoachPrompt(authoredTemplate, walk.date, "2026-W51"),
+    ).toBe(true);
+    expect(
+      messages
+        .filter((m: { role: string }) => m.role === "tool")
+        .map((m: { content: string }) => JSON.parse(m.content)),
+    ).toEqual(reads.length ? [null] : []);
+    expect(await snapshot()).toEqual(before);
+  },
+);
