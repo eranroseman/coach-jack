@@ -661,3 +661,32 @@ Use the [scenario table](../specs/2026-12-31-lifestyle-coaching-design.md#accept
 | 18–20 | Saved facts, reviewed answers, refusal and safety                                      | 12, 13, 14        |
 
 Before integration, resolve review findings and record any remaining concerns in a GitHub issue, the spec or a recorded decline. Keep production release and prompt activation separate from implementation.
+
+### Recorded results
+
+The local browser, Convex and SDK checks use fictional records and simulated model replies. The [hosted review guide](../../operations/run-hosted-tests-and-verify-releases.md#six-pillar-coaching-review) records the individual live observations still pending.
+
+| Row | Result  | Evidence                                                                                                                                                                                               |
+| --- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | Pass    | Six isolated pillar paths check field selection, a saved entry and matching Coach and Week progress.                                                                                                   |
+| 2   | Pass    | Both entry routes count one of two lunches and keep private notes in Week.                                                                                                                             |
+| 3   | Pending | The scripted comparison changes only the weekly question and preserves 40 known minutes, two fulfilled and one skipped. An expert still needs to compare the actual opening questions.                 |
+| 4   | Pass    | Separate records verify pre-intake logging and four movement activities with 45 known minutes and one missing duration.                                                                                |
+| 5   | Pass    | Chicago Monday rollover creates one ongoing walking occurrence, stops the bedtime experiment and preserves prior weeks.                                                                                |
+| 6   | Pass    | The call moves to the following week, loses its dated reminder when flexible and returns under the same ID.                                                                                            |
+| 7   | Pass    | Pausing the solo walk stops its postponed reminder and preserves the shared walk and independent weekly invitation.                                                                                    |
+| 8   | Pass    | Total and additional lunch reports count separately. Unknown dates stay unknown. Ambiguous or stale totals require a fresh review.                                                                     |
+| 9   | Pass    | The confirmed shift condition qualifies the fallback. Both dinner actions remain week-only.                                                                                                            |
+| 10  | Pass    | A declined invitation fulfills the invitation. The meetup stays unknown.                                                                                                                               |
+| 11  | Pending | The five-minute attempt and confirmed fallback produce the expected partial and fulfilled statuses and five known minutes. The actual general-guidance reply needs expert review.                      |
+| 12  | Pass    | The untimed strength report fulfills the sets target and a one-set correction makes it partial. The timed attempt stays unknown without adding minutes.                                                |
+| 13  | Pass    | The shared walk counts once. Correction reassesses each match. Removal review names both commitments, and cancellation preserves both.                                                                 |
+| 14  | Pass    | The private history shows only the submitted sleep ratings. Weekly check-ins leave the four-week schedule intact.                                                                                      |
+| 15  | Pending | App and SDK checks keep the chosen focus independent of the rating. Expert review of the actual reply still needs to confirm that Jack follows that choice.                                            |
+| 16  | Pass    | Temporary access applies to the selected rating, conversation and consent generation. Remembered access covers only the chosen past rating until withdrawal.                                           |
+| 17  | Pass    | A two-session browser check observes the rating and echo before withdrawal, then sees neither in a fresh request. The saved entry stays singular. A separate deletion removes the rating from history. |
+| 18  | Pass    | An unapproved fact stays unsaved. Confirmed wording can be corrected or removed in Settings and the earlier wording stays out of fresh model context.                                                  |
+| 19  | Pending | The library opens without chat and the SDK returns the same article and sources. Expert review still needs to compare a live answer with the source.                                                   |
+| 20  | Pending | Scripted cases exercise refusal, the knowledge gap, clinical boundaries, withdrawal and urgent help without unauthorized writes. Expert review still needs to judge actual replies.                    |
+
+The routine rollover worker is bounded. A separate pagination design for unusually large goal and routine collections was deferred to avoid changing the all-goals contract and the atomic time-zone reindex. The browser tests exercise Enter activation. The privacy scenario checks the selected rating and prior echo in the fresh request.
