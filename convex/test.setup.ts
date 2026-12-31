@@ -105,12 +105,9 @@ export async function startFixtureRecord(
 
 export async function startFixtureWork(
   actor: Awaited<ReturnType<typeof newPilot>>["alice"],
-  args: Omit<FunctionArgs<typeof internal.coachTurns.reserve>, "readOnly">,
+  args: FunctionArgs<typeof internal.coachTurns.reserve>,
 ): Promise<FunctionReturnType<typeof internal.coachTurns.reserve>> {
-  const reservation = await actor.mutation(internal.coachTurns.reserve, {
-    ...args,
-    readOnly: true,
-  });
+  const reservation = await actor.mutation(internal.coachTurns.reserve, args);
   if (!("result" in reservation)) {
     const { recordId, conversationId, turnId } = args;
     const turn: Turn = { recordId, conversationId, turnId };

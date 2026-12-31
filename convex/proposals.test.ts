@@ -247,7 +247,6 @@ test("a duplicate running send recovers without another grant", async () => {
     turnId: "second",
     sequence: 2,
     consentVersion: 1,
-    readOnly: true,
   });
   await expect(advance("second")).resolves.toEqual({
     state: "running",
@@ -421,13 +420,40 @@ test("renewal keeps an offer until the next authorized turn in its conversation"
       ...fresh,
       conversationId: "other",
     });
+    await alice.mutation(internal.coachTurns.grantWork, {
+      ...turn,
+      turnId: fresh.turnId,
+      conversationId: "other",
+    });
     await expect(
       alice.query(api.coachTurns.receipt, turn),
     ).resolves.toMatchObject({ proposal });
+    const next = { ...turn, turnId: fresh.turnId };
+    const preview = () =>
+      alice.query(api.records.previewDeletion, { recordId });
+    const before = await preview();
     await alice.mutation(internal.coachTurns.reserve, fresh);
+    expect(await preview()).toEqual(before);
+    await expect(
+      alice.query(api.coachTurns.receipt, turn),
+    ).resolves.toMatchObject({
+      proposal,
+    });
+    await expect(offer(link, next.turnId)).rejects.toThrow("STALE_TURN");
+    await expect(
+      alice.mutation(internal.coachTurns.grantWork, next),
+    ).resolves.toBeNull();
+    expect((await preview()).revision).toBe(before.revision + 1);
+    await expect(
+      alice.mutation(internal.coachTurns.reserve, fresh),
+    ).resolves.toEqual({ state: "running", result: { receipts: [] } });
     await expect(respond(proposal)).resolves.toMatchObject({
       state: "retired",
     });
+    await expect(
+      alice.mutation(internal.coachTurns.grantWork, next),
+    ).rejects.toThrow("TURN_CLOSED");
+    expect((await preview()).revision).toBe(before.revision + 1);
   } finally {
     vi.unstubAllEnvs();
   }

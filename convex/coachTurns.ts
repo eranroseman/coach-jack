@@ -344,7 +344,6 @@ export const reserve = internalMutation({
     consentVersion: v.number(),
     sequence: v.number(),
     reviewSnapshotId: v.optional(v.string()),
-    readOnly: v.optional(v.literal(true)),
   },
   returns: v.union(
     v.object({
@@ -364,7 +363,7 @@ export const reserve = internalMutation({
   ),
   handler: async (
     ctx,
-    { consentVersion, sequence, reviewSnapshotId, readOnly, ...turn },
+    { consentVersion, sequence, reviewSnapshotId, ...turn },
   ) => {
     const { recordId, conversationId, turnId } = turn;
     const record = await requireActiveRecord(ctx, recordId);
@@ -390,7 +389,6 @@ export const reserve = internalMutation({
     if (sequence <= (previous?.sequence ?? 0))
       throw new ConvexError("STALE_TURN");
     const review = previous?.current ? previous : await reviewTurn(ctx, turn);
-    if (!readOnly && review) await retireReview(ctx, record, review);
     const activation = await currentPromptActivation(ctx);
     const prompt =
       activation && sameSelection(activation.selection, selection)
@@ -422,8 +420,8 @@ export const reserve = internalMutation({
       promptRevisionId: prompt?.revisionId,
       consentVersion,
       sequence,
-      current: !readOnly,
-      readOnly,
+      current: false,
+      readOnly: true,
       state: "running",
     });
     // Convex runtime actions can execute for up to 30 minutes.

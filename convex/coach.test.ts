@@ -180,7 +180,45 @@ test.each([
   ).toEqual(before);
 });
 
-test("an unanswered draft expires on reservation and an identical later outing is distinct", async () => {
+test.each(["STALE_TURN", "CONSENT_REQUIRED"])(
+  "a refused grant preserves the earlier draft (%s)",
+  async (reason) => {
+    const { alice, turn } = await setup();
+    await startFixtureWork(alice, { ...turn, sequence: 1, consentVersion: 1 });
+    await alice.mutation(internal.coachTurns.finish, {
+      ...turn,
+      failed: false,
+      draftOffered: true,
+    });
+    const next = { ...turn, turnId: "second" };
+    await alice.mutation(internal.coachTurns.reserve, {
+      ...next,
+      sequence: 2,
+      consentVersion: 1,
+    });
+    if (reason === "STALE_TURN") {
+      await alice.mutation(internal.coachTurns.reserve, {
+        ...turn,
+        turnId: "third",
+        sequence: 3,
+        consentVersion: 1,
+      });
+    } else {
+      vi.stubEnv("COACH_MODEL", "changed-model");
+    }
+    await expect(
+      alice.mutation(internal.coachTurns.grantWork, next),
+    ).rejects.toThrow(reason);
+    await expect(
+      alice.mutation(api.coachTurns.confirmActivities, {
+        ...turn,
+        activities: [walk],
+      }),
+    ).resolves.toEqual([{ activityId: expect.any(String), status: "saved" }]);
+  },
+);
+
+test("a new grant supersedes an unanswered draft and identical later outings stay distinct", async () => {
   const { alice, send, turn } = await setup();
   const save = api.coachTurns.confirmActivities;
   script(log, "Review.", log, "Review.");
@@ -1583,6 +1621,10 @@ test("a newer turn retires the unanswered card and prevents the older final repl
       sequence: 2,
       turnId: "newer",
     });
+    await alice.mutation(internal.coachTurns.grantWork, {
+      ...turn,
+      turnId: "newer",
+    });
     return next(...args);
   });
   await expect(send("Plan a walk")).rejects.toThrow("STALE_TURN");
@@ -2779,6 +2821,13 @@ test("continuations bind the indexed reads and retry only unfinished reads in an
     turnId: "next",
     sequence: 2,
     consentVersion: 1,
+  });
+  await expect(
+    alice.query(internal.coachTurns.continuationAccess, args),
+  ).resolves.toMatchObject({ sequence: 1 });
+  await alice.mutation(internal.coachTurns.grantWork, {
+    ...turn,
+    turnId: "next",
   });
   await expect(resume()).rejects.toThrow("STALE_TURN");
   expect((await alice.query(api.coachTurns.receipt, turn))?.receipts).toEqual(
