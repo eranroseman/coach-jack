@@ -11,6 +11,7 @@ export type CoachEvidence = {
     phase: EvidencePhase,
     status: number,
   ): void;
+  onOperationFailure?(result: object, data: unknown): void;
   onTurn?(
     sequence: number,
     steps: readonly Pick<StepResult<ToolSet>, "toolCalls" | "toolResults">[],

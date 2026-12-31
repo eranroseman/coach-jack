@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import {
   activityDateMarkerSchema,
+  diagnosticMarker,
   successfulMarkerSchema,
 } from "../e2e/fixtures/hostedDiagnostics.ts";
 import { HostedTiming } from "../e2e/fixtures/hostedTiming.ts";
@@ -12,6 +13,24 @@ const spec = (
     typeof assessBrowserCases
   >[0][number]["specs"][number]["tests"][number]["results"]
 ) => ({ title, file: "pilot.spec.ts", tests: [{ results }] });
+
+test("matching failures are diagnostic only", () => {
+  const call = {
+    name: "draftActivities",
+    stepIndex: 1,
+    status: "MATCH_CHANGED",
+  };
+  const marker = { sequence: 1, calls: [call] };
+  expect(diagnosticMarker([marker], 1)).toEqual([call]);
+  expect(successfulMarkerSchema.safeParse(marker).success).toBe(false);
+  expect(activityDateMarkerSchema.safeParse(marker).success).toBe(false);
+  expect(
+    diagnosticMarker(
+      [{ ...marker, calls: [{ ...call, status: "private" }] }],
+      1,
+    ),
+  ).toBe("invalid");
+});
 
 test("only the activity date trace accepts the ambiguous date refusal", () => {
   const call = {

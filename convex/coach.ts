@@ -175,7 +175,7 @@ function coachTools(
         }
         return modelWeek(result);
       },
-      "Read the plan and entries for the week containing a local date. Returns the canonical ISO week.",
+      "Read the plan and entries for the week containing a local date. Returns the canonical ISO week. Read again each turn before matching, including after an entry selection. Use planned[].id and activities[].id for links.",
     ),
     readProgress: operation(
       z.object({

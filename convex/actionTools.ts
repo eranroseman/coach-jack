@@ -3,6 +3,7 @@ import { ConvexError } from "convex/values";
 import { z } from "zod";
 import { internal } from "./_generated/api";
 import type { ActionCtx } from "./_generated/server";
+import { coachToolEvidence } from "./coachToolEvidence";
 import type { DraftState } from "./coach";
 import { COACH_STEP_LIMIT } from "./coachTurns";
 import { pillars } from "./domain/actions";
@@ -84,7 +85,12 @@ const planned = z.object({
     .optional(),
 });
 const plannedAction = planned.transform(combineTimedFields);
-const plannedId = text;
+const plannedId = text.describe(
+  "Copy the exact planned row's id from readWeek in this turn.",
+);
+const activityId = text.describe(
+  "Copy the selected activities row's id from readWeek in this turn. Never send entryLabel or its number.",
+);
 const change = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("createGoal"), words: text, pillar }),
   z.object({
@@ -111,18 +117,22 @@ const change = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("skipActivity"), plannedId }),
   z.object({ kind: z.literal("unskipActivity"), plannedId }),
-  z.object({ kind: z.literal("unlinkActivity"), plannedId, activityId: text }),
+  z.object({ kind: z.literal("unlinkActivity"), plannedId, activityId }),
   z.object({
     kind: z.literal("reconsiderSubstitution"),
     plannedId,
-    activityId: text,
+    activityId,
   }),
   z.object({ kind: z.literal("removePlannedActivity"), plannedId }),
   z.object({
     kind: z.literal("linkActivity"),
     plannedId,
-    activityId: text,
-    basis: z.enum(["attempt", "fallback", "substitution", "shared"]),
+    activityId,
+    basis: z
+      .enum(["attempt", "fallback", "substitution", "shared"])
+      .describe(
+        "For a clear request to link a specific pair, offer the confirmation card now. Use substitution only when explicitly requested.",
+      ),
     replaceActivityId: text.optional(),
   }),
 ]);
@@ -160,8 +170,11 @@ export function operations(state: DraftState) {
             throw new Error("Operation unavailable");
           }
           return await run(input);
-        } catch {
-          return { error: "OPERATION_UNAVAILABLE" };
+        } catch (error) {
+          const result = { error: "OPERATION_UNAVAILABLE" };
+          if (error instanceof ConvexError)
+            coachToolEvidence.onOperationFailure?.(result, error.data);
+          return result;
         }
       },
     });
@@ -242,25 +255,36 @@ export function actionTools(
             .optional(),
           activities: z
             .array(
-              z.object({
-                plannedIds: z
-                  .array(text.transform((id) => id as PlannedId))
-                  .optional(),
-                plannedId: optionalDraftText.transform(
-                  (id) => id as PlannedId | undefined,
+              z
+                .object({
+                  plannedIds: z
+                    .array(plannedId.transform((id) => id as PlannedId))
+                    .optional()
+                    .describe(
+                      "For an explicit ordinary attempt, copy the planned row's id, type and pillar. Omit IDs for unrelated activities. Include shared commitments only when explicitly named.",
+                    ),
+                  plannedId: optionalDraftText
+                    .transform((id) => id as PlannedId | undefined)
+                    .describe("Legacy single ID. Omit when using plannedIds."),
+                  type: text,
+                  pillar: z.enum(pillars).optional(),
+                  date: text.nullable(),
+                  week: text.optional(),
+                  minutes: minutes.nullable().optional(),
+                  repsBySet: z
+                    .array(z.number().int().nonnegative().nullable())
+                    .optional(),
+                  start: optionalDraftText,
+                  intensity: optionalDraftText,
+                  notes: optionalDraftText,
+                })
+                .transform(({ plannedId, ...row }) =>
+                  plannedId &&
+                  row.plannedIds?.length === 1 &&
+                  row.plannedIds[0] === plannedId
+                    ? row
+                    : { ...row, plannedId },
                 ),
-                type: text,
-                pillar: z.enum(pillars).optional(),
-                date: text.nullable(),
-                week: text.optional(),
-                minutes: minutes.nullable().optional(),
-                repsBySet: z
-                  .array(z.number().int().nonnegative().nullable())
-                  .optional(),
-                start: optionalDraftText,
-                intensity: optionalDraftText,
-                notes: optionalDraftText,
-              }),
             )
             .min(1)
             .optional(),

@@ -24,6 +24,12 @@ const callSchema = z.object({
   status: z.enum([
     "ok",
     "unavailable",
+    "MATCH_CHANGED",
+    "INVALID_ACTIVITY",
+    "INVALID_PLANNED_ACTIVITY",
+    "INCOMPATIBLE_LINK",
+    "STALE_ACTIVITY_LINK",
+    "SUBSTITUTION_DECLINED",
     "ambiguous_activity_date",
     "invalid_continuation",
     "invalid_call",

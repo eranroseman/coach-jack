@@ -1894,6 +1894,52 @@ test("a valid turn ID in another conversation grants no tool access", async () =
   ).rejects.toThrow("ACTIVE_RECORD_REQUIRED");
 });
 
+test.each(["same", "conflict", "duplicate", "multiple", "mismatch"])(
+  "planned ID aliases in a mixed draft: %s",
+  async (variant) => {
+    const { t, turn, send, alice } = await setup();
+    const { fridayId, mondayId } = await seedWeek45(t, turn.recordId);
+    const read = () =>
+      alice.query(api.weekly.get, { ...summary.args, asOf: walk.date });
+    const before = await read();
+    const attempt = {
+      ...walk,
+      date: "2026-12-18",
+      minutes: 10,
+      type: variant === "mismatch" ? "Indoor walk" : "Walk",
+      plannedId: variant === "conflict" ? mondayId : fridayId,
+      plannedIds:
+        variant === "duplicate"
+          ? [fridayId, fridayId]
+          : variant === "multiple"
+            ? [fridayId, mondayId]
+            : [fridayId],
+    };
+    const dance = { type: "Dance", date: attempt.date, minutes: 15 };
+    script(
+      summary,
+      { name: log.name, args: { activities: [dance, attempt] } },
+      "Review.",
+    );
+    const reply = await send("Draft Friday's dance and planned walk attempt.");
+    expect(await read()).toEqual(before);
+    if (variant !== "same") {
+      expect(reply.draft).toBeUndefined();
+      return;
+    }
+    expect(reply.draft?.activities).toMatchObject([
+      dance,
+      {
+        type: "Walk",
+        minutes: 10,
+        matches: [{ plannedId: fridayId, decision: { basis: "attempt" } }],
+      },
+    ]);
+    expect(reply.draft!.activities[0]).not.toHaveProperty("matches");
+    expect(reply.draft!.activities[1]).not.toHaveProperty("match");
+  },
+);
+
 test("an explicitly named planned attempt links on review confirmation", async () => {
   const { t, turn, send, alice } = await setup();
   const { fridayId } = await seedWeek45(t, turn.recordId);

@@ -7,6 +7,7 @@ import { coachToolEvidence as pilotToolEvidence } from "./pilotToolEvidence";
 export const coachToolEvidence: CoachEvidence = {
   onGatewayStart: pilotToolEvidence.onGatewayStart,
   onGatewayFailure: pilotToolEvidence.onGatewayFailure,
+  onOperationFailure: pilotToolEvidence.onOperationFailure,
   onTurn: pilotToolEvidence.onTurn,
   onReserve: expectTurn,
   captureOptions(ctx, turn, phase) {

@@ -1,7 +1,19 @@
 import { z } from "zod";
 import type { CoachEvidence } from "./coachEvidenceTypes";
 
+// Keep the category out of gateway results and correlate by object identity.
+const failureCategory = z.enum([
+  "MATCH_CHANGED",
+  "INVALID_ACTIVITY",
+  "INVALID_PLANNED_ACTIVITY",
+  "INCOMPATIBLE_LINK",
+  "STALE_ACTIVITY_LINK",
+  "SUBSTITUTION_DECLINED",
+]);
+const failures = new WeakMap<object, z.infer<typeof failureCategory>>();
+
 type Status =
+  | z.infer<typeof failureCategory>
   | "ok"
   | "unavailable"
   | "ambiguous_activity_date"
@@ -15,7 +27,7 @@ function resultStatus(output: unknown): Status {
     return "ok";
   switch (output.error) {
     case "OPERATION_UNAVAILABLE":
-      return "unavailable";
+      return failures.get(output) ?? "unavailable";
     case "AMBIGUOUS_ACTIVITY_DATE":
       return "ambiguous_activity_date";
     case "INVALID_CONTINUATION":
@@ -83,6 +95,14 @@ export const coachToolEvidence: CoachEvidence = {
     console.log(
       `COACH_ACCEPTANCE_GATEWAY_FAILURE ${JSON.stringify({ sequence, phase, status })}`,
     );
+  },
+  onOperationFailure(result, data) {
+    const code =
+      typeof data === "object" && data !== null && "code" in data
+        ? data.code
+        : data;
+    const category = failureCategory.safeParse(code).data;
+    if (category) failures.set(result, category);
   },
   onTurn(sequence, steps, toolNames) {
     const resultStatuses = new Map<string, Status>();

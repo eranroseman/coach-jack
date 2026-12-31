@@ -297,6 +297,52 @@ test("an interrupted coaching turn keeps one partial capture until purge", async
   expect(await read()).toEqual([]);
 });
 
+test("a match failure exposes only its category to staged diagnostics", async () => {
+  const { t, alice, aliceRecord, args } = await fixture();
+  const { seedWeek45 } = await import("./weekFixtures");
+  const { fridayId } = await seedWeek45(t, aliceRecord);
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(
+      completion(1, {
+        name: "beginCoachWork",
+        input: { kind: "activityReport" },
+      }),
+    )
+    .mockResolvedValueOnce(
+      completion(2, {
+        name: "draftActivities",
+        input: {
+          activities: [
+            {
+              type: "private-fixture-sentinel",
+              date: "2026-12-18",
+              plannedIds: [fridayId],
+            },
+          ],
+        },
+      }),
+    )
+    .mockResolvedValueOnce(completion(3));
+  vi.stubGlobal("fetch", fetch);
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  try {
+    await alice.action(api.coach.sendTurn, { ...args, recordId: aliceRecord });
+    const messages = JSON.parse(fetch.mock.calls[2][1].body).messages;
+    expect(JSON.parse(messages.at(-1).content)).toEqual({
+      error: "OPERATION_UNAVAILABLE",
+    });
+    expect(log.mock.calls).toContainEqual([
+      `COACH_ACCEPTANCE_TOOLS ${JSON.stringify({ sequence: 1, calls: [{ stepIndex: 0, name: "draftActivities", status: "MATCH_CHANGED" }] })}`,
+    ]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(
+      "private-fixture-sentinel",
+    );
+  } finally {
+    log.mockRestore();
+  }
+});
+
 test("a malformed draft call is visible after correction and writes no activity", async () => {
   const { t, alice, aliceId, aliceRecord, args, evidence } = await fixture();
   const activity = {
