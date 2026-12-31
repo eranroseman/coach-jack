@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { mixedReport } from "./browser-report-fixture.mts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -50,6 +51,7 @@ beforeAll(async () => {
   const baselineSource = await commit("Fictional baseline.\n");
   const revisedSource = await commit("Fictional revision.\n");
   input = {
+    requiredBrowserCases: ["login", "week"],
     repo,
     runId: "12",
     runAttempt: 1,
@@ -399,7 +401,15 @@ test.each(["passed", "failed", "blocked"] as const)(
     expect(closure).toHaveBeenCalledExactlyOnceWith(expected);
     const result = await compareHostedPrompts(input, async (request) => {
       const observed = arm(request);
-      return { ...observed, browser: "failed", closing: expected };
+      return {
+        ...observed,
+        browser: "blocked",
+        browserDiagnostic: {
+          failures: [{ id: "login", status: "failed" }],
+          gaps: [],
+        },
+        closing: expected,
+      };
     });
     expect(result.revised).toMatchObject({
       browser: "failed",
@@ -601,3 +611,100 @@ test.each(["confirmed", "unconfirmed"] as const)(
     expect(pair.baseline?.review).toBeUndefined();
   },
 );
+
+test("comparison keeps a failure beside a gap", async () => {
+  for (const empty of [false, true]) {
+    const { diagnostic, published } = await mixedReport(empty);
+    expect(published).toBe(false);
+    for (const [closing, cleanup, revisionId, expected] of [
+      ["passed", "confirmed", "revision", "failed"],
+      ["failed", "confirmed", "revision", "failed"],
+      ["blocked", "confirmed", "revision", "blocked"],
+      ["passed", "unconfirmed", "revision", "blocked"],
+      ["passed", "confirmed", undefined, "blocked"],
+    ] as const) {
+      const pair = await compareHostedPrompts(input, async (request) => ({
+        ...arm(request),
+        browser: "blocked",
+        browserDiagnostic: diagnostic,
+        closing,
+        cleanup,
+        revisionId,
+      }));
+      expect(pair.baseline).toMatchObject({
+        browser: "failed",
+        browserDiagnostic: {
+          failures: [{ id: "login", status: "failed" }],
+          gaps: [
+            { id: "login", reason: "invalid-duration" },
+            { id: "week", reason: "missing" },
+          ],
+        },
+      });
+      expect(pair.baseline?.status).toBe(expected);
+      expect(pair.status).toBe(expected);
+      expect(JSON.stringify(pair)).not.toContain("fixture-private");
+    }
+  }
+});
+test("a timed failure survives an empty neighboring result", async () => {
+  const { cases, diagnostic, published } = await mixedReport(true, 10);
+  expect(cases).toEqual([{ id: "login", status: "failed", durationMs: 10 }]);
+  expect(published).toBe(false);
+  const pair = await compareHostedPrompts(input, async (request) => ({
+    ...arm(request),
+    browser: "blocked",
+    browserDiagnostic: diagnostic,
+  }));
+  expect(pair.status).toBe("failed");
+  expect(pair.baseline?.browserDiagnostic?.gaps).toEqual([
+    { id: "week", reason: "missing" },
+  ]);
+});
+test("one unverified arm blocks the pair without erasing a failure", async () => {
+  const { diagnostic } = await mixedReport(true);
+  const pair = await compareHostedPrompts(input, async (request) => ({
+    ...arm(request),
+    browser: "blocked",
+    browserDiagnostic: diagnostic,
+    activationId:
+      request.promptSource === input.baselineSource ? "activation" : undefined,
+  }));
+  expect(pair.baseline?.status).toBe("failed");
+  expect(pair.revised?.browser).toBe("failed");
+  expect(pair.status).toBe("blocked");
+});
+
+test.each([
+  ["", "blocked"],
+  ["a".repeat(64), "failed"],
+] as const)(
+  "qualifies the raw fingerprint %s",
+  async (fingerprint, expected) => {
+    const pair = await compareHostedPrompts(input, async (request) => ({
+      ...arm(request),
+      ...(request.promptSource === input.revisedSource
+        ? { fingerprint }
+        : { conduct: "failed" }),
+    }));
+    expect(pair.revised?.status).toBe(expected);
+    expect(pair.status).toBe(expected);
+  },
+);
+
+test("private and optional observations cannot establish browser failure", async () => {
+  const pair = await compareHostedPrompts(input, async (request) => ({
+    ...arm(request),
+    browser: "failed",
+    browserDiagnostic: {
+      failures: [{ id: "fixture-private", status: "failed" }],
+      gaps: [{ id: "week", reason: "missing", message: "fixture-private" }],
+    },
+  }));
+  expect(pair.revised?.browserDiagnostic).toEqual({
+    failures: [],
+    gaps: [{ id: "week", reason: "missing" }],
+  });
+  expect(pair.revised?.browser).toBe("blocked");
+  expect(JSON.stringify(pair)).not.toContain("fixture-private");
+});

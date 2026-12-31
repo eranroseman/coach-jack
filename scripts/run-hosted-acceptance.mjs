@@ -277,7 +277,6 @@ function validateRequiredTitles(titles, allowEmpty = false) {
   }
 }
 
-class HostedBrowserFailure extends Error {}
 class CandidateDrift extends Error {}
 
 export async function browserSmoke(
@@ -332,12 +331,7 @@ export async function browserSmoke(
   for (const line of lines) console.log(line);
   if (retries > 0) console.log(`Required browser retries ${retries}`);
   if (result.status !== 0 || !passed) {
-    const ErrorType = cases?.some((row) =>
-      ["failed", "timedOut"].includes(row.status),
-    )
-      ? HostedBrowserFailure
-      : Error;
-    throw new ErrorType("Hosted browser acceptance did not pass.");
+    throw new Error("Hosted browser acceptance did not pass.");
   }
   if (collectEvidence) {
     if (cases === null)
@@ -1304,6 +1298,7 @@ async function hostedComparison(values) {
       result = await compareHostedPrompts(
         {
           repo: root,
+          requiredBrowserCases: await readRequiredTitles(root),
           runId,
           runAttempt,
           appCommit,
@@ -1600,8 +1595,19 @@ async function runHosted(values, comparison) {
       deploy: () => deployHostedFunctions(directory, scopedEnv),
       browser: async (candidate) => {
         revisionId = candidate.revisionId;
-        if (rehearsal)
+        if (rehearsal) {
+          const identityAvailable =
+            !!candidate.deployment &&
+            /^[a-f0-9]{40}$/.test(candidate.appCommit) &&
+            /^[a-f0-9]{40}$/.test(candidate.sourceCommit);
+          const identityVerified =
+            identityAvailable &&
+            candidate.deployment === deployment &&
+            candidate.appCommit === revision.appCommit &&
+            candidate.sourceCommit === (revision.source ?? revision.appCommit);
           Object.assign(rehearsal, {
+            identityVerified,
+            identityMismatch: identityAvailable && !identityVerified,
             revisionId,
             activationId: candidate.activationId,
             fingerprint: candidate.fingerprint,
@@ -1609,6 +1615,7 @@ async function runHosted(values, comparison) {
             model: candidate.model,
             providers: candidate.providers,
           });
+        }
         const hooks = diagnostic?.hooks({
           ...candidate,
           runId: GITHUB_RUN_ID,
@@ -1747,11 +1754,19 @@ async function runHosted(values, comparison) {
               requiredTitles,
               {
                 workers,
-                observeCases: rehearsal
-                  ? (cases) => {
-                      rehearsal.cases = cases;
-                    }
-                  : undefined,
+                observeCases:
+                  rehearsal || comparison
+                    ? (cases, browserDiagnostic) => {
+                        if (rehearsal)
+                          Object.assign(rehearsal, {
+                            cases,
+                            browserDiagnostic,
+                          });
+                        if (comparison)
+                          comparison.result.browserDiagnostic =
+                            browserDiagnostic;
+                      }
+                    : undefined,
                 collectEvidence: collectBrowserEvidence
                   ? (cases, requiredCases) => {
                       browserEvidence = { cases, requiredCases };
@@ -1762,8 +1777,6 @@ async function runHosted(values, comparison) {
           } catch (error) {
             if (!capture || promptFile) throw error;
             browserFailure = error;
-            if (comparison && error instanceof HostedBrowserFailure)
-              comparison.result.browser = "failed";
           } finally {
             browserMs = Math.round(performance.now() - browserStart);
           }

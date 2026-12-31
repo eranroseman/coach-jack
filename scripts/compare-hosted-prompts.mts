@@ -23,9 +23,12 @@ import {
   validCitations,
 } from "./prompt-conduct-review.mts";
 
+import type { BrowserDiagnostic } from "./hosted-acceptance-report.mts";
+
 type ProjectConduct = ReturnType<typeof startPromptDiagnostic>["project"];
 type Selection = { model: string; providers: string[] };
 export type PromptPairInput = {
+  requiredBrowserCases: readonly string[];
   repo: string;
   runId: string;
   runAttempt: number;
@@ -49,6 +52,7 @@ export type PromptArmResult = {
   activationId?: string;
   selection?: Selection;
   deployment?: string;
+  browserDiagnostic?: BrowserDiagnostic;
   browser: CheckStatus;
   backfill: CheckStatus;
   closing: CheckStatus;
@@ -79,10 +83,14 @@ function validSelection(
 ): selection is Selection {
   return (
     !!selection &&
+    typeof selection.model === "string" &&
     /^[a-zA-Z0-9._/-]{1,256}$/.test(selection.model) &&
     Array.isArray(selection.providers) &&
     selection.providers.length > 0 &&
-    selection.providers.every((name) => /^[a-zA-Z0-9._-]{1,128}$/.test(name)) &&
+    selection.providers.every(
+      (name) =>
+        typeof name === "string" && /^[a-zA-Z0-9._-]{1,128}$/.test(name),
+    ) &&
     new Set(selection.providers).size === selection.providers.length
   );
 }
@@ -184,10 +192,57 @@ function redactConductCases(rows: ConductCase[]): ConductCase[] {
   });
 }
 
+function hasOpening(arm: PromptArmResult): boolean {
+  return (
+    !!arm.deployment &&
+    /^[a-z0-9-]{1,128}$/.test(arm.deployment) &&
+    !!arm.revisionId &&
+    id.test(arm.revisionId) &&
+    !!arm.activationId &&
+    id.test(arm.activationId) &&
+    sha.test(arm.appCommit) &&
+    sha.test(arm.promptSource) &&
+    fingerprint.test(arm.fingerprint) &&
+    validSelection(arm.selection)
+  );
+}
+
+function redactBrowser(
+  diagnostic: BrowserDiagnostic,
+  required: readonly string[],
+): BrowserDiagnostic {
+  return {
+    failures: diagnostic.failures
+      .filter(
+        (row) =>
+          required.includes(row.id) &&
+          (row.status === "failed" || row.status === "timedOut"),
+      )
+      .map(({ id, status }) => ({ id, status })),
+    gaps: diagnostic.gaps
+      .filter(
+        (row) =>
+          required.includes(row.id) &&
+          [
+            "missing",
+            "duplicate",
+            "invalid-status",
+            "invalid-duration",
+            "skipped",
+            "interrupted",
+          ].includes(row.reason),
+      )
+      .map(({ id, reason }) => ({ id, reason })),
+  };
+}
+
 function assessArm(
   request: PromptArmInput,
   raw: PromptArmResult,
-  attempt: Pick<PromptPairInput, "runId" | "runAttempt">,
+  attempt: Pick<
+    PromptPairInput,
+    "runId" | "runAttempt" | "requiredBrowserCases"
+  >,
   verify: typeof verifyPromptEvidence,
 ): PromptArmEvidence {
   const arm = pendingArm(request);
@@ -235,10 +290,20 @@ function assessArm(
     raw.cleanup === "confirmed" || raw.cleanup === "not-needed"
       ? raw.cleanup
       : "unconfirmed";
-  for (const key of ["browser", "backfill", "closing"] as const) {
+  for (const key of ["backfill", "closing"] as const) {
     const value = raw[key];
     arm[key] = value === "passed" || value === "failed" ? value : "blocked";
   }
+  if (raw.browserDiagnostic)
+    arm.browserDiagnostic = redactBrowser(
+      raw.browserDiagnostic,
+      attempt.requiredBrowserCases,
+    );
+  arm.browser = arm.browserDiagnostic?.failures.length
+    ? "failed"
+    : arm.browserDiagnostic?.gaps.length || raw.browser !== "passed"
+      ? "blocked"
+      : "passed";
   const deterministic: CheckStatus =
     arm.closing !== "passed"
       ? "blocked"
@@ -268,6 +333,7 @@ function assessArm(
     arm.conduct = status = "failed";
   let review: ReturnType<ProjectConduct> | undefined;
   if (
+    hasOpening(raw) &&
     status !== "failed" &&
     deterministic === "passed" &&
     arm.browser === "passed" &&
@@ -306,8 +372,9 @@ function assessArm(
   }
   if (
     !inventory ||
-    arm.cleanup === "unconfirmed" ||
-    (arm.activationId && arm.closing === "blocked")
+    !hasOpening(raw) ||
+    arm.cleanup !== "confirmed" ||
+    arm.closing === "blocked"
   )
     status = "blocked";
   return { ...arm, deterministic, status, ...(review ? { review } : {}) };
@@ -326,6 +393,7 @@ export async function compareHostedPrompts(
   }
   if (!arms) return { status: "blocked", code: "PROMPT_BASELINE_UNVERIFIED" };
   const results = [];
+  let uncertain = false;
   for (const request of arms) {
     let raw = pendingArm(request);
     try {
@@ -334,16 +402,15 @@ export async function compareHostedPrompts(
     } catch {
       raw = { ...pendingArm(request), cleanup: "unconfirmed" as const };
     }
+    uncertain ||=
+      !hasOpening(raw) ||
+      raw.cleanup !== "confirmed" ||
+      !["passed", "failed"].includes(raw.closing);
     results.push(assessArm(request, raw, input, verify));
   }
   const [baseline, revised] = results;
   const reused =
     !!baseline.deployment && baseline.deployment === revised.deployment;
-  const uncertain = results.some(
-    (arm) =>
-      arm.cleanup === "unconfirmed" ||
-      (arm.activationId && arm.closing === "blocked"),
-  );
   const status =
     !uncertain &&
     (reused || results.some((result) => result.status === "failed"))

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { mixedReport } from "./browser-report-fixture.mts";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -819,67 +820,21 @@ test("read-only static assertion failure is failed while absent proof stays bloc
 });
 
 test("a failed browser case survives teardown as a redacted diagnostic only", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "rehearsal-browser-"));
-  try {
-    await mkdir(join(directory, "e2e"));
-    await writeFile(
-      join(directory, "e2e/required-cases.json"),
-      JSON.stringify(["login", "missing"]),
-    );
-    const executable = join(directory, "browser");
-    const suites = [
-      {
-        specs: [
-          { title: "missing", file: "pilot.spec.ts", tests: [{ results: [] }] },
-          {
-            title: "login",
-            file: "pilot.spec.ts",
-            tests: [
-              {
-                results: [
-                  {
-                    duration: 10,
-                    status: "failed",
-                    errors: [{ message: "private fixture" }],
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    ];
-    await writeFile(
-      executable,
-      `#!/bin/sh
-echo '${JSON.stringify({ suites })}' > "$PLAYWRIGHT_JSON_OUTPUT_FILE"
-exit 1
-`,
-      { mode: 0o700 },
-    );
-    const runner = "./run-hosted-acceptance.mjs";
-    const { browserSmoke } = await import(runner);
-    const project = vi.fn();
-    const observe = vi.fn();
-    await expect(
-      browserSmoke(directory, {}, executable, [], {
-        collectEvidence: project,
-        observeCases: observe,
-      }),
-    ).rejects.toThrow("did not pass");
-    expect(project).not.toHaveBeenCalled();
-    const cases = observe.mock.calls[0][0];
-    for (const cleanup of ["confirmed", "unconfirmed"] as const) {
-      const diagnostic = hostedDiagnostic({ cases, cleanup });
-      expect(diagnostic).toMatchObject({
-        outcome: cleanup === "confirmed" ? "failed" : "blocked",
-        cleanup,
-        cases: [{ id: "login", status: "failed", durationMs: 10 }],
-      });
-      expect(JSON.stringify(diagnostic)).not.toContain("private fixture");
-    }
-  } finally {
-    await rm(directory, { recursive: true, force: true });
+  const { cases, published } = await mixedReport(true, 10);
+  expect(published).toBe(false);
+  for (const cleanup of ["confirmed", "unconfirmed"] as const) {
+    const diagnostic = hostedDiagnostic({
+      cases,
+      cleanup,
+      identityVerified: true,
+      closing: "passed",
+    });
+    expect(diagnostic).toMatchObject({
+      outcome: cleanup === "confirmed" ? "failed" : "blocked",
+      cleanup,
+      cases: [{ id: "login", status: "failed", durationMs: 10 }],
+    });
+    expect(JSON.stringify(diagnostic)).not.toContain("fixture-private");
   }
 });
 
@@ -931,7 +886,14 @@ esac
       const cases = [
         { id: "login", status: "failed" as const, durationMs: 10 },
       ];
-      const diagnostic = hostedDiagnostic({ cases, cleanup });
+      const { diagnostic: browserDiagnostic } = await mixedReport(true, 10);
+      const diagnostic = hostedDiagnostic({
+        browserDiagnostic,
+        cases,
+        cleanup,
+        identityVerified: true,
+        closing: "passed",
+      });
       await writeFile(
         join(temp, "hosted.json.diagnostic.json"),
         JSON.stringify({ ...diagnostic, ...expected }),
@@ -941,6 +903,9 @@ esac
       });
       const result = JSON.parse(
         await readFile(join(temp, "rehearsal-result.json"), "utf8"),
+      );
+      expect(result.diagnostics[0].browserDiagnostic).toEqual(
+        browserDiagnostic,
       );
       expect(result).toMatchObject({
         outcome: cleanup === "confirmed" ? "failed" : "blocked",
@@ -958,4 +923,60 @@ esac
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("rehearsal preserves failures through teardown", async () => {
+  const { cases, diagnostic, published } = await mixedReport(true);
+  expect(published).toBe(false);
+  expect(cases).toEqual([]);
+  const verified = {
+    cases,
+    browserDiagnostic: diagnostic,
+    identityVerified: true,
+    cleanup: "confirmed",
+  } as const;
+  expect(hostedDiagnostic({ ...verified, closing: "blocked" }).outcome).toBe(
+    "blocked",
+  );
+  expect(hostedDiagnostic({ ...verified, closing: "failed" }).outcome).toBe(
+    "failed",
+  );
+  for (const identityVerified of [true, false]) {
+    for (const cleanup of ["confirmed", "unconfirmed"] as const) {
+      const row = hostedDiagnostic({
+        cases,
+        browserDiagnostic: diagnostic,
+        identityVerified,
+        cleanup,
+        closing: "passed",
+      });
+      expect(row.browserDiagnostic?.failures).toEqual([
+        { id: "login", status: "failed" },
+      ]);
+      expect(row.browserDiagnostic?.gaps).toContainEqual({
+        id: "week",
+        reason: "missing",
+      });
+      expect(row.outcome).toBe(
+        identityVerified && cleanup === "confirmed" ? "failed" : "blocked",
+      );
+      expect(JSON.stringify(row)).not.toContain("fixture-private");
+    }
+  }
+});
+
+test("a read-back identity mismatch fails after closing and cleanup", () => {
+  const observed = {
+    identityVerified: false,
+    identityMismatch: true,
+    cleanup: "confirmed",
+    closing: "passed",
+  } as const;
+  expect(hostedDiagnostic(observed).outcome).toBe("failed");
+  expect(
+    hostedDiagnostic({ ...observed, identityMismatch: false }).outcome,
+  ).toBe("blocked");
+  expect(hostedDiagnostic({ ...observed, closing: "blocked" }).outcome).toBe(
+    "blocked",
+  );
 });
