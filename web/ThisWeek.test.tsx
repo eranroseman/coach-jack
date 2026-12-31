@@ -1097,3 +1097,90 @@ test("Week explains that a timed strength attempt needs repetition counts", () =
   expect(html).toContain("Repetition counts incomplete");
   expect(html).not.toContain("Logged without a duration");
 });
+
+test.each(["Back", "Save", "Save after midnight", "Keep single draft"])(
+  "weekly count closes on Sunday without losing Monday or a real single entry · %s",
+  async (mode) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-21T05:59:59Z"));
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const confirm = vi.fn().mockReturnValue(false);
+    vi.stubGlobal("confirm", confirm);
+    useQuery.mockReturnValue(empty);
+    query.mockResolvedValue({
+      known: 0,
+      basis: { week: empty.week, version: 0 },
+      items: [
+        {
+          type: "Walk",
+          date: null,
+          week: empty.week,
+          pillar: "movement",
+          matches: [],
+        },
+      ],
+      choices: [],
+    });
+    const save = vi
+      .fn()
+      .mockResolvedValue([{ status: "saved", activityId: "a" }]);
+    useMutation.mockReturnValue(save);
+    const click = (name: string) =>
+      act(async () =>
+        [...container.querySelectorAll("button")]
+          .find(
+            (b) =>
+              !b.closest("[hidden]") &&
+              (b.getAttribute("aria-label") ?? b.textContent) === name,
+          )!
+          .click(),
+      );
+    const input = (name: string) =>
+      container.querySelector<HTMLInputElement>(
+        `#week-activity-log input[name="${name}"]`,
+      )!;
+    const fill = (name: string, value: string) =>
+      act(async () => {
+        input(name).value = value;
+        input(name).dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    try {
+      await act(async () =>
+        root.render(
+          <ThisWeek recordId={recordId} timeZone="America/Chicago" />,
+        ),
+      );
+      if (mode === "Keep single draft") await fill("type", "Lunch");
+      await click("Log a weekly count");
+      const overnight = mode === "Save after midnight";
+      await fill("countType", "Walk");
+      if (mode !== "Back") {
+        await fill("count", "1");
+        await click("Review count");
+        if (overnight) await act(async () => vi.advanceTimersByTime(1000));
+        await click("Save activity");
+        expect(container.textContent).toContain("Walk saved");
+        expect(save.mock.calls[0][0].basis.week).toBe(empty.week);
+        expect(save).toHaveBeenCalledOnce();
+      }
+      if (!overnight && mode !== "Save") await click("Back to single entry");
+      await act(async () => vi.advanceTimersByTime(1000));
+      const keep = mode === "Keep single draft";
+      expect(useQuery.mock.calls.at(-1)?.[1]).toEqual({
+        recordId,
+        week: keep ? empty.week : "2026-W52",
+        asOf: "2026-12-21",
+      });
+      if (keep) expect(input("type").value).toBe("Lunch");
+      await click("Previous week");
+      expect(confirm).toHaveBeenCalledTimes(keep ? 1 : 0);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  },
+);

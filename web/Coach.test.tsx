@@ -2106,3 +2106,63 @@ test("Coach recalculates a changed count without automatically confirming it", a
   await click("Save activity");
   expect(confirm.mock.calls[1][0]).toMatchObject({ basis, activities: [item] });
 });
+
+test("same-name flexible commitments show their own pillar and frequency before selection", async () => {
+  const week = "2026-W51";
+  const row = {
+    type: "Walk",
+    pillar: "movement",
+    week,
+    date: null,
+    matches: [],
+  };
+  const planned = {
+    type: "Check in",
+    date: null,
+    schedule: "",
+    criteria: { kind: "done" },
+    goalIds: [],
+  };
+  send.mockResolvedValueOnce({
+    text: "Review.",
+    receipts: [],
+    draft: {
+      basis: { week, version: 1 },
+      activities: [row],
+      reads: [],
+      choices: [
+        {
+          plannedId: "stress",
+          version: 1,
+          planned: { ...planned, pillar: "stress", times: 2 },
+        },
+        {
+          plannedId: "friend",
+          version: 2,
+          planned: { ...planned, pillar: "connection", times: 3 },
+        },
+      ],
+    },
+  });
+  confirm.mockResolvedValueOnce([saved]);
+  await render();
+  await submit();
+  const matches =
+    editor()!.querySelectorAll<HTMLInputElement>('[name="match"]');
+  expect(matches[0].closest("label")!.textContent).toContain(
+    "Stress management · 2 times",
+  );
+  expect(matches[1].closest("label")!.textContent).toContain(
+    "Positive social connection · 3 times",
+  );
+  await updateView(() => matches[1].click());
+  expect(matches[0].checked).toBe(false);
+  await click("Save activity");
+  expect(confirm.mock.calls[0][0].activities[0].matches).toMatchObject([
+    {
+      plannedId: "friend",
+      version: 2,
+      decision: { basis: "shared", targetPillar: "connection" },
+    },
+  ]);
+});

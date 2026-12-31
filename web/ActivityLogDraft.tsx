@@ -1,5 +1,6 @@
 import { matchFor } from "../convex/domain/weeklyCounts";
 import { weekBounds } from "../convex/domain/isoCalendar";
+import { pillarLabels } from "./formatSchedule";
 import { ActionFields } from "./ActionFields";
 import { describeCriteria } from "../convex/domain/actions";
 import type { FunctionReturnType } from "convex/server";
@@ -238,6 +239,8 @@ export function ActivityLogDraft({
                       : "Match"}{" "}
                     {[
                       plan.type,
+                      pillarLabels[plan.pillar],
+                      plan.times === 1 ? "Once" : `${plan.times} times`,
                       plan.date,
                       plan.localTime,
                       plan.schedule,

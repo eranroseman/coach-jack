@@ -18,6 +18,7 @@ type Draft = NonNullable<
 >;
 export type WeeklyLogging = {
   week: string;
+  onDraftChange?: (dirty: boolean) => void;
   review: (report: WeeklyReport) => Promise<Review>;
   saveBatch: (
     input: Save,
@@ -40,6 +41,7 @@ export function WeeklyCountForm({
   const [pending, setPending] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const [results, setResults] = useState<{ id: string; label: string }[]>([]);
+  const countForm = useRef<HTMLFormElement>(null);
   const submission = useRef<Save | undefined>(undefined);
   const busy = useRef(false);
   const { week } = weekly;
@@ -92,13 +94,15 @@ export function WeeklyCountForm({
       setResults(
         saved.map(({ activityId, status }, index) => ({
           id: activityId,
-          label: `${input.items[index].type} ${status}`,
+          label: `${input.items[index].type} ${status} · ${formatWeek(week)}`,
         })),
       );
       setDraft(undefined);
       setNotice("");
       setUncertain(false);
       submission.current = undefined;
+      countForm.current?.reset();
+      weekly.onDraftChange?.(false);
     } catch (error) {
       if (!(error instanceof ConvexError)) {
         setUncertain(true);
@@ -130,9 +134,12 @@ export function WeeklyCountForm({
         </ol>
       )}
       <form
+        ref={countForm}
         hidden={!!draft}
+        onInput={() => weekly.onDraftChange?.(true)}
         onSubmit={(event) => {
           event.preventDefault();
+          weekly.onDraftChange?.(true);
           const data = new FormData(event.currentTarget);
           void review({
             week,
@@ -175,7 +182,13 @@ export function WeeklyCountForm({
             </select>
           </label>
           <button type="submit">Review count</button>
-          <button type="button" onClick={close}>
+          <button
+            type="button"
+            onClick={() => {
+              weekly.onDraftChange?.(false);
+              close();
+            }}
+          >
             Back to single entry
           </button>
         </fieldset>

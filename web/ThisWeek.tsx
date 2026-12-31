@@ -407,9 +407,13 @@ export function ThisWeek({
   const [selected, setSelected] = useState<string>();
   const [draft, setDraft] = useState<Draft>();
   const [directDraft, setDirectDraft] = useState<DirectDraft>();
+  const [countWeek, setCountWeek] = useState<string>();
+  // Explicit navigation discards drafts. A clock rollover must preserve save receipts.
+  const [logKey, setLogKey] = useState(0);
   const [logOpen, setLogOpen] = useState(false);
   const currentWeek = weekOf(today);
-  const week = selected ?? directDraft?.week ?? draft?.week ?? currentWeek;
+  const week =
+    selected ?? directDraft?.week ?? countWeek ?? draft?.week ?? currentWeek;
   const { start, end } = weekBounds(week);
   // biome-ignore lint/complexity/useMathMinMax: ISO dates are ordered strings.
   const lastLogDate = today < end ? today : end;
@@ -418,7 +422,8 @@ export function ThisWeek({
   const [lastLogRequest, setLastLogRequest] = useState(logRequest);
   if (lastLogRequest !== logRequest) {
     setLastLogRequest(logRequest);
-    if (logRequest && !draft && !directDraft) setSelected(undefined);
+    if (logRequest && !draft && !directDraft && !countWeek)
+      setSelected(undefined);
   }
   const summary = useQuery(
     api.weekly.overview,
@@ -498,12 +503,14 @@ export function ThisWeek({
   function browseWeek(target: string) {
     if (mutationPending || target === week) return;
     if (
-      (draft || directDraft) &&
+      (draft || directDraft || countWeek) &&
       !window.confirm("Close this activity draft and browse another week?")
     )
       return;
     setDraft(undefined);
     setDirectDraft(undefined);
+    setCountWeek(undefined);
+    setLogKey((previous) => previous + 1);
     setSelected(target === currentWeek ? undefined : target);
     setNotice(undefined);
     rangeHeading.current?.focus();
@@ -631,9 +638,10 @@ export function ThisWeek({
           data-from-coach={!!logRequest}
         >
           <ActivityForm
-            key={week}
+            key={logKey}
             weekly={{
               week,
+              onDraftChange: (dirty) => setCountWeek(dirty ? week : undefined),
               review: (report) =>
                 convex.query(api.activities.reviewCount, { recordId, report }),
               saveBatch: async (input) => {

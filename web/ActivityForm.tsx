@@ -357,10 +357,7 @@ export function ActivityForm(props: ActivityFormProps) {
         <button
           type="button"
           disabled={disabled || pending}
-          onClick={() => {
-            setCountOpen(true);
-            props.onInput?.();
-          }}
+          onClick={() => setCountOpen(true)}
         >
           Log a weekly count
         </button>
