@@ -10,6 +10,7 @@ import App from "./App";
 import { Coach } from "./Coach";
 
 const send = vi.fn(),
+  respond = vi.fn(),
   confirm = vi.fn(),
   resume = vi.fn();
 const removed = new Set<string>();
@@ -63,7 +64,11 @@ vi.mock("convex/react", () => ({
     }
   },
   useMutation: (fn: Parameters<typeof getFunctionName>[0]) =>
-    getFunctionName(fn) === "coachTurns:confirmActivities" ? confirm : vi.fn(),
+    getFunctionName(fn) === "coachTurns:confirmActivities"
+      ? confirm
+      : getFunctionName(fn) === "proposals:respond"
+        ? respond
+        : vi.fn(),
   usePaginatedQuery: () => ({
     results: [],
     status: "Exhausted",
@@ -104,6 +109,7 @@ beforeEach(() => {
   window.history.replaceState(null, "", "/");
   send.mockReset();
   confirm.mockReset();
+  respond.mockReset();
   resume.mockReset();
   removed.clear();
   historyError = undefined;
@@ -1723,3 +1729,88 @@ test.each(["together", "mutation", "retry"])(
     expect(editor()).toBeNull();
   },
 );
+
+test.each([
+  ["accept", "unskipActivity"],
+  ["accept", "unlinkActivity"],
+  ["accept", "reconsiderSubstitution"],
+  ["accept", "skipActivity"],
+  ["decline", "unlinkActivity"],
+] as const)(
+  "retries only the original decision %s %s",
+  async (decision, kind) => {
+    const expected = {
+      recordId: "r",
+      proposalId: proposal.id,
+      decision,
+      ...(decision === "accept" &&
+        kind !== "skipActivity" && { reviewedKind: kind }),
+    };
+    send.mockResolvedValueOnce({
+      ...reply,
+      receipts: [],
+      proposal: {
+        ...proposal,
+        change: {
+          kind,
+          plannedId: "planned",
+          activityId: "activity",
+          declineId: "decline",
+        },
+      },
+    });
+    respond
+      .mockRejectedValueOnce(new Error("Transport interrupted"))
+      .mockResolvedValueOnce({
+        proposalId: proposal.id,
+        state: decision === "accept" ? "applied" : "declined",
+      });
+    await render();
+    await submit();
+    const label =
+      decision === "decline"
+        ? "Decline"
+        : kind === "reconsiderSubstitution"
+          ? "Reconsider and count"
+          : "Accept";
+    const button = [...container.querySelectorAll(".proposal button")].find(
+      (b) => b.textContent === label,
+    ) as HTMLButtonElement;
+    await updateView(() => {
+      button.click();
+      button.click();
+    });
+    await render();
+    expect(respond).toHaveBeenCalledExactlyOnceWith(expected);
+    expect(container.querySelector(".proposal-actions")).toBeNull();
+    expect(
+      container.querySelector(".proposal [role=alert]")?.textContent,
+    ).toContain("confirm");
+    const retry =
+      container.querySelector<HTMLButtonElement>(".proposal button")!;
+    expect(retry.textContent).toBe("Retry decision");
+    await updateView(() => {
+      retry.click();
+      retry.click();
+    });
+    expect(respond.mock.calls).toEqual([[expected], [expected]]);
+    expect(
+      container.querySelector(".proposal [role=status]")?.textContent,
+    ).toBe(decision === "accept" ? "Plan updated." : "Proposal declined.");
+    expect(container.querySelector("#proposal-warning")).toBeNull();
+    expect(container.querySelector(".chat-turn")?.textContent).not.toMatch(
+      /Plan updated|Proposal declined/,
+    );
+  },
+);
+
+test("a rejected proposal cannot be replayed", async () => {
+  send.mockResolvedValueOnce({ ...reply, receipts: [] });
+  respond.mockRejectedValueOnce(new ConvexError("INVALID_PROPOSAL"));
+  await render();
+  await submit();
+  await click("Accept");
+  expect(container.querySelector(".proposal [role=alert]")).toBeTruthy();
+  expect(container.querySelector(".proposal button")).toBeNull();
+  expect(respond).toHaveBeenCalledTimes(1);
+});

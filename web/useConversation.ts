@@ -16,7 +16,14 @@ import {
 } from "react";
 import { api } from "../convex/_generated/api";
 import { ACTIVITY_RECEIPT_BATCH_SIZE } from "../convex/domain/activityLimits";
+import type { ProposalReceipt } from "../convex/proposals";
 import type { RecordId } from "../convex/records";
+
+type DecisionArgs = FunctionArgs<typeof api.proposals.respond>;
+export type DecisionView =
+  | { state: "saving" | "failed" | ProposalReceipt["state"] }
+  | { state: "uncertain"; retry(): void };
+type Decision = { args: DecisionArgs; state: DecisionView["state"] };
 
 type Request = FunctionArgs<typeof api.coach.sendTurn>;
 type Reply = FunctionReturnType<typeof api.coach.sendTurn>;
@@ -72,6 +79,7 @@ type ContextMessage = Request["messages"][number] & {
   continued?: boolean;
 };
 type Conversation = {
+  decisions: ReadonlyMap<string, Decision>;
   transcript: TranscriptTurn[];
   context: ContextMessage[];
   reviewSnapshotId?: string;
@@ -98,7 +106,12 @@ type Conversation = {
     stopped?: boolean;
   };
 };
-const empty: Conversation = { transcript: [], context: [], receipts: [] };
+const empty: Conversation = {
+  transcript: [],
+  context: [],
+  receipts: [],
+  decisions: new Map(),
+};
 
 function paused(turn: Conversation["turn"]) {
   // A completed receipt can precede the reply. Once both arrive, keep
@@ -240,6 +253,8 @@ export function useConversation(
   consentVersion: number | null,
   active: boolean,
 ) {
+  const respond = useMutation(api.proposals.respond);
+  const submittedDecisions = useRef(new WeakSet<object>());
   const confirm = useMutation(api.coachTurns.confirmActivities);
   const resumeRead = useAction(api.coach.continueAfterSave);
   const submitted = useRef(new WeakSet<Review | PendingSave>());
@@ -476,6 +491,86 @@ export function useConversation(
     }
   }
 
+  async function submitDecision(
+    turnId: string,
+    args: DecisionArgs,
+  ): Promise<void> {
+    const previous = chat.decisions.get(turnId);
+    const control = previous ?? chat.proposal?.card;
+    if (
+      !control ||
+      submittedDecisions.current.has(control) ||
+      checkingAccess ||
+      accessLost ||
+      chat.revoked
+    )
+      return;
+    submittedDecisions.current.add(control);
+    const attempt: Decision = { args, state: "saving" };
+    setChat((state) => ({
+      ...state,
+      decisions: new Map(state.decisions).set(turnId, attempt),
+    }));
+    let outcome: Decision["state"];
+    try {
+      outcome = (await respond(args)).state;
+    } catch (error) {
+      if (error instanceof ConvexError && revoked(error.data)) {
+        setChat((state) =>
+          state.decisions.get(turnId) === attempt
+            ? { ...empty, revoked: true }
+            : state,
+        );
+        return;
+      }
+      outcome = error instanceof ConvexError ? "failed" : "uncertain";
+    }
+    setChat((state) =>
+      state.decisions.get(turnId) === attempt
+        ? {
+            ...state,
+            decisions: new Map(state.decisions).set(turnId, {
+              args,
+              state: outcome,
+            }),
+          }
+        : state,
+    );
+  }
+
+  function decide(choice: DecisionArgs["decision"]) {
+    const proposal = chat.proposal;
+    if (
+      proposal?.card.state !== "pending" ||
+      chat.decisions.has(proposal.turnId)
+    )
+      return;
+    const {
+      id,
+      change: { kind },
+    } = proposal.card;
+    const args = Object.freeze({
+      recordId,
+      proposalId: id,
+      decision: choice,
+      ...(choice === "accept" &&
+        (kind === "unskipActivity" ||
+          kind === "unlinkActivity" ||
+          kind === "reconsiderSubstitution") && { reviewedKind: kind }),
+    });
+    void submitDecision(proposal.turnId, args);
+  }
+  function decisionView(turnId: string): DecisionView | undefined {
+    const decision = chat.decisions.get(turnId);
+    if (!decision) return;
+    return decision.state === "uncertain"
+      ? {
+          state: "uncertain",
+          retry: () => void submitDecision(turnId, decision.args),
+        }
+      : { state: decision.state };
+  }
+
   const savingDraft = !!savingRequest;
   const draftLocked =
     savingDraft ||
@@ -499,19 +594,20 @@ export function useConversation(
             item.date === previous.date,
         )
       : -1;
-    setChat({
-      ...chat,
+    setChat((state) => ({
+      ...state,
       review: {
         ...review,
         draft,
         invalid: false,
         conflict: conflict < 0 ? undefined : conflict,
       },
-    });
+    }));
   }
 
   function discardDraft() {
-    if (!draftLocked && !submitting()) setChat({ ...chat, review: undefined });
+    if (!draftLocked && !submitting())
+      setChat((state) => ({ ...state, review: undefined }));
   }
 
   async function saveDraft() {
@@ -523,11 +619,11 @@ export function useConversation(
       "activities" in attempt
         ? attempt.activities
         : attempt.draft.activities.map(({ planned, ...item }) => item);
-    setChat({
-      ...chat,
+    setChat((state) => ({
+      ...state,
       save: { request: source, activities, status: "saving" },
       review: review && { ...review, invalid: false },
-    });
+    }));
     try {
       const receipts = await confirm({ ...turnFields(source), activities });
       setChat((state) => mergeResult(state, { receipts }, true, false, source));
@@ -682,27 +778,27 @@ export function useConversation(
         message,
       ],
     };
-    setChat({
-      ...chat,
+    setChat((state) => ({
+      ...state,
       read: undefined,
       transcript: [
-        ...chat.transcript,
+        ...state.transcript,
         { id: next.turnId, consentVersion, message: message.content },
       ],
       context,
       turn: { request: next, delivery: "sending" },
-    });
+    }));
     void submit(next);
     return next.turnId;
   }
 
   function retry() {
     if (!canRetry || !request || submitting()) return;
-    setChat({
-      ...chat,
+    setChat((state) => ({
+      ...state,
       read: undefined,
       turn: { request, delivery: "sending" },
-    });
+    }));
     void submit(request);
   }
 
@@ -731,6 +827,8 @@ export function useConversation(
     transcript: chat.transcript,
     receipts: chat.receipts,
     proposal: chat.proposal?.card,
+    proposalDecision: proposalTurnId ? decisionView(proposalTurnId) : undefined,
+    decide,
     revoked: chat.revoked || accessLost,
     checkingAccess,
     busy,

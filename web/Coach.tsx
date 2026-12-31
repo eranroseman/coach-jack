@@ -70,7 +70,6 @@ function Conversation({
     message: string;
     consentVersion: number;
   }>();
-  const [decidedProposal, setDecidedProposal] = useState<string>();
   const [earliestRevealed, setEarliestRevealed] = useState<number>();
   const transcriptStart = Math.min(
     earliestRevealed ?? Infinity,
@@ -215,7 +214,7 @@ function Conversation({
     receiptsByTurn.set(receipt.turnId, receipts);
   }
   const pendingProposal =
-    chat.proposal?.state === "pending" && chat.proposal.id !== decidedProposal;
+    chat.proposal?.state === "pending" && !chat.proposalDecision;
   const invalid = invalidVersion === consentVersion;
   const waitingForReply =
     latestTurn &&
@@ -397,9 +396,9 @@ function Conversation({
         <div ref={proposalPosition} tabIndex={-1} className="chat-proposal">
           <Suspense fallback={<p role="status">Loading proposal…</p>}>
             <ProposalCard
-              recordId={recordId}
               proposal={chat.proposal}
-              onDecision={setDecidedProposal}
+              decision={chat.proposalDecision}
+              onDecide={chat.decide}
             />
           </Suspense>
         </div>
