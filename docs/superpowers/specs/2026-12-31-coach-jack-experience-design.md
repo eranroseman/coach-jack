@@ -1,6 +1,6 @@
 # Coach Jack experience design
 
-Coach Jack should let someone log an action, continue a plan, or talk to Coach without losing work or guessing what was saved or shared. This design covers all 22 findings from the app-wide critique and the proposed changes to where work lives. Each phase has an outcome that can ship on its own.
+Coach Jack should let someone log an action, continue a plan, or talk to Coach without losing work or guessing what was saved or shared. This design covers all 22 findings from the [app-wide critique](../../reviews/2026-12-31-coach-jack-experience-critique.md) and the proposed changes to where work lives. Each phase has an outcome that can ship on its own.
 
 ## Approaches
 

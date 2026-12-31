@@ -1,5 +1,7 @@
 # Playwright Coaching Runner Implementation Plan
 
+The [combined Coach Jack implementation plan](2026-12-31-coach-jack-experience-and-browser-verification.md) is the execution plan for this migration and the experience changes. The runner migration is its first four tasks.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Replace custom execution of the 30 browser coaching cases with native Playwright Test specs while preserving their release evidence.
