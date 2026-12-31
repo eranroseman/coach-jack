@@ -37,7 +37,20 @@ const fallback = v.object({
   type: v.string(),
   criteria,
 });
+export const repeat = v.union(
+  v.object({
+    kind: v.literal("routine"),
+    cue: v.optional(v.string()),
+    ongoing: v.boolean(),
+  }),
+  v.object({
+    kind: v.literal("experiment"),
+    through: v.string(),
+    notice: v.string(),
+  }),
+);
 export const plannedFields = {
+  repeat: v.optional(repeat),
   type: v.string(),
   pillar,
   goalIds: v.array(v.id("goals")),
@@ -348,6 +361,7 @@ export default defineSchema({
     coachingFactCount: v.optional(v.number()),
     proposalCount: v.optional(v.number()),
     weeklyPlanCount: v.optional(v.number()),
+    routineCount: v.optional(v.number()),
     plannedActivityCount: v.optional(v.number()),
   })
     .index("by_account_state", ["accountId", "state"])
@@ -371,13 +385,25 @@ export default defineSchema({
     recordId: v.id("records"),
     week: v.string(),
   }).index("by_record_week", ["recordId", "week"]),
+  routines: defineTable({
+    recordId: v.id("records"),
+    plan: v.object(plannedFields),
+    revision: v.number(),
+    nextWeek: v.string(),
+    nextDue: v.optional(v.number()),
+    paused: v.boolean(),
+  })
+    .index("by_record_due", ["recordId", "nextDue"])
+    .index("by_due", ["nextDue"]),
   plannedActivities: defineTable({
+    routineId: v.optional(v.id("routines")),
     recordId: v.id("records"),
     planId: v.id("weeklyPlans"),
     original: v.object(plannedFields),
     originalWeek: v.string(),
     ...planProjection,
   })
+    .index("by_occurrence", ["recordId", "routineId", "originalWeek"])
     .index("by_record_original_week", ["recordId", "originalWeek"])
     .index("by_record_effective_week", ["recordId", "effectiveWeek"]),
   planRevisions: defineTable({

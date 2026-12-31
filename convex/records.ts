@@ -68,6 +68,7 @@ type RecordChange =
   | { kind: "proposalOffered" | "substitutionDecision" }
   | {
       kind: "proposalClosed" | "planChanged";
+      routines?: number;
       weeklyPlans?: number;
       plannedActivities?: number;
     }
@@ -112,6 +113,8 @@ export async function recordChanged(
       break;
     case "planChanged":
     case "proposalClosed":
+      if (change.routines)
+        patch.routineCount = (record.routineCount ?? 0) + change.routines;
       if (change.weeklyPlans)
         patch.weeklyPlanCount =
           (record.weeklyPlanCount ?? 0) + change.weeklyPlans;
@@ -265,6 +268,9 @@ function recordChildren(ctx: MutationCtx, recordId: RecordId) {
       .query("proposals")
       .withIndex("by_record", (q) => q.eq("recordId", recordId)),
     ctx.db
+      .query("routines")
+      .withIndex("by_record_due", (q) => q.eq("recordId", recordId)),
+    ctx.db
       .query("weeklyPlans")
       .withIndex("by_record_week", (q) => q.eq("recordId", recordId)),
     ctx.db
@@ -309,6 +315,7 @@ export const previewDeletion = query({
           ? { coachingFacts: record.coachingFactCount }
           : {}),
         ...(record.proposalCount ? { proposals: record.proposalCount } : {}),
+        ...(record.routineCount ? { routines: record.routineCount } : {}),
         ...(record.weeklyPlanCount
           ? { weeklyPlans: record.weeklyPlanCount }
           : {}),

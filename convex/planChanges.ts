@@ -1,3 +1,4 @@
+import { startRoutine, validateRepeat, type RoutineId } from "./routines";
 import { forPlan, forPair } from "./actionMatches";
 import { ConvexError, v, type Infer } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -102,6 +103,7 @@ export type Prepared = {
   sourceWeek: string;
   moved?: boolean;
   apply: (write: MutationCtx) => Promise<{
+    routines?: number;
     weeklyPlans?: number;
     plannedActivities?: number;
   }>;
@@ -134,6 +136,7 @@ export async function prepare(
       change.kind === "createWeek" ? change.activities : [change.activity]
     ).map((item) => normalize(item));
     for (const activity of activities) {
+      validateRepeat(activity, week);
       await validateGoals(ctx, recordId, activity);
       if (activity.date !== null && weekOf(activity.date) !== week)
         throw new ConvexError("WRONG_WEEK");
@@ -147,19 +150,21 @@ export async function prepare(
         const planId =
           existing?._id ??
           (await write.db.insert("weeklyPlans", { recordId, week }));
+        let routines = 0;
         for (const activity of activities) {
-          await write.db.insert("plannedActivities", {
+          const routineId = await startRoutine(write, recordId, activity, week);
+          if (routineId) routines++;
+          await insertOccurrence(
+            write,
             recordId,
             planId,
-            original: activity,
-            originalWeek: week,
-            effective: activity,
-            effectiveWeek: week,
-            state: "active",
-            version: 1,
-          });
+            week,
+            activity,
+            routineId,
+          );
         }
         return {
+          routines,
           weeklyPlans: existing ? 0 : 1,
           plannedActivities: activities.length,
         };
@@ -294,6 +299,7 @@ export async function prepare(
   const patch = change.kind === "reviseActivity" ? change.patch : {};
   if (change.kind === "reviseActivity" && !Object.keys(patch).length)
     throw new ConvexError("EMPTY_REVISION");
+  if (patch.repeat) throw new ConvexError("EDIT_ROUTINE_SEPARATELY");
   const effective =
     change.kind === "reviseActivity"
       ? normalize(
@@ -307,6 +313,8 @@ export async function prepare(
     change.kind === "unskipActivity" || effective.date === null
       ? planned.effectiveWeek
       : weekOf(effective.date);
+  if (change.kind === "reviseActivity")
+    validateRepeat(effective, effectiveWeek);
   weeks.add(effectiveWeek);
   const state: Doc<"plannedActivities">["state"] =
     change.kind === "skipActivity"
@@ -379,6 +387,7 @@ function normalize(
     type,
     date,
     schedule,
+    repeat,
     pillar = "movement",
     goalIds = [],
     times = 1,
@@ -387,6 +396,7 @@ function normalize(
     hopedFor,
   } = input;
   return validatePlannedDraft({
+    repeat,
     type,
     date,
     schedule,
@@ -406,7 +416,28 @@ function normalize(
   });
 }
 
-async function validateGoals(
+export function insertOccurrence(
+  ctx: MutationCtx,
+  recordId: RecordId,
+  planId: Id<"weeklyPlans">,
+  week: string,
+  activity: PlannedDraft,
+  routineId?: RoutineId,
+) {
+  return ctx.db.insert("plannedActivities", {
+    recordId,
+    planId,
+    routineId,
+    original: activity,
+    originalWeek: week,
+    effective: activity,
+    effectiveWeek: week,
+    state: "active",
+    version: 1,
+  });
+}
+
+export async function validateGoals(
   ctx: QueryCtx,
   recordId: RecordId,
   { goalIds }: PlannedDraft,

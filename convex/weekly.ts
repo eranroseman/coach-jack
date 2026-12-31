@@ -79,6 +79,7 @@ const outcomeFields = {
 const planValidator = v.array(
   v.object({
     id: v.id("plannedActivities"),
+    routineId: v.optional(v.id("routines")),
     ...plannedFields,
     fulfilledCount: v.number(),
     outcome: v.object({
@@ -156,6 +157,7 @@ export const checkInValidator = v.object({
   planned: v.array(
     v.object({
       ...timing,
+      repeat: plannedFields.repeat,
       type: v.string(),
       outcome: v.object(outcomeFields),
       originalTiming: v.optional(v.object({ week: v.string(), ...timing })),
@@ -502,6 +504,7 @@ export async function readCheckIn(
         type,
         schedule,
         localTime,
+        repeat: row.effective.repeat,
         originalTiming: originalTiming(row),
         outcome: { status, reason },
       };
@@ -542,6 +545,7 @@ async function weekDetails(
   ]);
   const plan = planned.map(({ row, outcome, fulfilledCount }) => ({
     id: row._id,
+    routineId: row.routineId,
     ...row.effective,
     fulfilledCount,
     outcome,

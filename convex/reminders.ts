@@ -1,3 +1,4 @@
+import { catchUp, rezone } from "./routines";
 import { Temporal } from "@js-temporal/polyfill";
 import { ConvexError, v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
@@ -109,6 +110,7 @@ export const update = mutation({
           ? weekOf(localDateAt(now, timeZone))
           : record.firstWeeklyWeek,
     });
+    if (timeZone !== record.timeZone) await rezone(ctx, recordId, timeZone);
     await recordChanged(ctx, record, { kind: "preferences" });
     await recomputeDue(ctx, recordId, now);
     return { recordId, timeZone, weekly, daily };
@@ -247,6 +249,8 @@ export const prepare = internalMutation({
     const now = Date.now();
     const record = await ctx.db.get("records", recordId);
     if (record?.state !== "active") return null;
+    const { more } = await catchUp(ctx, now, recordId);
+    if (more) return null;
     const pilot = await getPilotForUser(ctx, record.accountId);
     const { slots, afterDue } = await schedule(ctx, record, now);
     const due = slots.filter((slot) => slot.due <= now);

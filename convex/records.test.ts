@@ -383,3 +383,55 @@ test("goals are private, invalidate deletion previews and are purged with their 
     vi.useRealTimers();
   }
 });
+
+test("routine templates are private, invalidate deletion previews and purge with their plan", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(new Date("2026-12-20T18:00Z"));
+  const { alice, bob, t } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  await alice.mutation(api.planChanges.apply, {
+    recordId,
+    revision: 0,
+    change: {
+      kind: "createWeek",
+      week: "2026-W51",
+      activities: [
+        {
+          type: "Walk",
+          date: null,
+          schedule: "",
+          criteria: { kind: "done" },
+          repeat: { kind: "routine", ongoing: true, cue: "Breakfast" },
+        },
+      ],
+    },
+  });
+  const preview = () => alice.query(api.records.previewDeletion, { recordId });
+  const before = await preview();
+  expect(before.counts.routines).toBe(1);
+  const [routine] = await alice.query(api.routines.list, { recordId });
+  const pause = {
+    recordId,
+    id: routine.id,
+    revision: routine.revision,
+    plan: null,
+  };
+  await expect(bob.mutation(api.routines.update, pause)).rejects.toThrow(
+    "ACTIVE_RECORD_REQUIRED",
+  );
+  await expect(bob.query(api.routines.list, { recordId })).rejects.toThrow(
+    "ACTIVE_RECORD_REQUIRED",
+  );
+  await alice.mutation(api.routines.update, pause);
+  const confirm = (revision: number) =>
+    alice.mutation(api.records.confirmDeletion, { recordId, revision });
+  expect(await confirm(before.revision)).toBe("stale");
+  expect(await confirm((await preview()).revision)).toBe("deleting");
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  expect(await t.run(({ db }) => db.query("routines").first())).toBeNull();
+});

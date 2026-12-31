@@ -1,3 +1,4 @@
+import type { Routine } from "./RoutineEditor";
 import { pillarLabels } from "./formatSchedule";
 import { useMutation, useQuery } from "convex/react";
 import { useState, type FormEvent } from "react";
@@ -154,18 +155,22 @@ function Measure({
   );
 }
 
-function PlanForm({
+export function PlanForm({
   recordId,
   week,
-  item,
+  item: occurrence,
+  routine,
   summary,
   revision,
   close,
 }: Props & {
-  summary: WeekOverview;
+  routine?: Routine;
   revision: number;
   close: (saved: boolean) => void;
 }) {
+  const item = routine?.plan ?? occurrence;
+  const update = useMutation(api.routines.update);
+  const [repeat, setRepeat] = useState(item?.repeat?.kind ?? "once");
   const goals = useQuery(api.goals.list, { recordId });
   const apply = useMutation(api.planChanges.apply);
   const [pillar, setPillar] = useState<Pillar>(item?.pillar ?? "movement");
@@ -173,7 +178,7 @@ function PlanForm({
   const [fallback, setFallback] = useState(!!item?.fallback);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
-  const stale = revision !== summary.revision;
+  const stale = revision !== (routine ?? summary)?.revision;
   const { start, end } = weekBounds(week);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -218,10 +223,22 @@ function PlanForm({
           }
         : undefined,
     };
-    const change: PlanChange = item
+    if (!occurrence && repeat === "routine")
+      activity.repeat = {
+        kind: "routine",
+        cue: read("cue") || undefined,
+        ongoing: !!routine || data.has("ongoing"),
+      };
+    if (!occurrence && repeat === "experiment")
+      activity.repeat = {
+        kind: "experiment",
+        through: read("through"),
+        notice: read("notice"),
+      };
+    const change: PlanChange = occurrence
       ? {
           kind: "reviseActivity",
-          plannedId: item.id,
+          plannedId: occurrence.id,
           patch: {
             ...activity,
             localTime: activity.localTime ?? null,
@@ -229,13 +246,15 @@ function PlanForm({
             fallback: activity.fallback ?? null,
           },
         }
-      : summary.hasPlan
+      : summary?.hasPlan
         ? { kind: "addActivity", week, activity }
         : { kind: "createWeek", week, activities: [activity] };
     setSaving(true);
     setFailed(false);
     try {
-      await apply({ recordId, change, revision });
+      if (routine)
+        await update({ recordId, id: routine.id, revision, plan: activity });
+      else await apply({ recordId, change, revision });
       close(true);
     } catch {
       setFailed(true);
@@ -245,7 +264,16 @@ function PlanForm({
   return (
     <form aria-label="Plan an action" onSubmit={submit}>
       <fieldset disabled={saving}>
-        <legend>{item ? "Edit action" : "New action"}</legend>
+        <legend>
+          {routine
+            ? "Change future weeks"
+            : item
+              ? "Edit action"
+              : "New action"}
+        </legend>
+        {occurrence?.repeat && (
+          <p>This edit applies to this occurrence only.</p>
+        )}
         <label>
           Pillar
           <select
@@ -282,8 +310,8 @@ function PlanForm({
             <input
               name="date"
               type="date"
-              min={item ? undefined : start}
-              max={item ? undefined : end}
+              min={occurrence ? undefined : start}
+              max={occurrence ? undefined : end}
               defaultValue={item?.date ?? ""}
             />
           </label>
@@ -296,6 +324,73 @@ function PlanForm({
           Schedule (optional)
           <input name="schedule" defaultValue={item?.schedule} />
         </label>
+        {!occurrence && (
+          <>
+            {!routine && (
+              <label>
+                Repeat
+                <select
+                  name="repeat"
+                  value={repeat}
+                  onChange={(e) => setRepeat(e.target.value)}
+                >
+                  <option value="once">One week</option>
+                  <option value="routine">Routine</option>
+                  <option value="experiment">Personal experiment</option>
+                </select>
+              </label>
+            )}
+            {repeat === "routine" && (
+              <>
+                <label>
+                  Cue (required without a time)
+                  <input
+                    name="cue"
+                    defaultValue={
+                      item?.repeat?.kind === "routine" ? item.repeat.cue : ""
+                    }
+                  />
+                </label>
+                {!routine && (
+                  <label>
+                    <input type="checkbox" name="ongoing" />
+                    Continue every week until I pause or change it
+                  </label>
+                )}
+              </>
+            )}
+            {repeat === "experiment" && (
+              <>
+                <label>
+                  Try through
+                  <input
+                    name="through"
+                    required
+                    type="date"
+                    min={start}
+                    defaultValue={
+                      item?.repeat?.kind === "experiment"
+                        ? item.repeat.through
+                        : end
+                    }
+                  />
+                </label>
+                <label>
+                  What to notice
+                  <input
+                    name="notice"
+                    required
+                    defaultValue={
+                      item?.repeat?.kind === "experiment"
+                        ? item.repeat.notice
+                        : ""
+                    }
+                  />
+                </label>
+              </>
+            )}
+          </>
+        )}
         <Measure
           key={pillar}
           initial={pillar === item?.pillar ? item.criteria : undefined}

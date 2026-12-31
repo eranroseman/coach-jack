@@ -1184,3 +1184,33 @@ test.each(["Back", "Save", "Save after midnight", "Keep single draft"])(
     }
   },
 );
+
+test("Week asks what helped without judging the result of an experiment", () => {
+  const summary: WeekOverview = {
+    ...empty,
+    planned: [
+      {
+        id: "bed" as Id<"plannedActivities">,
+        pillar: "sleep",
+        type: "Bedtime",
+        times: 3,
+        fulfilledCount: 2,
+        goalIds: [],
+        date: null,
+        schedule: "",
+        criteria: { kind: "done" },
+        outcome: { status: "partial" },
+        repeat: {
+          kind: "experiment",
+          notice: "Morning energy",
+          through: empty.end,
+        },
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(
+    <WeekDetails summary={summary} activityPage={emptyPage} />,
+  );
+  expect(html).toContain("Morning energy");
+  expect(html).toContain("What helped");
+});

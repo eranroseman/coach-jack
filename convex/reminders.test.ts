@@ -936,3 +936,33 @@ test("correcting a shared walk reopens only the commitments that no longer match
   });
   expect(await eligible()).toHaveLength(2);
 });
+
+test("delivery prepares Monday routines in the new zone before the rollover worker runs", async () => {
+  const { alice, recordId, t, tick, mail } = await setup();
+  await alice.mutation(api.planChanges.apply, {
+    recordId,
+    revision: 0,
+    change: {
+      kind: "addActivity",
+      week: "2026-W51",
+      activity: {
+        type: "Walk",
+        criteria: { kind: "done" },
+        schedule: "",
+        localTime: "00:00",
+        date: "2026-12-14",
+        repeat: { kind: "routine", ongoing: true },
+      },
+    },
+  });
+  await alice.mutation(api.reminders.update, {
+    recordId,
+    timeZone: "America/New_York",
+    daily: { enabled: true },
+  });
+  await tick("2026-12-21T05:00Z");
+  expect(mail).toHaveBeenCalledTimes(1);
+  expect(
+    await t.mutation(internal.routines.rollover, { now: Date.now() }),
+  ).toBe(0);
+});

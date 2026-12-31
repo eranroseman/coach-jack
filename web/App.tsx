@@ -1,3 +1,4 @@
+import { useLocalToday } from "./useLocalToday";
 import {
   useOauth,
   useSignInWithGoogle,
@@ -77,6 +78,36 @@ function pageFromLocation(): RecordPage {
   );
 }
 
+function RefreshRoutines({ recordId }: { recordId: RecordId }) {
+  const ensureCurrent = useMutation(api.routines.ensureCurrent);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    async function refresh() {
+      if (document.hidden) return;
+      try {
+        await ensureCurrent({ recordId });
+        if (active) setRefreshFailed(false);
+      } catch {
+        if (active) setRefreshFailed(true);
+      }
+    }
+    void refresh();
+    window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [ensureCurrent, recordId]);
+  return refreshFailed ? (
+    <p role="alert">Couldn’t refresh routines. Reopen the app to try again.</p>
+  ) : null;
+}
+
 function RecordWorkspace({
   record,
   selection,
@@ -91,6 +122,7 @@ function RecordWorkspace({
   onDeletionRequested: (recordId: RecordId) => void;
 }) {
   const renew = useMutation(api.records.renewConsent);
+  const today = useLocalToday(record.timeZone);
   const [{ page, visited }, setNavigation] = useState(() => {
     const page = pageFromLocation();
     return { page, visited: new Set([page]) };
@@ -171,6 +203,7 @@ function RecordWorkspace({
           </a>
         ))}
       </nav>
+      <RefreshRoutines key={today} recordId={record.recordId} />
       {visited.has("coach") && (
         <div hidden={page !== "coach"}>
           {consentVersion === null && (

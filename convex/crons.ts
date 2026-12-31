@@ -8,4 +8,10 @@ crons.interval(
   internal.reminders.dispatchDue,
   {},
 );
+crons.interval(
+  "Local weekly routines",
+  { minutes: 1 },
+  internal.routines.rollover,
+  {},
+);
 export default crons;

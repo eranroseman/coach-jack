@@ -1,3 +1,4 @@
+import { RoutineEditor } from "./RoutineEditor";
 import { ConvexError } from "convex/values";
 import { EntryReview } from "./EntryReview";
 import { PlanEditor } from "./PlanEditor";
@@ -219,6 +220,21 @@ export function WeekDetails({
                   {` · ${pillarLabels[item.pillar]} · ${describeCriteria(item.criteria)} · ${item.fulfilledCount} of ${item.times}`}
                   {item.hopedFor && ` · ${item.hopedFor}`}
                 </p>
+                {item.repeat?.kind === "routine" && (
+                  <p>
+                    {item.repeat.ongoing
+                      ? "Ongoing routine"
+                      : "This week’s routine"}
+                    {item.repeat.cue && ` · ${item.repeat.cue}`}
+                  </p>
+                )}
+                {item.repeat?.kind === "experiment" && (
+                  <p>
+                    Experiment through {formatDate(item.repeat.through)} ·
+                    Notice {item.repeat.notice}. What helped on the days it
+                    worked?
+                  </p>
+                )}
                 {item.fallback && (
                   <p className="muted">
                     If {item.fallback.condition}, try {item.fallback.type} ·{" "}
@@ -731,11 +747,14 @@ export function ThisWeek({
               })
             }
             planEditor={
-              <PlanEditor
-                recordId={recordId}
-                week={week}
-                summary={visibleSummary}
-              />
+              <>
+                <PlanEditor
+                  recordId={recordId}
+                  week={week}
+                  summary={visibleSummary}
+                />
+                <RoutineEditor recordId={recordId} week={week} />
+              </>
             }
             plannedActions={(item, available) => {
               const canLog =
