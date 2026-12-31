@@ -41,6 +41,11 @@ jobs:
             kind=$(node scripts/release-changes.mts classify "$PUSH_BEFORE" "$GITHUB_SHA")
           fi
           printf 'kind=%s\n' "$kind" >> "$GITHUB_OUTPUT"
+      - name: Verify documentation links
+        if: steps.classify.outputs.kind == 'none'
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run verify:docs
 
   checks:
     needs: changes
@@ -95,7 +100,8 @@ jobs:
         if: inputs.prompt_evidence != true && (github.event_name != 'push' || vars.COACH_JACK_AUTOMATIC_PRODUCTION != 'true')
         run: |
           npm run acceptance:hosted -- --prompt-source "$GITHUB_SHA" \
-            --evidence-file "$RUNNER_TEMP/hosted-evidence.json"
+            --evidence-file "$RUNNER_TEMP/hosted-evidence.json" \
+            --failure-diagnostic-file "$RUNNER_TEMP/hosted-failure.json"
         env:
           PILOT_CONVEX_PROJECT: ${{ vars.PILOT_CONVEX_PROJECT }}
           PILOT_CONVEX_ACCESS_TOKEN: ${{ secrets.PILOT_CONVEX_ACCESS_TOKEN }}
@@ -107,7 +113,8 @@ jobs:
         run: |
           node scripts/run-hosted-acceptance.mjs --prompt-source "$GITHUB_SHA" \
             --evidence-file "$RUNNER_TEMP/hosted-evidence.json" \
-            --prompt-evidence-file "$RUNNER_TEMP/prompt-evidence.json"
+            --prompt-evidence-file "$RUNNER_TEMP/prompt-evidence.json" \
+            --failure-diagnostic-file "$RUNNER_TEMP/hosted-failure.json"
           printf 'review_model=%s\n' "$PILOT_REVIEW_MODEL" >> "$GITHUB_OUTPUT"
         env:
           PILOT_CONVEX_PROJECT: ${{ vars.PILOT_CONVEX_PROJECT }}
@@ -127,7 +134,17 @@ jobs:
           PILOT_KILO_API_KEY: ${{ secrets.PILOT_KILO_API_KEY }}
         run: |
           node scripts/run-hosted-acceptance.mjs --prompt-source "$PRIOR_SOURCE" \
-            --evidence-file "$RUNNER_TEMP/transition-evidence.json"
+            --evidence-file "$RUNNER_TEMP/transition-evidence.json" \
+            --failure-diagnostic-file "$RUNNER_TEMP/transition-failure.json"
+      - name: Upload hosted failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: hosted-failure-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/hosted-failure.json
+            ${{ runner.temp }}/transition-failure.json
+          if-no-files-found: ignore
       - name: Upload verified baseline
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

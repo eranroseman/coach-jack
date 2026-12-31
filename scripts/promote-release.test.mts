@@ -271,7 +271,7 @@ test("a superseded queued release writes nothing", async () => {
 test("a prompt-only release retains the deployed app SHA", async () => {
   const { live } = fixture([
     "prompts/coach-system.md",
-    "docs/operations/publish-and-roll-back-coaching-prompts.md",
+    "docs/example.md",
     "GLOSSARY.md",
   ]);
   expect(

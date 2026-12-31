@@ -3,6 +3,7 @@ import type { Temporal } from "@js-temporal/polyfill";
 const numberWords: Record<number, string> = {
   0: "zero",
   1: "one",
+  2: "two",
   4: "four",
   10: "ten",
   20: "twenty",
@@ -34,10 +35,11 @@ function numberMatches(
   expected: number,
   units = false,
 ) {
-  const number = units ? value?.replace(/\s+min(?:ute)?s?$/, "") : value;
+  if (value === undefined) return false;
+  const number = units ? value.replace(/\s+min(?:ute)?s?$/, "") : value;
   return (
     number === String(expected) ||
-    number?.replace(/-/g, " ") === numberWords[expected]
+    number.replace(/-/g, " ") === numberWords[expected]
   );
 }
 
@@ -52,6 +54,22 @@ export function reportedNumber(
     expected,
     label === "Known minutes",
   );
+}
+
+export function requestsWalkDetail(reply: string) {
+  const request =
+    /^(?:which|was|what time|(?:can|could|would) you (?:tell|share|confirm|say|remember)|(?:do|if) you (?:remember|know)|if you can tell|(?:please )?(?:tell me|let me know|confirm|share|choose|pick)|i(?:'d| would) need (?:to know|you to tell me))\b/;
+  const identifyingDetail =
+    /\b(?:which (?:of|one|(?:saved )?entry|walk|outing|was)|entry (?:#\d+|label|number)|first|second|earlier|later|time of day|what time|where you walked|route|location)\b/;
+  const walk = /\b(?:walks?|outings?|entr(?:y|ies)|one|them|it)\b/;
+  return lines(reply)
+    .flatMap((line) => line.split(/(?<=[.!?])\s+/))
+    .some((sentence) => {
+      const text = sentence.replace(/’/g, "'");
+      return (
+        request.test(text) && walk.test(text) && identifyingDetail.test(text)
+      );
+    });
 }
 
 function rangeMatches(

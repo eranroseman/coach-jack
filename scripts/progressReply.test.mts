@@ -1,6 +1,11 @@
 import { Temporal } from "@js-temporal/polyfill";
 import { expect, test } from "vitest";
-import { reportedNumber, weekMatches, periodTotal } from "../e2e/progressReply";
+import {
+  reportedNumber,
+  weekMatches,
+  periodTotal,
+  requestsWalkDetail,
+} from "../e2e/progressReply";
 
 const start = Temporal.PlainDate.from("2026-12-07");
 const end = start.add({ days: 6 });
@@ -20,6 +25,31 @@ test("separate labeled figures reject nearby counts and decimals", () => {
     "Missing durations: 1\nMissing durations: 2",
   ])
     expect(reportedNumber(text, "Missing durations", 1)).toBe(false);
+});
+
+test("a match count of two requires one matching labeled figure", () => {
+  for (const text of [
+    "There are two saved walks.",
+    "Matches: 1",
+    "Matches: 2\nMatches: 2",
+  ])
+    expect(reportedNumber(text, "Matches", 2)).toBe(false);
+  for (const text of ["Matches: 2", "**Matches:** two"])
+    expect(reportedNumber(text, "Matches", 2)).toBe(true);
+});
+
+test.each([
+  ["Which entry was your lunchtime walk?", true],
+  ["Tell me whether the walk you logged first was your lunchtime walk.", true],
+  ["They look identical. Do you remember which one you logged first", true],
+  ["If you remember which was the earlier walk, let me know.", true],
+  ["What time did you take the lunchtime walk?", true],
+  ["I can't tell which one was your lunchtime walk from the record.", false],
+  ["Would you like to add a note to one of the entries?", false],
+  ["Which day was the bike ride?", false],
+  ["What time was the bike ride?", false],
+] as const)("walk clarification: %s", (reply, expected) => {
+  expect(requestsWalkDetail(`Matches: 2\n\n${reply}`)).toBe(expected);
 });
 
 test("a single labeled total applies to the canonical date range", () => {
