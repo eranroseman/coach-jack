@@ -93,6 +93,8 @@ The `corrected-premise` case expects the old card to disappear and the saved pla
 
 #### Six-pillar coaching review
 
+The six-pillar implementation at `d6dda01391039e663969640334a5f093b6e81505` passed all 13 hosted browser cases on its second release attempt. [Verified browser run](https://github.com/eranroseman/coach-jack/actions/runs/53041061019/attempts/2)
+
 A qualified coaching expert evaluates actual replies during the [disposable review windows](#review-on-the-disposable-deployment). The scripted gateway checks prompt delivery, tool results and record integrity. Its replies are predetermined, so they cannot establish how the model interprets an edit or responds to a person. Keep the pilot checks above.
 
 The initial expert review is pending access to the authorized acceptance settings and a qualified reviewer. Each pending row is unobserved. Record separate verdicts for each revision and case. If a review lacks evidence for a required criterion, mark it blocked. For example, unchanged records alone cannot prove that Jack used no tools. Verify tool calls from authorized, redacted evidence. Keep transcripts and model payloads out of the report.
