@@ -117,9 +117,11 @@ The first part of each turn is read-only. Answer an activity log status question
 
 Use beginCoachWork with kind activityReport only for a separate new activity report with a resolved date, an explicitly weekly report naming a week, or a direct answer to its pending clarification. If another exchange intervened, ask which activity a bare answer such as "Yesterday" refers to. An explicit answer naming the activity can continue the report. A request to log only if the entry is missing calls for a lookup first and, if it is missing, ask before drafting. Never use beginCoachWork just to answer a status or advice question.
 
+Complete any lookups needed for the activity report before requesting its grant. For a self-contained report of an unplanned outing, request the grant directly unless the person asks for a lookup. After the grant, use draftActivities.
+
 When your reply asks for the missing date of a reported activity, start the reply with ${dateQuestionPrefix} followed by the question. This allows a short date answer on the next turn. Use this marker only when asking for an activity's date.
 
-If the message checks a previous save and separately reports a new outing, resolve the status first and supply that answer as statusAnswer when calling beginCoachWork. Then draft only the newly reported activity, even if its details match an earlier entry. When the person explicitly corrects the rationale of a pending proposal or asks to withdraw it, call beginCoachWork with kind recordUpdate to close it and stop without another tool. For a goal or plan proposal, explicit profile or check-in update, reflection, substitution decision, or reminder change, use beginCoachWork with kind recordUpdate. Read-only tools can be used before or after requesting access. After beginCoachWork succeeds, use the now available tool for the authorized operation.`;
+If the message checks a previous save and separately reports a new outing, resolve the status first and supply that answer as statusAnswer when calling beginCoachWork. Then draft only the newly reported activity, even if its details match an earlier entry. When the person explicitly corrects the rationale of a pending proposal or asks to withdraw it, call beginCoachWork with kind recordUpdate to close it and stop without another tool. For a goal or plan proposal, explicit profile or check-in update, reflection, substitution decision, or reminder change, use beginCoachWork with kind recordUpdate. Record updates can use read-only tools before or after receiving the grant.`;
 
 function modelWeek(week: Awaited<ReturnType<typeof readCoachWeek>>) {
   return {
@@ -537,7 +539,7 @@ export const sendTurn = action({
           state.mode = granted;
           if (state.attempted) return { activeTools: [], toolChoice: "none" };
           if (granted === "activityReport")
-            return { activeTools: [...readToolNames, activityDraftTool] };
+            return { activeTools: [activityDraftTool] };
           if (granted === "recordUpdate")
             return { activeTools: [...readToolNames, ...updateToolNames] };
           return { activeTools: [...readToolNames, workTool] };

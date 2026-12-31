@@ -295,6 +295,25 @@ test("the first step cannot open a draft when the model calls the draft tool on 
   );
 });
 
+test("an untimed activity report exposes only drafting after the work grant", async () => {
+  const { send } = await setup();
+  const fetch = scriptGateway(
+    false,
+    { name: "beginCoachWork", args: { kind: "activityReport" } },
+    log,
+    "Review.",
+  );
+  const reply = await send(
+    "I completed an unplanned walk on Sunday and didn't time it. Please save it.",
+  );
+
+  expect(reply.draft?.activities).toEqual([normalizedWalk]);
+  const { tools } = JSON.parse(String(fetch.mock.calls[1][1].body));
+  expect(
+    tools.map((item: { function: { name: string } }) => item.function.name),
+  ).toEqual(["draftActivities"]);
+});
+
 test("Coach can answer save status and prepare a separate report from one message", async () => {
   const { alice, t, turn, send } = await setup();
   const prior = await alice.mutation(api.activities.log, {
@@ -738,17 +757,21 @@ test.for(["readWeek", "readReview"] as const)(
 
 test("activity reporting tools describe how to defer progress and check-in reads until after review", async () => {
   const { send } = await setup();
-  const fetch = script(log, "Review.");
+  const fetch = scriptGateway(
+    false,
+    { name: "beginCoachWork", args: { kind: "activityReport" } },
+    log,
+    "Review.",
+  );
   await send("I walked Sunday.");
-  const { tools } = JSON.parse(String(fetch.mock.calls[0][1].body));
-  const definition = (name: string) =>
-    tools.find(
+  const definition = (step: number, name: string) =>
+    JSON.parse(String(fetch.mock.calls[step][1].body)).tools.find(
       (item: { function: { name: string } }) => item.function.name === name,
     )?.function;
   for (const name of ["readProgress", "readReview"]) {
-    expect(definition(name)?.description).toContain("draftActivities.reads");
+    expect(definition(0, name)?.description).toContain("draftActivities.reads");
   }
-  const draft = definition("draftActivities");
+  const draft = definition(1, "draftActivities");
   expect(draft.description).toMatch(/status/i);
   expect(draft.parameters.properties.reads).toMatchObject({
     maxItems: 5,
