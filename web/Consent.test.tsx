@@ -70,6 +70,7 @@ test.each(["", "evaluated-model"])(
     await alice.action(api.coach.sendTurn, {
       recordId: record!.recordId,
       consentVersion: consentVersion!,
+      contextVersion: record!.contextVersion,
       conversationId: "tab",
       turnId: "one",
       sequence: 1,

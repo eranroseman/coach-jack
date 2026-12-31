@@ -166,12 +166,18 @@ async function updateView(update: () => void) {
   await act(() => vi.dynamicImportSettled());
 }
 
-function render(version: number | null = 1, record = "r", active = true) {
+function render(
+  version: number | null = 1,
+  record = "r",
+  active = true,
+  contextVersion = 0,
+) {
   return updateView(() =>
     root.render(
       <Coach
         recordId={record as RecordId}
         consentVersion={version}
+        contextVersion={contextVersion}
         active={active}
       />,
     ),
@@ -461,8 +467,10 @@ test("observes on first send, shows early receipts and merges removals before a 
   const pending = deferredReply();
   await render();
   await submit();
-  const { messages, consentVersion, sequence, ...turn } = send.mock.calls[0][0];
+  const { messages, consentVersion, contextVersion, sequence, ...turn } =
+    send.mock.calls[0][0];
   expect(consentVersion).toBe(1);
+  expect(contextVersion).toBe(0);
   expect(sequence).toBe(1);
   expect(Object.values(watch.mock.calls.at(-1)![0])).toEqual([
     { query: expect.anything(), args: turn },
@@ -2303,3 +2311,55 @@ test("opens an optional private review outside conversation while chat consent i
   await click("Close private lifestyle review");
   expect(send).not.toHaveBeenCalled();
 });
+
+test("a rating change drops a lost retry and previous echoes but keeps the composer", async () => {
+  send
+    .mockResolvedValueOnce({
+      text: "echo-sentinel",
+      receipts: [],
+      reviewSnapshotId: "old",
+    })
+    .mockRejectedValueOnce(new Error("lost"))
+    .mockResolvedValueOnce(reply);
+  await render();
+  await submit();
+  await submit("lost message");
+  const input = container.querySelector<HTMLTextAreaElement>(
+    "textarea[name=message]",
+  )!;
+  input.value = "Fresh";
+  await render(1, "r", true, 1);
+  expect(container.textContent).not.toContain("Retry");
+  expect(input.value).toBe("Fresh");
+  await click("Send");
+  const [request] = send.mock.calls[2];
+  expect(request.contextVersion).toBe(1);
+  expect(request.reviewSnapshotId).toBeUndefined();
+  expect(request.messages).toEqual([{ role: "user", content: "Fresh" }]);
+});
+
+test.each(["subscription", "mutation", "late answer"])(
+  "rating withdrawal during %s preserves the receipt without a stale read",
+  async (order) => {
+    send.mockResolvedValueOnce(invitation);
+    const pending = deferred<(typeof saved)[]>();
+    confirm.mockReturnValueOnce(pending.promise);
+    const answer = deferred<{ text: string }>();
+    resume.mockReturnValueOnce(answer.promise);
+    await render();
+    await submit();
+    await click("Save activity");
+    if (order === "late answer")
+      await updateView(() => pending.resolve([saved]));
+    if (order === "subscription")
+      observed = { state: "complete", receipts: [saved] };
+    await render(1, "r", true, 1);
+    await updateView(() => pending.resolve([saved]));
+    await updateView(() => answer.resolve({ text: "echo-sentinel" }));
+    expect(resume.mock.calls.length).toBe(order === "late answer" ? 1 : 0);
+    expect(container.textContent).not.toMatch(/echo-sentinel|Retry answer/);
+    expect(container.textContent).toContain("Activity saved.");
+    expect(container.textContent).toContain("Ask again");
+    expect(confirm.mock.calls.length).toBe(1);
+  },
+);

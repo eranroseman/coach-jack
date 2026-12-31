@@ -115,12 +115,13 @@ function RecordWorkspace({
   initialCoachFocus,
   onDeletionRequested,
 }: {
-  record: { recordId: RecordId; timeZone: string };
+  record: { recordId: RecordId; timeZone: string; contextVersion: number };
   selection: ModelSelection;
   consentVersion: number | null;
   initialCoachFocus?: object;
   onDeletionRequested: (recordId: RecordId) => void;
 }) {
+  const [conversationId] = useState(() => crypto.randomUUID());
   const renew = useMutation(api.records.renewConsent);
   const today = useLocalToday(record.timeZone);
   const [{ page, visited }, setNavigation] = useState(() => {
@@ -224,6 +225,8 @@ function RecordWorkspace({
           )}
           <Suspense fallback={<p role="status">Loading Coach…</p>}>
             <Coach
+              conversationId={conversationId}
+              contextVersion={record.contextVersion}
               timeZone={record.timeZone}
               recordId={record.recordId}
               active={page === "coach"}
@@ -266,6 +269,8 @@ function RecordWorkspace({
         <div hidden={page !== "settings"}>
           <Suspense fallback={<p role="status">Loading Settings…</p>}>
             <Settings
+              conversationId={conversationId}
+              consentVersion={consentVersion}
               record={record}
               active={page === "settings"}
               onDeletionRequested={onDeletionRequested}

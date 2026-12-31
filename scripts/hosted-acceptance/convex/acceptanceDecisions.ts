@@ -20,6 +20,7 @@ export const seedLegacyDecline = internalMutation({
       accountId,
       state: "active",
       revision: 3,
+      contextVersion: 0,
       timeZone: "America/Chicago",
       completedActivityCount: 1,
       weeklyPlanCount: 1,
@@ -84,6 +85,7 @@ export const seedLegacyDecline = internalMutation({
     await ctx.db.insert("coachTurns", {
       ...turn,
       current: true,
+      contextVersion: 0,
       state: "complete",
       proposalId,
     });

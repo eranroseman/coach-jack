@@ -362,7 +362,7 @@ test("a stored turn without a state cannot offer a change or restart inference",
   // Simulate a turn saved by the former standalone advance operation.
   const legacy = { ...turn, conversationId: "legacy" };
   await t.run(({ db }) =>
-    db.insert("coachTurns", { ...legacy, current: true }),
+    db.insert("coachTurns", { ...legacy, current: true, contextVersion: 0 }),
   );
   await expect(
     alice.mutation(internal.proposals.offer, {

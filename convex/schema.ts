@@ -236,6 +236,16 @@ export const goalFields = {
   version: v.number(),
 };
 
+export const sharing = v.union(
+  v.object({ kind: v.literal("private") }),
+  v.object({ kind: v.literal("remember") }),
+  v.object({
+    kind: v.literal("now"),
+    conversationId: v.string(),
+    consentVersion: v.number(),
+  }),
+);
+
 export default defineSchema({
   lifestyleReviews: defineTable({
     recordId: v.id("records"),
@@ -244,10 +254,13 @@ export default defineSchema({
   ratings: defineTable({
     recordId: v.id("records"),
     reviewId: v.id("lifestyleReviews"),
+    sharing,
     pillar,
     value: v.number(),
     version: v.number(),
-  }).index("by_record_review_pillar", ["recordId", "reviewId", "pillar"]),
+  })
+    .index("by_record_review_pillar", ["recordId", "reviewId", "pillar"])
+    .index("by_record_sharing", ["recordId", "sharing"]),
   ...evidenceTables(turnFields),
   coachPromptActivations: defineTable({
     ...activationFields,
@@ -321,6 +334,7 @@ export default defineSchema({
     promptRevisionId: v.optional(v.id("coachPromptRevisions")),
     ...turnFields,
     current: v.boolean(),
+    contextVersion: v.number(),
     consentVersion: v.optional(v.number()),
     sequence: v.optional(v.number()),
     readOnly: v.optional(v.literal(true)),
@@ -362,6 +376,7 @@ export default defineSchema({
     accountId: v.id("users"),
     state: v.union(v.literal("active"), v.literal("deleting")),
     revision: v.number(),
+    contextVersion: v.number(),
     consent: v.optional(
       v.object({ selection: modelSelection, version: v.number() }),
     ),

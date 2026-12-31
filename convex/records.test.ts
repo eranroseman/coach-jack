@@ -22,7 +22,11 @@ test("consent starts one private record", async () => {
   ]);
   expect(new Set(ids).size).toBe(1);
   await expect(alice.query(api.records.current)).resolves.toEqual({
-    record: { recordId: ids[0], timeZone: "America/Chicago" },
+    record: {
+      recordId: ids[0],
+      timeZone: "America/Chicago",
+      contextVersion: 0,
+    },
     selection,
     consentVersion: 1,
   });
@@ -440,6 +444,7 @@ test("private reviews and ratings invalidate previews and purge only their owner
   onTestFinished,
 }) => {
   vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
   onTestFinished(() => {
     vi.useRealTimers();
   });

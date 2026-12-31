@@ -28,6 +28,7 @@ async function setup() {
     alice.action(api.coach.sendTurn, {
       ...turn,
       consentVersion: 1,
+      contextVersion: 0,
       sequence: 1,
       messages: [...history, { role: "user", content }],
     });

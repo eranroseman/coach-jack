@@ -69,6 +69,7 @@ async function fixture(interrupt = false) {
     turnId: "first",
     sequence: 1,
     consentVersion: 1,
+    contextVersion: 0,
     messages: [{ role: "user" as const, content: "private-fixture-sentinel" }],
   };
   return {

@@ -3,11 +3,53 @@ import { ConvexError, v, type Infer } from "convex/values";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import { localDateAt, validateLocalDate } from "./domain/calendar";
 import { pillars } from "./domain/actions";
-import { recordChanged, requireActiveRecord, type RecordId } from "./records";
-import { pillar } from "./schema";
+import {
+  acceptedVersion,
+  recordChanged,
+  requireActiveRecord,
+  requireConsent,
+  type RecordId,
+} from "./records";
+import { pillar, sharing } from "./schema";
+import type { Turn } from "./turnAccess";
+
+export type Sharing = Infer<typeof sharing>;
+export const modelRatings = v.array(v.object({ pillar, value: v.number() }));
+
+// The caller has authenticated the turn and checked its pinned versions in
+// this transaction. Query only the two scopes that can reach this model call.
+export async function visibleRatings(
+  ctx: QueryCtx,
+  turn: Turn,
+): Promise<Pick<Rating, "pillar" | "value">[]> {
+  const consentVersion = acceptedVersion(
+    await requireActiveRecord(ctx, turn.recordId),
+  );
+  if (consentVersion === null) throw new ConvexError("CONSENT_REQUIRED");
+  const permitted = (scope: Sharing) =>
+    ctx.db
+      .query("ratings")
+      .withIndex("by_record_sharing", (q) =>
+        q.eq("recordId", turn.recordId).eq("sharing", scope),
+      )
+      .collect();
+  const [remembered, temporary] = await Promise.all([
+    permitted({ kind: "remember" }),
+    permitted({
+      kind: "now",
+      conversationId: turn.conversationId,
+      consentVersion,
+    }),
+  ]);
+  return [...remembered, ...temporary].map(({ pillar, value }) => ({
+    pillar,
+    value,
+  }));
+}
 
 const rating = v.object({
   id: v.id("ratings"),
+  sharing,
   pillar,
   value: v.number(),
   version: v.number(),
@@ -54,7 +96,8 @@ export const history = query({
           .collect();
         return {
           date: parent.date,
-          ratings: rows.map(({ _id: id, pillar, value, version }) => ({
+          ratings: rows.map(({ _id: id, pillar, value, version, sharing }) => ({
+            sharing,
             id,
             pillar,
             value,
@@ -99,12 +142,12 @@ export const submit = mutation({
         pillar,
         value,
         version: 1,
+        sharing: { kind: "private" },
       });
       ratings++;
     }
     await recordChanged(ctx, record, {
       kind: "lifestyleReview",
-      reviews: 1,
       ratings,
     });
   },
@@ -126,12 +169,50 @@ export const edit = mutation({
     else {
       validate(value);
       if (value === saved.value) return null;
-      await ctx.db.patch("ratings", id, { value, version: version + 1 });
+      await ctx.db.patch("ratings", id, {
+        value,
+        version: version + 1,
+        sharing: { kind: "private" },
+      });
     }
     await recordChanged(ctx, record, {
-      kind: "lifestyleReview",
-      reviews: 0,
+      kind: "ratingChanged",
       ratings: value === null ? -1 : 0,
+    });
+    return null;
+  },
+});
+
+export const share = mutation({
+  args: {
+    recordId: v.id("records"),
+    id: v.id("ratings"),
+    version: v.number(),
+    sharing,
+  },
+  returns: v.null(),
+  handler: async (ctx, { recordId, id, version, sharing }) => {
+    const record = await requireActiveRecord(ctx, recordId);
+    const saved = await ctx.db.get("ratings", id);
+    if (!saved || saved.recordId !== recordId || saved.version !== version)
+      throw new ConvexError("STALE_RATING");
+    if (sharing.kind === "now") {
+      requireConsent(record, sharing.consentVersion);
+      if (!sharing.conversationId.trim()) throw new ConvexError("INVALID_TURN");
+    }
+    const previous = saved.sharing;
+    if (
+      previous.kind === sharing.kind &&
+      (sharing.kind !== "now" ||
+        (previous.kind === "now" &&
+          previous.consentVersion === sharing.consentVersion &&
+          previous.conversationId === sharing.conversationId))
+    )
+      return null;
+    await ctx.db.patch("ratings", id, { sharing, version: version + 1 });
+    await recordChanged(ctx, record, {
+      kind: "ratingChanged",
+      ratings: 0,
     });
     return null;
   },

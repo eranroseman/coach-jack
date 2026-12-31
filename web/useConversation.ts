@@ -36,6 +36,7 @@ type Review = {
   conflict?: number;
   invalid?: boolean;
   countNotice?: string;
+  readInterrupted?: boolean;
 };
 type PendingSave = {
   basis?: Draft["basis"];
@@ -75,6 +76,7 @@ const CONTEXT_CHARACTER_BUDGET = 24_000;
 type TranscriptTurn = {
   id: string;
   consentVersion: number;
+  contextVersion: number;
   message: string;
   reply?: string;
   continued?: boolean;
@@ -108,6 +110,7 @@ type Conversation = {
   save?: PendingSave;
   read?: Read;
   savedTurnId?: string;
+  readInterrupted?: boolean;
   proposal?: { turnId: string; card: NonNullable<Reply["proposal"]> };
   revoked?: boolean;
   turn?: {
@@ -188,7 +191,7 @@ function mergeResult(
   const save = chat.save;
   const confirmed =
     save &&
-    save.request === source &&
+    save.request.turnId === source.turnId &&
     result.receipts.length === save.activities.length;
   const receipts = new Map(
     chat.receipts.map((receipt) => [receipt.activityId, receipt]),
@@ -216,24 +219,35 @@ function mergeResult(
   if (confirmed) {
     // The editor owns permission to continue. A later grant retires
     // that permission without losing the frozen save or its receipts.
-    const currentReview = review?.request === source;
+    const currentReview = review?.request.turnId === source.turnId;
     chat = {
       ...chat,
       save: undefined,
       review: currentReview ? undefined : review,
       savedTurnId: source.turnId,
+      readInterrupted: currentReview && review.readInterrupted,
       read:
-        currentReview && review.draft.reads.length
-          ? { request: source, reads: review.draft.reads }
+        currentReview &&
+        review.request.messages.length &&
+        review.draft.reads.length
+          ? { request: review.request, reads: review.draft.reads }
           : chat.read,
     };
   }
   // A confirmation for a previous draft never reserves a newer message.
   if (saveFor)
     return changed ? { ...chat, receipts: [...receipts.values()] } : chat;
-  if (!result.preservesReview && chat.review && chat.review.request !== source)
+  if (
+    !result.preservesReview &&
+    chat.review &&
+    chat.review.request.turnId !== source.turnId
+  )
     chat = { ...chat, review: undefined };
-  if (!result.preservesReview && chat.read && chat.read.request !== source)
+  if (
+    !result.preservesReview &&
+    chat.read &&
+    chat.read.request.turnId !== source.turnId
+  )
     chat = { ...chat, read: undefined };
   if (turn.reservation === "finished") {
     // Refresh only the matching card so an older snapshot cannot reopen it.
@@ -264,10 +278,43 @@ function mergeResult(
   };
 }
 
+function clearHistory(state: Conversation): Conversation {
+  // Keep turn identities for receipt recovery and deliberate saves. A request
+  // stripped of its messages can never become retryable on a later renewal.
+  function strip(request: Request): Request {
+    return { ...request, messages: [], reviewSnapshotId: undefined };
+  }
+  const { review, save, turn } = state;
+  return {
+    ...state,
+    context: [],
+    reviewSnapshotId: undefined,
+    read: undefined,
+    readInterrupted: !!state.read || state.readInterrupted,
+    review: review && {
+      ...review,
+      request: strip(review.request),
+      readInterrupted: !!review.draft.reads.length || review.readInterrupted,
+      draft: { ...review.draft, reads: [] },
+    },
+    save: save && {
+      ...save,
+      request: strip(save.request),
+    },
+    turn: turn && {
+      ...turn,
+      request: strip(turn.request),
+      delivery: turn.delivery === "answered" ? "answered" : "interrupted",
+    },
+  };
+}
+
 export function useConversation(
   recordId: RecordId,
   consentVersion: number | null,
   active: boolean,
+  contextVersion: number,
+  conversationId: string,
 ) {
   const convex = useConvex();
   const respond = useMutation(api.proposals.respond);
@@ -278,7 +325,6 @@ export function useConversation(
   const startedReads = useRef(new WeakSet<Read>());
   const sendTurn = useAction(api.coach.sendTurn);
   // Ordering stays per tab across renewals. Only the context sent to the model resets.
-  const [conversationId] = useState(() => crypto.randomUUID());
   const [chat, setChat] = useState(empty);
   const { turn } = chat;
   const request = turn?.request;
@@ -303,7 +349,7 @@ export function useConversation(
         args: { recordId, conversationId, turnId: proposalTurnId },
       };
     }
-    if (savingRequest && (savingRequest !== request || stopped)) {
+    if (savingRequest && (savingRequest.turnId !== currentId || stopped)) {
       queries.save = {
         query: api.coachTurns.receipt,
         args: turnFields(savingRequest),
@@ -428,31 +474,21 @@ export function useConversation(
     });
   }, [request, observed, accessLost, savingRequest, proposalTurnId]);
 
+  const currentContext =
+    request?.consentVersion === consentVersion &&
+    request.contextVersion === contextVersion;
   useLayoutEffect(() => {
-    if (!request || request.consentVersion === consentVersion) return;
-    setChat((state) => {
-      if (state.turn?.request !== request) return state;
-      // A pause is permanent for this read, even if the same selection returns.
-      const review = state.review;
-      return {
-        ...state,
-        context: [],
-        reviewSnapshotId: undefined,
-        read: undefined,
-        review: review && { ...review, draft: { ...review.draft, reads: [] } },
-        turn:
-          state.turn.delivery === "answered"
-            ? state.turn
-            : { ...state.turn, delivery: "interrupted" },
-      };
-    });
-  }, [request, consentVersion]);
+    if (!request?.messages.length || currentContext) return;
+    setChat((state) =>
+      state.turn?.request === request ? clearHistory(state) : state,
+    );
+  }, [request, currentContext]);
 
   async function submit(next: Request) {
     try {
       const reply = await sendTurn(next);
       setChat((state) => {
-        if (state.turn?.request !== next) return state;
+        if (state.turn?.request.turnId !== next.turnId) return state;
         const delivery =
           reply.interrupted || state.turn.delivery === "interrupted"
             ? "interrupted"
@@ -466,6 +502,7 @@ export function useConversation(
           reply,
           !reply.pending,
         );
+        if (delivery === "interrupted") return clearHistory(updated);
         if (delivery !== "answered") return updated;
         const message: ContextMessage = {
           role: "assistant",
@@ -494,15 +531,18 @@ export function useConversation(
       });
     } catch (error) {
       setChat((state) => {
-        if (state.turn?.request !== next) return state;
+        if (state.turn?.request.turnId !== next.turnId) return state;
         const code = error instanceof ConvexError ? error.data : undefined;
         if (revoked(code)) {
           return { ...empty, revoked: true };
         }
         const delivery =
-          code === "CONSENT_REQUIRED" || state.turn.delivery === "interrupted"
+          code === "STALE_CONTEXT" ||
+          code === "CONSENT_REQUIRED" ||
+          state.turn.delivery === "interrupted"
             ? "interrupted"
             : "lost";
+        if (delivery === "interrupted") return clearHistory(state);
         return { ...state, turn: { ...state.turn, delivery } };
       });
     }
@@ -593,7 +633,7 @@ export function useConversation(
   const savingDraft = !!savingRequest;
   const draftLocked =
     savingDraft ||
-    (review?.request !== request && turn?.delivery === "sending");
+    (review?.request.turnId !== currentId && turn?.delivery === "sending");
   // Guard repeated events before React commits the disabled controls.
   const attempt = save ?? review;
   function submitting() {
@@ -665,11 +705,11 @@ export function useConversation(
               .catch(() => undefined)
           : undefined;
       setChat((state) => {
-        if (state.save?.request !== source) return state;
+        if (state.save?.request.turnId !== source.turnId) return state;
         if (!(error instanceof ConvexError))
           return { ...state, save: { ...state.save, status: "uncertain" } };
         if (revoked(error.data)) return { ...empty, revoked: true };
-        if (state.review?.request !== source)
+        if (state.review?.request.turnId !== source.turnId)
           return { ...state, save: undefined };
         if (error.data === "STALE_TURN")
           return { ...state, save: undefined, review: undefined };
@@ -725,13 +765,7 @@ export function useConversation(
         });
         setChat((state) => {
           if (state.read !== pending) return state;
-          if (answer.interrupted)
-            return {
-              ...state,
-              read: undefined,
-              context: [],
-              reviewSnapshotId: undefined,
-            };
+          if (answer.interrupted) return clearHistory(state);
           if (answer.failed)
             return { ...state, read: { ...pending, failed: true } };
           return {
@@ -758,13 +792,8 @@ export function useConversation(
           const code = error instanceof ConvexError ? error.data : undefined;
           if (revoked(code)) return { ...empty, revoked: true };
           if (code === "STALE_TURN") return { ...state, read: undefined };
-          if (code === "CONSENT_REQUIRED")
-            return {
-              ...state,
-              read: undefined,
-              context: [],
-              reviewSnapshotId: undefined,
-            };
+          if (code === "CONSENT_REQUIRED" || code === "STALE_CONTEXT")
+            return clearHistory(state);
           return { ...state, read: { ...pending, failed: true } };
         });
       }
@@ -776,33 +805,31 @@ export function useConversation(
       read &&
       !read.failed &&
       !checkingAccess &&
-      read.request.consentVersion === consentVersion
+      read.request.consentVersion === consentVersion &&
+      read.request.contextVersion === contextVersion
     )
       void finishRead(read);
-  }, [read, checkingAccess, consentVersion, finishRead]);
+  }, [read, checkingAccess, consentVersion, contextVersion, finishRead]);
 
   const finished = turn?.reservation === "finished";
   const waiting =
     turn?.reservation === "running" || turn?.delivery === "sending";
   const blocked = consentVersion === null || chat.revoked;
   const busy =
-    checkingAccess ||
-    savingDraft ||
-    (waiting && !stopped && request?.consentVersion === consentVersion);
+    checkingAccess || savingDraft || (waiting && !stopped && currentContext);
   const canRetry =
     !blocked &&
     !savingDraft &&
     turn?.delivery === "lost" &&
     !stopped &&
     !turn.reservation &&
-    request?.consentVersion === consentVersion;
+    currentContext;
 
   function send(content: string) {
     if (blocked || busy || submitting() || !content.trim()) return;
     // Only answered exchanges enter context. A new send must not silently
     // replay a request the person stopped waiting for or chose not to retry.
-    const context =
-      request?.consentVersion === consentVersion ? chat.context : [];
+    const context = currentContext ? chat.context : [];
     const modelContext = context.map(
       ({ role, content, reviewedTurnId, continued }) => {
         if (!reviewedTurnId) return { role, content };
@@ -824,7 +851,8 @@ export function useConversation(
       recordId,
       conversationId,
       consentVersion,
-      ...(chat.reviewSnapshotId && request?.consentVersion === consentVersion
+      contextVersion,
+      ...(chat.reviewSnapshotId && currentContext
         ? { reviewSnapshotId: chat.reviewSnapshotId }
         : {}),
       turnId: crypto.randomUUID(),
@@ -840,9 +868,15 @@ export function useConversation(
     setChat((state) => ({
       ...state,
       read: undefined,
+      readInterrupted: false,
       transcript: [
         ...state.transcript,
-        { id: next.turnId, consentVersion, message: message.content },
+        {
+          id: next.turnId,
+          consentVersion,
+          contextVersion,
+          message: message.content,
+        },
       ],
       context,
       turn: { request: next, delivery: "sending" },
@@ -883,7 +917,13 @@ export function useConversation(
     conflict: review?.conflict,
     invalidDraft: review?.invalid,
     countNotice: review?.countNotice,
-    retryRead: read?.failed ? () => finishRead(read) : undefined,
+    readInterrupted: chat.readInterrupted,
+    retryRead:
+      read?.failed &&
+      read.request.contextVersion === contextVersion &&
+      read.request.consentVersion === consentVersion
+        ? () => finishRead(read)
+        : undefined,
     transcript: chat.transcript,
     receipts: chat.receipts,
     corrected(activityId: ActivityId, updated: ReceiptDetail) {

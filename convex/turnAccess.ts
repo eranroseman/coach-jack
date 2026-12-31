@@ -1,10 +1,15 @@
 import { ConvexError, v, type Infer } from "convex/values";
+import type { Doc } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import { requireActiveRecord, requireConsent } from "./records";
 import { turnFields } from "./schema";
 
 const turnValidator = v.object(turnFields);
 export type Turn = Infer<typeof turnValidator>;
+
+export function requireContext(record: Doc<"records">, version: number) {
+  if (record.contextVersion !== version) throw new ConvexError("STALE_CONTEXT");
+}
 
 export function findTurn(
   ctx: QueryCtx,
@@ -46,11 +51,13 @@ export async function requireLatestTurn(ctx: QueryCtx, turn: Turn) {
 
 export async function reading(ctx: QueryCtx, turn: Turn) {
   const { record, current } = await requireLatestTurn(ctx, turn);
+  requireContext(record, current.contextVersion);
   return { record, selection: requireConsent(record, current.consentVersion) };
 }
 
 export async function running(ctx: QueryCtx, turn: Turn) {
   const { record, current } = await requireLatestTurn(ctx, turn);
+  requireContext(record, current.contextVersion);
   if (!current.current) throw new ConvexError("STALE_TURN");
   return {
     record,
@@ -66,6 +73,7 @@ export async function requireContinuation(
   const record = await requireActiveRecord(ctx, turn.recordId);
   const current = await findTurn(ctx, turn);
   if (!current?.current) throw new ConvexError("STALE_TURN");
+  requireContext(record, current.contextVersion);
   if (
     current.state !== "complete" ||
     !current.draftOffered ||

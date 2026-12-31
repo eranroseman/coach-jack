@@ -16,6 +16,7 @@ import { seedWeek45 } from "./weekFixtures";
 import * as weekly from "./weekly";
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -131,6 +132,7 @@ async function setup(model = "", initialPrompt?: string | null) {
     reviewSnapshotId?: string,
   ) =>
     pilot.alice.action(api.coach.sendTurn, {
+      contextVersion: 0,
       ...scope,
       consentVersion,
       ...(reviewSnapshotId ? { reviewSnapshotId } : {}),
@@ -329,6 +331,7 @@ test("an immediate date answer can complete a clarification without exposing the
   const { alice, turn } = await setup();
   const send = (sequence: number, content: string) =>
     alice.action(api.coach.sendTurn, {
+      contextVersion: 0,
       ...turn,
       turnId: String(sequence),
       sequence,
@@ -350,6 +353,7 @@ test("a status exchange interrupts a bare date answer while an explicit report c
   const { alice, turn, t } = await setup();
   const send = (sequence: number, content: string) =>
     alice.action(api.coach.sendTurn, {
+      contextVersion: 0,
       ...turn,
       turnId: String(sequence),
       sequence,
@@ -401,6 +405,7 @@ test("a later status reply prevents an older model step from superseding the ope
   fetch.mockImplementationOnce(async (...args) => {
     const older = await next(...args);
     const status = await alice.action(api.coach.sendTurn, {
+      contextVersion: 0,
       ...turn,
       sequence: 3,
       turnId: "status",
@@ -467,6 +472,7 @@ test("a draft, publish and rollback apply at the next new turn", async () => {
     });
     const send = (sequence: number) =>
       alice.action(api.coach.sendTurn, {
+        contextVersion: 0,
         ...turn,
         turnId: String(sequence),
         sequence,
@@ -1037,6 +1043,7 @@ test.each([
 
     script(read, { name: "saveReview", args: late }, "Updated.");
     await alice.action(api.coach.sendTurn, {
+      contextVersion: 0,
       ...other,
       turnId: "third",
       sequence: 3,
@@ -1108,6 +1115,7 @@ test("an unrelated failure preserves the last check-in the tab received", async 
     "Done.",
   );
   await alice.action(api.coach.sendTurn, {
+    contextVersion: 0,
     ...turn,
     turnId: "third",
     sequence: 3,
@@ -1673,6 +1681,7 @@ test("other accounts and an uninvited session cannot trigger inference or recove
   for (const actor of [bob, uninvited]) {
     await expect(
       actor.action(api.coach.sendTurn, {
+        contextVersion: 0,
         ...turn,
         consentVersion: 1,
         sequence: 1,
@@ -2040,6 +2049,7 @@ test("a due weekly check-in stays out of quick log and barrier turns and moves o
 
     script("Try putting your shoes by the door.");
     const barrier = await alice.action(api.coach.sendTurn, {
+      contextVersion: 0,
       recordId,
       conversationId,
       turnId: "barrier",
@@ -2062,6 +2072,7 @@ test("a due weekly check-in stays out of quick log and barrier turns and moves o
       "Postponed until 10:00 this morning.",
     );
     const postponed = await alice.action(api.coach.sendTurn, {
+      contextVersion: 0,
       recordId,
       conversationId,
       turnId: "postpone",
@@ -2570,6 +2581,7 @@ test("a continued week read exposes only the declined pair to the model", async 
   ];
   script({ name: log.name, args: { activities: [walk], reads } }, "Review.");
   await alice.action(api.coach.sendTurn, {
+    contextVersion: 0,
     ...scope,
     sequence: 1,
     consentVersion: 1,
@@ -3529,4 +3541,266 @@ test("the SDK accepts exactly one draft input and answers weekly overlap without
       ).draft,
     ).toBeUndefined();
   }
+});
+
+async function sharedSleep() {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+  const { alice, aliceId, t, turn } = await setup();
+  const other = t.withIdentity({ subject: aliceId });
+  const { recordId, conversationId } = turn;
+  await alice.mutation(api.lifestyleReviews.submit, {
+    recordId,
+    revision: 0,
+    values: { sleep: 3, stress: 8 },
+  });
+  const history = () =>
+    other.query(api.lifestyleReviews.history, { recordId, asOf: walk.date });
+  const { id } = (await history()).reviews[0].ratings.find(
+    (r) => r.pillar === "sleep",
+  )!;
+  await alice.mutation(api.lifestyleReviews.share, {
+    recordId,
+    id,
+    version: 1,
+    sharing: { kind: "now", conversationId, consentVersion: 1 },
+  });
+  const withdraw = () =>
+    other.mutation(api.lifestyleReviews.share, {
+      recordId,
+      id,
+      version: 2,
+      sharing: { kind: "private" },
+    });
+  const messages = [
+    { role: "assistant" as const, content: "echo-sentinel" },
+    { role: "user" as const, content: "Check this week" },
+  ];
+  const request = {
+    ...turn,
+    messages,
+    sequence: 1,
+    contextVersion: 1,
+    consentVersion: 1,
+  };
+  async function fresh() {
+    const fetch = scriptGateway(false, summary, "Fresh");
+    const result = await alice.action(api.coach.sendTurn, {
+      ...request,
+      turnId: "fresh",
+      sequence: 2,
+      contextVersion: 2,
+      messages: messages.slice(-1),
+    });
+    expect(result.text === "Fresh").toBe(true);
+    expect(fetch.mock.calls.length).toBe(2);
+    for (const [, init] of fetch.mock.calls)
+      expect(
+        /echo-sentinel|shared satisfaction ratings/i.test(String(init.body)),
+      ).toBe(false);
+  }
+  return { alice, turn, withdraw, request, fresh, history, id };
+}
+
+test("withdrawal between calls drops echoed text and preserves one save", async () => {
+  const { alice, turn, withdraw, request, fresh, history, id } =
+    await sharedSleep();
+  const fetch = scriptGateway(false, summary, "echo-sentinel");
+  const next = fetch.getMockImplementation()!;
+  fetch.mockImplementationOnce(async (...args) => {
+    await withdraw();
+    return next(...args);
+  });
+  const result = await alice.action(api.coach.sendTurn, request);
+  expect(result.interrupted).toBe(true);
+  expect(result.text.includes("echo-sentinel")).toBe(false);
+  expect(fetch.mock.calls.length).toBe(1);
+  const body = JSON.parse(String(fetch.mock.calls[0][1].body));
+  const content = body.messages
+    .map((m: { content: string }) => m.content)
+    .join("");
+  expect(content.includes('"pillar":"sleep","value":3')).toBe(true);
+  expect(content.includes('"pillar":"stress"')).toBe(false);
+  await fresh();
+  expect((await history()).reviews[0].ratings.some((r) => r.id === id)).toBe(
+    true,
+  );
+  await alice.mutation(api.lifestyleReviews.edit, {
+    recordId: turn.recordId,
+    id,
+    version: 3,
+    value: null,
+  });
+  expect((await history()).reviews[0].ratings.some((r) => r.id === id)).toBe(
+    false,
+  );
+});
+
+test.each(["before reserve", "last response"])(
+  "withdrawal at %s prevents stale delivery",
+  async (when) => {
+    const { alice, withdraw, request, fresh } = await sharedSleep();
+    const fetch = script("echo-sentinel");
+    if (when === "before reserve") {
+      await withdraw();
+      for (const contextVersion of [undefined, 1])
+        await expect(
+          alice.action(api.coach.sendTurn, { ...request, contextVersion }),
+        ).rejects.toThrow("STALE_CONTEXT");
+      expect(fetch.mock.calls.length).toBe(0);
+    } else {
+      const next = fetch.getMockImplementation()!;
+      fetch.mockImplementationOnce(async (...args) => {
+        await withdraw();
+        return next(...args);
+      });
+      const result = await alice.action(api.coach.sendTurn, request);
+      expect(result.interrupted).toBe(true);
+      expect(result.text.includes("echo-sentinel")).toBe(false);
+    }
+    await fresh();
+  },
+);
+
+test.each(["before", "between", "last"])(
+  "withdrawal %s continuation fetches preserves one save",
+  async (when) => {
+    const { alice, turn, withdraw, request, fresh } = await sharedSleep();
+    const reads = [{ name: "readWeek" as const, args: summary.args }];
+    script({ name: log.name, args: { activities: [walk], reads } }, "Review");
+    expect(
+      (await alice.action(api.coach.sendTurn, request)).draft?.reads,
+    ).toEqual(reads);
+    const save = () =>
+      alice.mutation(api.coachTurns.confirmActivities, {
+        ...turn,
+        ...log.args,
+      });
+    const receipts = await save();
+    const fetch = scriptGateway(false, summary, "echo-sentinel");
+    const next = fetch.getMockImplementation()!;
+    if (when === "before") await withdraw();
+    else {
+      if (when === "last") fetch.mockImplementationOnce(next);
+      fetch.mockImplementationOnce(async (...args) => {
+        await withdraw();
+        return next(...args);
+      });
+    }
+    const answer = await alice.action(api.coach.continueAfterSave, {
+      ...turn,
+      reads,
+      messages: request.messages,
+    });
+    expect(answer.interrupted).toBe(true);
+    expect(answer.text.includes("echo-sentinel")).toBe(false);
+    expect(fetch.mock.calls.length).toBe(
+      when === "before" ? 0 : when === "between" ? 1 : 2,
+    );
+    for (const [, init] of fetch.mock.calls)
+      expect(/shared satisfaction ratings/i.test(String(init.body))).toBe(true);
+    expect(await save()).toEqual(receipts);
+    expect((await alice.action(api.coach.sendTurn, request)).receipts).toEqual(
+      receipts,
+    );
+    await fresh();
+    expect(
+      (
+        await alice.query(api.records.previewDeletion, {
+          recordId: turn.recordId,
+        })
+      ).counts.activities,
+    ).toBe(1);
+  },
+);
+
+test("withdrawal prevents a grant, tool read, proposal and draft promotion", async () => {
+  const { alice, turn, withdraw } = await sharedSleep();
+  const versions = { consentVersion: 1, contextVersion: 1, sequence: 1 };
+  const other = { ...turn, conversationId: "B" };
+  await startFixtureWork(alice, { ...turn, ...versions });
+  await alice.mutation(internal.coachTurns.reserve, { ...other, ...versions });
+  await withdraw();
+  await expect(
+    alice.mutation(internal.coachTurns.grantWork, other),
+  ).rejects.toThrow("STALE_CONTEXT");
+  await expect(
+    alice.query(internal.coachingFacts.readGoals, turn),
+  ).rejects.toThrow("STALE_CONTEXT");
+  await expect(
+    alice.mutation(internal.proposals.offer, {
+      ...turn,
+      reason: "Review",
+      change: { kind: "createGoal", words: "Rest", pillar: "sleep" },
+    }),
+  ).rejects.toThrow("STALE_CONTEXT");
+  const saved = await alice.mutation(internal.coachTurns.finish, {
+    ...turn,
+    failed: false,
+    draftOffered: true,
+    reviewVersions: { "2026-W51": 1 },
+  });
+  expect(saved.interrupted).toBe(true);
+  expect(saved.reviewSnapshotId).toBeUndefined();
+  await expect(
+    alice.mutation(api.coachTurns.confirmActivities, { ...turn, ...log.args }),
+  ).rejects.toThrow("TURN_CLOSED");
+});
+
+test("remembered ratings cross tabs, while newer private ratings and deleted ratings stay out of requests", async () => {
+  const { alice, request, id } = await sharedSleep();
+  const { recordId } = request;
+  await alice.mutation(api.lifestyleReviews.share, {
+    recordId,
+    id,
+    version: 2,
+    sharing: { kind: "remember" },
+  });
+  vi.setSystemTime(new Date("2027-01-17T18:00:00Z"));
+  await alice.mutation(api.lifestyleReviews.submit, {
+    recordId,
+    values: { sleep: 7 },
+    revision: 1,
+  });
+  for (const contextVersion of [2, 3]) {
+    const fetch = scriptGateway(false, summary, "Fresh");
+    const result = await alice.action(api.coach.sendTurn, {
+      ...request,
+      messages: request.messages.slice(-1),
+      conversationId: "B",
+      turnId: String(contextVersion),
+      sequence: contextVersion,
+      contextVersion,
+    });
+    expect(result.text === "Fresh").toBe(true);
+    expect(fetch.mock.calls.length).toBe(2);
+    for (const [, init] of fetch.mock.calls) {
+      const content = JSON.parse(String(init.body))
+        .messages.map((m: { content: string }) => m.content)
+        .join("");
+      expect(content.includes('"pillar":"sleep","value":3')).toBe(
+        contextVersion === 2,
+      );
+      expect(content.includes('"pillar":"sleep","value":7')).toBe(false);
+    }
+    if (contextVersion === 2)
+      await alice.mutation(api.lifestyleReviews.edit, {
+        recordId,
+        id,
+        version: 3,
+        value: null,
+      });
+  }
+});
+
+test("omission is accepted only for the initial context", async () => {
+  const { alice, turn } = await setup();
+  script("Fresh");
+  const result = await alice.action(api.coach.sendTurn, {
+    ...turn,
+    consentVersion: 1,
+    sequence: 1,
+    messages: [{ role: "user", content: "Start" }],
+  });
+  expect(result.text === "Fresh").toBe(true);
 });

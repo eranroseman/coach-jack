@@ -16,6 +16,7 @@ const preferences = vi.fn((args: Record<string, never> | "skip") =>
   args === "skip" ? undefined : saved,
 );
 const update = vi.fn();
+let sharing = { kind: "remember" };
 const query = vi.fn();
 const confirmDeletion = vi.fn();
 vi.mock("convex/react", () => ({
@@ -32,7 +33,13 @@ vi.mock("convex/react", () => ({
               {
                 date: "2026-12-20",
                 ratings: [
-                  { id: "rating", pillar: "sleep", version: 1, value: 3 },
+                  {
+                    id: "rating",
+                    pillar: "sleep",
+                    version: 1,
+                    value: 3,
+                    sharing,
+                  },
                 ],
               },
             ],
@@ -263,6 +270,47 @@ test("Settings shows dated sparse ratings and sends versioned corrections and de
     await act(async () => panel.querySelector("button")!.click());
     expect(panel.textContent).toContain("2026-12-20");
     expect(panel.textContent?.match(/Unrated/g)).toHaveLength(5);
+    await act(async () =>
+      [...panel.querySelectorAll("button")]
+        .find((b) => b.textContent === "Withdraw permission")!
+        .click(),
+    );
+    expect(update).toHaveBeenLastCalledWith({
+      recordId: record.recordId,
+      id: "rating",
+      version: 1,
+      sharing: { kind: "private" },
+    });
+    expect(
+      [...panel.querySelectorAll("button")].some(
+        (button) => button.textContent === "Discuss this now",
+      ),
+    ).toBe(false);
+    sharing = { kind: "private" };
+    await act(async () =>
+      root.render(
+        <Settings record={record} conversationId="here" consentVersion={2} />,
+      ),
+    );
+    for (const [label, scope] of [
+      [
+        "Discuss this now",
+        { kind: "now", conversationId: "here", consentVersion: 2 },
+      ],
+      ["Remember this", { kind: "remember" }],
+    ] as const) {
+      await act(async () =>
+        [...panel.querySelectorAll("button")]
+          .find((b) => b.textContent === label)!
+          .click(),
+      );
+      expect(update).toHaveBeenLastCalledWith({
+        recordId: record.recordId,
+        id: "rating",
+        version: 1,
+        sharing: scope,
+      });
+    }
     const input = panel.querySelector("input")!;
     input.value = "4";
     await act(async () => input.form!.requestSubmit());
@@ -284,6 +332,7 @@ test("Settings shows dated sparse ratings and sends versioned corrections and de
       value: null,
     });
   } finally {
+    sharing = { kind: "remember" };
     await act(async () => root.unmount());
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
   }

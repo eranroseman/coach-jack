@@ -262,7 +262,10 @@ type Reply = {
 
 function gatewayOptions(
   selection: ModelSelection,
-  checkAccess: () => Promise<ModelSelection>,
+  checkAccess: () => Promise<{
+    selection: ModelSelection;
+    ratings?: { pillar: string; value: number }[];
+  }>,
   evidence?: { sequence: number; phase: EvidencePhase },
 ) {
   if (!env.KILO_API_KEY) throw new Error("Unavailable");
@@ -272,12 +275,20 @@ function gatewayOptions(
     const request = JSON.parse(init.body) as Record<string, unknown>;
     // Check at the last possible moment, including the first request and every
     // follow-up. Never switch a running conversation to a different model.
-    const current = await checkAccess();
+    const { selection: current, ratings } = await checkAccess();
     if (
       !sameSelection(selection, current) ||
       request.model !== selection.model
     ) {
       throw new ConvexError("CONSENT_REQUIRED");
+    }
+    if (ratings?.length) {
+      if (!Array.isArray(request.messages))
+        throw new Error("Invalid Kilo messages");
+      request.messages.unshift({
+        role: "system",
+        content: `Shared satisfaction ratings (1–10) ${JSON.stringify(ratings)}`,
+      });
     }
     const provider = {
       only: current.providers,
@@ -354,7 +365,7 @@ export const verifyLivePrompt = internalAction({
       await checkPromptFingerprint(bytes, fingerprint);
       const today = localDateAt(Date.now(), "UTC");
       const result = await generateText({
-        ...gatewayOptions(selection, async () => (await current()).selection),
+        ...gatewayOptions(selection, current),
         system: renderCoachPrompt(template, today, weekOf(today)),
         prompt: "Are you available? Reply briefly.",
       });
@@ -373,6 +384,7 @@ export const sendTurn = action({
     reviewSnapshotId: v.optional(v.string()),
     sequence: v.number(),
     consentVersion: v.number(),
+    contextVersion: v.optional(v.number()),
     messages: v.array(
       v.object({
         role: v.union(v.literal("user"), v.literal("assistant")),
@@ -394,7 +406,14 @@ export const sendTurn = action({
   }),
   handler: async (
     ctx,
-    { messages, sequence, consentVersion, reviewSnapshotId, ...turn },
+    {
+      messages,
+      sequence,
+      consentVersion,
+      contextVersion,
+      reviewSnapshotId,
+      ...turn
+    },
   ): Promise<Reply> => {
     const latest = messages.at(-1);
     if (latest?.role !== "user" || !latest.content.trim())
@@ -404,6 +423,7 @@ export const sendTurn = action({
       reviewSnapshotId,
       sequence,
       consentVersion,
+      contextVersion,
     });
     if (reservation.result) {
       if (reservation.state === "running") {
@@ -580,7 +600,7 @@ export const sendTurn = action({
     });
     if (saved.interrupted) {
       return {
-        text: "Chat settings changed. Review consent before sending a new message.",
+        text: "Chat settings changed. Ask again for a fresh answer.",
         ...saved,
       };
     }
@@ -698,7 +718,7 @@ export const continueAfterSave = action({
           await ctx.storage.get(storageId),
         );
         const result = await generateText({
-          ...gatewayOptions(selection, async () => (await access()).selection, {
+          ...gatewayOptions(selection, access, {
             sequence,
             phase: "continuation",
           }),
@@ -735,10 +755,13 @@ export const continueAfterSave = action({
             text: "Your activity was saved. Retry the answer to check the fresh record.",
           };
     } catch (error) {
-      if (error instanceof ConvexError && error.data === "CONSENT_REQUIRED")
+      if (
+        error instanceof ConvexError &&
+        (error.data === "CONSENT_REQUIRED" || error.data === "STALE_CONTEXT")
+      )
         return {
           interrupted: true,
-          text: "Chat settings changed. Review consent before sending a new message.",
+          text: "Chat settings changed. Ask again for a fresh answer.",
         };
       throw error;
     }

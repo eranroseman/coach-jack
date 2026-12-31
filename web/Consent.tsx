@@ -90,6 +90,11 @@ export function Consent(props: Props) {
             reply.
           </p>
           <p>
+            Ratings stay private unless you share them individually. Renewing
+            chat consent shares no additional ratings. You can withdraw
+            permission in Settings. Messages already sent cannot be recalled.
+          </p>
+          <p>
             Coach Jack requests <strong>{model}</strong> through{" "}
             {new Intl.ListFormat("en", { type: "disjunction" }).format(names)}{" "}
             only.

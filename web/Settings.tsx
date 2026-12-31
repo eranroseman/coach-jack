@@ -11,6 +11,8 @@ type RecordInfo = { recordId: Id<"records">; timeZone: string };
 type SettingsProps = {
   record: RecordInfo | null;
   active?: boolean;
+  conversationId?: string;
+  consentVersion?: number | null;
   onDeletionRequested?: (recordId: RecordInfo["recordId"]) => void;
 };
 
@@ -29,6 +31,8 @@ const countLabels: Record<string, string> = {
 
 export function Settings({
   record,
+  conversationId,
+  consentVersion,
   active = true,
   onDeletionRequested,
 }: SettingsProps) {
@@ -47,7 +51,12 @@ export function Settings({
         active={active}
       />
       {active && (
-        <LifestyleReview key={`${record.recordId}-review`} {...record} />
+        <LifestyleReview
+          conversationId={conversationId}
+          consentVersion={consentVersion}
+          key={`${record.recordId}-review`}
+          {...record}
+        />
       )}
       <RecordDeletion
         key={`deletion-${record.recordId}`}

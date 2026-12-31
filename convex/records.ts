@@ -60,7 +60,8 @@ export function requireConsent(
 }
 
 type RecordChange =
-  | { kind: "lifestyleReview"; reviews: number; ratings: number }
+  | { kind: "lifestyleReview"; ratings: number }
+  | { kind: "ratingChanged"; ratings: 0 | -1 }
   | { kind: "goalCreated" }
   | { kind: "focusChanged" | "goalChanged"; focusId: Id<"goals"> | null }
   | { kind: "activityLogged" | "activityCorrected" | "activityRemoved" }
@@ -87,8 +88,11 @@ export async function recordChanged(
   const patch: Partial<Doc<"records">> = { revision };
   switch (change.kind) {
     case "lifestyleReview":
-      patch.lifestyleReviewCount =
-        (record.lifestyleReviewCount ?? 0) + change.reviews;
+      patch.lifestyleReviewCount = (record.lifestyleReviewCount ?? 0) + 1;
+      patch.ratingCount = (record.ratingCount ?? 0) + change.ratings;
+      break;
+    case "ratingChanged":
+      patch.contextVersion = record.contextVersion + 1;
       patch.ratingCount = (record.ratingCount ?? 0) + change.ratings;
       break;
     case "goalCreated":
@@ -174,7 +178,11 @@ export const current = query({
   args: {},
   returns: v.object({
     record: v.nullable(
-      v.object({ recordId: v.id("records"), timeZone: v.string() }),
+      v.object({
+        recordId: v.id("records"),
+        timeZone: v.string(),
+        contextVersion: v.number(),
+      }),
     ),
     selection: modelSelection,
     consentVersion: v.nullable(v.number()),
@@ -185,7 +193,11 @@ export const current = query({
     const selection = requestedModel();
     return {
       record: record
-        ? { recordId: record._id, timeZone: record.timeZone }
+        ? {
+            recordId: record._id,
+            timeZone: record.timeZone,
+            contextVersion: record.contextVersion,
+          }
         : null,
       selection,
       consentVersion: acceptedVersion(record, selection),
@@ -238,6 +250,7 @@ export const start = mutation({
       accountId,
       state: "active",
       revision: 0,
+      contextVersion: 0,
       consent: { selection: current, version: 1 },
       timeZone: validateTimeZone(timeZone),
       focusId: null,

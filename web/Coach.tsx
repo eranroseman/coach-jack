@@ -37,6 +37,8 @@ const TRANSCRIPT_PAGE_SIZE = 30;
 type Props = {
   timeZone?: string;
   recordId: RecordId;
+  conversationId?: string;
+  contextVersion?: number;
   consentVersion: number | null;
   active?: boolean;
   onLogActivity?: (button: HTMLButtonElement) => void;
@@ -51,6 +53,8 @@ export function Coach(props: Props) {
 function Conversation({
   timeZone,
   recordId,
+  conversationId: tab,
+  contextVersion = 0,
   consentVersion,
   active = true,
   onLogActivity,
@@ -58,7 +62,14 @@ function Conversation({
   focusRequest,
 }: Props) {
   const [editing, setEditing] = useState<ActivityId>();
-  const chat = useConversation(recordId, consentVersion, active);
+  const [conversationId] = useState(() => tab ?? crypto.randomUUID());
+  const chat = useConversation(
+    recordId,
+    consentVersion,
+    active,
+    contextVersion,
+    conversationId,
+  );
   const latestTurn = chat.transcript.at(-1);
   const heading = useRef<HTMLHeadingElement>(null);
   const revokedNotice = useRef<HTMLParagraphElement>(null);
@@ -287,9 +298,13 @@ function Conversation({
           const firstRevealed = index === 0 && earliestRevealed !== undefined;
           return (
             <div className="chat-turn" key={entry.id}>
-              {previous && previous.consentVersion !== entry.consentVersion && (
-                <ConversationBoundary />
-              )}
+              {previous &&
+                (previous.consentVersion !== entry.consentVersion ||
+                  previous.contextVersion !== entry.contextVersion) && (
+                  <ConversationBoundary
+                    renewed={previous.consentVersion !== entry.consentVersion}
+                  />
+                )}
               <p
                 ref={firstRevealed ? earlierMessage : undefined}
                 tabIndex={firstRevealed ? -1 : undefined}
@@ -353,6 +368,11 @@ function Conversation({
                       )}
                     </Fragment>
                   ))}
+                {entry.id === chat.savedTurnId && chat.readInterrupted && (
+                  <p role="status">
+                    Your activity was saved. Ask again for a fresh answer.
+                  </p>
+                )}
                 {entry.id === chat.savedTurnId && chat.retryRead && (
                   <>
                     <p role="alert">
@@ -411,8 +431,11 @@ function Conversation({
         })}
         {latestTurn &&
           consentVersion !== null &&
-          latestTurn.consentVersion !== consentVersion && (
-            <ConversationBoundary />
+          (latestTurn.consentVersion !== consentVersion ||
+            latestTurn.contextVersion !== contextVersion) && (
+            <ConversationBoundary
+              renewed={latestTurn.consentVersion !== consentVersion}
+            />
           )}
       </div>
       {editing && (
@@ -591,17 +614,24 @@ function Conversation({
           </button>
         </form>
       )}
-      {active && <LifestyleReview recordId={recordId} timeZone={timeZone} />}
+      {active && (
+        <LifestyleReview
+          conversationId={conversationId}
+          consentVersion={consentVersion}
+          recordId={recordId}
+          timeZone={timeZone}
+        />
+      )}
       {active && <Goals recordId={recordId} />}
     </section>
   );
 }
 
-function ConversationBoundary() {
+function ConversationBoundary({ renewed }: { renewed: boolean }) {
   return (
     <p className="conversation-boundary">
-      New conversation. Earlier messages stay visible here. Coach Jack starts
-      with a fresh chat history.
+      {renewed ? "New conversation." : "Rating settings changed."} Earlier
+      messages stay visible here. Coach Jack starts with a fresh chat history.
     </p>
   );
 }

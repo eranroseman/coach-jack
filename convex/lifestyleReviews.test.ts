@@ -88,3 +88,100 @@ test("four local weeks across spring DST use midnight in the record time zone", 
   vi.setSystemTime(new Date("2027-03-21T05:00:00Z"));
   expect((await history()).due).toBe(true);
 });
+
+test("temporary and remembered permissions cover only the selected rating", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+  const { alice, bob, t } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  const other = await startFixtureRecord(bob);
+  const goals = () => alice.query(api.goals.list, { recordId });
+  const connection = await alice.mutation(api.goals.create, {
+    recordId,
+    words: "Call a friend",
+    pillar: "connection",
+    revision: (await goals()).revision,
+  });
+  await alice.mutation(api.goals.focus, {
+    recordId,
+    id: connection,
+    revision: (await goals()).revision,
+  });
+  const before = await goals();
+  const history = () =>
+    alice.query(api.lifestyleReviews.history, { recordId, asOf: "2026-12-20" });
+  await alice.mutation(api.lifestyleReviews.submit, {
+    recordId,
+    values: { sleep: 3 },
+    revision: 0,
+  });
+  const first = (await history()).reviews[0].ratings[0];
+  expect(first.sharing.kind).toBe("private");
+  const now = { kind: "now" as const, conversationId: "A", consentVersion: 1 };
+  const args = { recordId, id: first.id, version: 1, sharing: now };
+  await expect(
+    bob.mutation(api.lifestyleReviews.share, { ...args, recordId: other }),
+  ).rejects.toThrow();
+  await alice.mutation(api.lifestyleReviews.share, args);
+  await expect(
+    alice.mutation(api.lifestyleReviews.share, args),
+  ).rejects.toThrow();
+  const read = async (
+    conversationId: string,
+    sequence: number,
+    contextVersion: number,
+    consentVersion = 1,
+  ) => {
+    const turn = { recordId, conversationId, turnId: String(sequence) };
+    await alice.mutation(internal.coachTurns.reserve, {
+      ...turn,
+      sequence,
+      contextVersion,
+      consentVersion,
+    });
+    return (await alice.query(internal.coachTurns.checkAccess, turn)).ratings;
+  };
+  const sleep = [{ pillar: "sleep", value: 3 }];
+  expect(await read("A", 1, 1)).toEqual(sleep);
+  expect(await read("B", 1, 1)).toEqual([]);
+  vi.stubEnv("COACH_MODEL", "new-model");
+  await alice.mutation(api.records.renewConsent, {
+    recordId,
+    selection: (await alice.query(api.records.current)).selection,
+  });
+  expect(await read("A", 2, 1, 2)).toEqual([]);
+  await expect(
+    alice.mutation(api.lifestyleReviews.share, { ...args, version: 2 }),
+  ).rejects.toThrow();
+  await alice.mutation(api.lifestyleReviews.share, {
+    ...args,
+    version: 2,
+    sharing: { kind: "remember" },
+  });
+  vi.setSystemTime(new Date("2027-01-17T18:00:00Z"));
+  await alice.mutation(api.lifestyleReviews.submit, {
+    recordId,
+    values: { sleep: 7 },
+    revision: 1,
+  });
+  expect(await read("B", 2, 2, 2)).toEqual(sleep);
+  await alice.mutation(api.lifestyleReviews.edit, {
+    recordId,
+    id: first.id,
+    version: 3,
+    value: 4,
+  });
+  expect(await read("B", 3, 3, 2)).toEqual([]);
+  expect((await history()).reviews[0].ratings[0].sharing.kind).toBe("private");
+  expect(await goals()).toMatchObject({
+    focusId: connection,
+    goals: before.goals,
+  });
+  for (const table of [
+    "profiles",
+    "plannedActivities",
+    "weeklyPlans",
+    "proposals",
+  ] as const)
+    expect(await t.run(({ db }) => db.query(table).first())).toBeNull();
+});

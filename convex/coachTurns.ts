@@ -1,3 +1,4 @@
+import { modelRatings, visibleRatings } from "./lifestyleReviews";
 import { coachToolEvidence } from "./coachToolEvidence";
 import { ConvexError, v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
@@ -61,6 +62,7 @@ import {
   latestTurn,
   reading,
   requireContinuation,
+  requireContext,
   requireLatestTurn,
   running,
   type Turn,
@@ -155,6 +157,7 @@ async function boundContinuation(ctx: QueryCtx, args: Continuation) {
 export const continuationAccess = internalQuery({
   args: continuationFields,
   returns: v.object({
+    ratings: modelRatings,
     selection: modelSelection,
     storageId: v.id("_storage"),
     today: v.string(),
@@ -172,6 +175,7 @@ export const continuationAccess = internalQuery({
       today,
       storageId: revision.storageId,
       sequence: current.sequence!,
+      ratings: await visibleRatings(ctx, args),
     };
   },
 });
@@ -361,6 +365,7 @@ export const reserve = internalMutation({
   args: {
     ...turnFields,
     consentVersion: v.number(),
+    contextVersion: v.optional(v.number()),
     sequence: v.number(),
     reviewSnapshotId: v.optional(v.string()),
   },
@@ -382,7 +387,7 @@ export const reserve = internalMutation({
   ),
   handler: async (
     ctx,
-    { consentVersion, sequence, reviewSnapshotId, ...turn },
+    { consentVersion, contextVersion = 0, sequence, reviewSnapshotId, ...turn },
   ) => {
     const { recordId, conversationId, turnId } = turn;
     const record = await requireActiveRecord(ctx, recordId);
@@ -403,6 +408,7 @@ export const reserve = internalMutation({
       return { state: seen.state, result: await result(ctx, seen) };
     }
 
+    requireContext(record, contextVersion);
     const selection = requireConsent(record, consentVersion);
     // A stopped request can reach the server after a later message in the tab.
     if (sequence <= (previous?.sequence ?? 0))
@@ -429,11 +435,13 @@ export const reserve = internalMutation({
     const acknowledged = [previous, review].find(
       (row) =>
         row?.consentVersion === consentVersion &&
+        row.contextVersion === contextVersion &&
         row.reviewSnapshot?.id === reviewSnapshotId &&
         row.reviewSnapshot,
     )?.reviewSnapshot;
     const id = await ctx.db.insert("coachTurns", {
       reservationDate: today,
+      contextVersion,
       ...turn,
       reviewSnapshot: acknowledged,
       promptRevisionId: prompt?.revisionId,
@@ -452,6 +460,7 @@ export const reserve = internalMutation({
       selection,
       prompt,
       ...(previous?.consentVersion === consentVersion &&
+      previous.contextVersion === contextVersion &&
       previous.sequence === sequence - 1 &&
       previous.asksActivityDate
         ? { answersActivityDate: true as const }
@@ -466,6 +475,7 @@ export const grantWork = internalMutation({
   returns: v.null(),
   handler: async (ctx, turn) => {
     const { record, current } = await requireLatestTurn(ctx, turn);
+    requireContext(record, current.contextVersion);
     requireConsent(record, current.consentVersion);
     const previous = await reviewTurn(ctx, turn);
     if (!current.readOnly) throw new ConvexError("TURN_CLOSED");
@@ -494,8 +504,14 @@ export const expire = internalMutation({
 
 export const checkAccess = internalQuery({
   args: turnFields,
-  returns: modelSelection,
-  handler: async (ctx, turn) => (await reading(ctx, turn)).selection,
+  returns: v.object({ selection: modelSelection, ratings: modelRatings }),
+  handler: async (ctx, turn) => {
+    const { selection } = await reading(ctx, turn);
+    return {
+      selection,
+      ratings: await visibleRatings(ctx, turn),
+    };
+  },
 });
 
 export const finish = internalMutation({
@@ -524,7 +540,9 @@ export const finish = internalMutation({
     },
   ) => {
     const { record, current } = await requireLatestTurn(ctx, turn);
-    const interrupted = acceptedVersion(record) !== current.consentVersion;
+    const interrupted =
+      acceptedVersion(record) !== current.consentVersion ||
+      record.contextVersion !== current.contextVersion;
     const state = failed || interrupted ? "failed" : "complete";
     const offered =
       state === "complete" &&
