@@ -44,7 +44,9 @@ function plannedActivityStatusLabel(
   start: string,
   today: string,
 ) {
-  if (item.paused) return "Paused";
+  if (item.paused && item.outcome.status === "partial")
+    return "Partly completed · remaining occasions paused";
+  if (item.paused && item.outcome.status === "unknown") return "Paused";
   if (upcoming(item, start, today)) return "Upcoming";
   const { status, reason } = item.outcome;
   if (reason === "missing_reps") return "Repetition counts incomplete";

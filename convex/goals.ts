@@ -5,11 +5,12 @@ import { recordChanged, requireActiveRecord } from "./records";
 import { goalFields } from "./schema";
 import { Temporal } from "@js-temporal/polyfill";
 import { localDateAt, weekOf } from "./domain/calendar";
-import { forPlan } from "./actionMatches";
+import { describeCriteria } from "./domain/actions";
+import type { PlannedDraft } from "./domain/outcomes";
 import { pauseAction } from "./planChanges";
 import { instant, recomputeDue, schedule } from "./reminderSchedule";
 import { pauseRoutine } from "./routines";
-import { bumpWeeks } from "./weekly";
+import { bumpWeeks, plannedOutcome } from "./weekly";
 
 export type GoalId = Id<"goals">;
 const goal = v.object({ id: v.id("goals"), ...goalFields });
@@ -96,6 +97,34 @@ const preview = v.object({
 export type PausePreview = Infer<typeof preview>;
 const target = { recordId: v.id("records"), id: v.id("goals") };
 
+const weekday = new Intl.DateTimeFormat("en-US", {
+  weekday: "long",
+  timeZone: "UTC",
+});
+
+function actionLabel(plan: PlannedDraft, week?: string, fulfilledCount = 0) {
+  const { type, date, localTime, schedule, repeat, criteria, times, hopedFor } =
+    plan;
+  const day = date ? weekday.format(new Date(date)) : "Flexible";
+  return [
+    type,
+    day,
+    week && (date ?? week),
+    localTime,
+    schedule,
+    repeat?.kind === "routine" && repeat.cue,
+    describeCriteria(criteria),
+    times > 1 &&
+      (week
+        ? `${times - fulfilledCount} remaining of ${times}`
+        : `${times} times per week`),
+    hopedFor,
+    repeat?.kind === "experiment" && `through ${repeat.through}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 async function choices(
   ctx: QueryCtx,
   record: Doc<"records">,
@@ -122,7 +151,7 @@ async function choices(
     .withIndex("by_record_effective_week", (q) =>
       q.eq("recordId", recordId).gte("effectiveWeek", weekOf(today)),
     )) {
-    const { date, localTime, type, goalIds, repeat } = row.effective;
+    const { date, localTime, goalIds, repeat } = row.effective;
     if (row.state !== "active" || !exclusive(goalIds)) continue;
     pauseWeeks.add(row.effectiveWeek);
     if (
@@ -133,15 +162,20 @@ async function choices(
       (repeat?.kind === "experiment" && repeat.through < today)
     )
       continue;
-    if ((await forPlan(ctx, recordId, row._id)).length) continue;
+    const { outcome, fulfilledCount } = await plannedOutcome(ctx, row);
+    // A single attempt settles its occasion. Flexible counts may still have
+    // occasions left even though earlier matches already show progress.
+    if (
+      outcome.reason !== "no_link" &&
+      !(row.effective.times > 1 && outcome.status === "partial")
+    )
+      continue;
     actions.set(row._id, row);
-    labels[row._id] = [
-      type,
-      date ?? row.effectiveWeek,
-      localTime || row.effective.schedule,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    labels[row._id] = actionLabel(
+      row.effective,
+      row.effectiveWeek,
+      fulfilledCount,
+    );
   }
   for await (const row of ctx.db
     .query("routines")
@@ -156,15 +190,7 @@ async function choices(
     )
       continue;
     routines.set(row._id, row);
-    labels[row._id] = [
-      row.plan.type,
-      row.plan.localTime ||
-        (row.plan.repeat?.kind === "routine" && row.plan.repeat.cue) ||
-        row.plan.schedule,
-      `from ${row.nextWeek}`,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    labels[row._id] = `${actionLabel(row.plan)} · from ${row.nextWeek}`;
   }
   const { slots } = await schedule(ctx, record, now, { pauseWeeks });
   const reminders: string[] = [];
@@ -181,7 +207,8 @@ async function choices(
       .toPlainDateTime()
       .toString({ smallestUnit: "minute" })
       .replace("T", " ");
-    labels[slot.occurrenceId] = `${row.effective.type} · ${due} ${timeZone}`;
+    labels[slot.occurrenceId] =
+      `${actionLabel(row.effective, row.effectiveWeek)} · Reminder ${due} ${timeZone}`;
   }
   return {
     actions,

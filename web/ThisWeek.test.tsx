@@ -1275,3 +1275,32 @@ test("the resume editor previews and submits the same next local week", async ()
     vi.unstubAllGlobals();
   }
 });
+
+test("Week shows the partial result alongside a paused remainder", () => {
+  const summary: WeekOverview = {
+    ...empty,
+    counts: { ...empty.counts, partial: 1 },
+    planned: [
+      {
+        id: "walk" as Id<"plannedActivities">,
+        pillar: "movement",
+        type: "Walk",
+        times: 3,
+        fulfilledCount: 1,
+        goalIds: [],
+        date: null,
+        schedule: "",
+        criteria: { kind: "minutes", minutes: 15 },
+        paused: true,
+        outcome: { status: "partial" },
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(
+    <WeekDetails summary={summary} activityPage={emptyPage} />,
+  );
+  expect(html).toContain("Partly completed");
+  expect(html).toContain("remaining occasions paused");
+  expect(html).toContain("1 of 3");
+  expect(html).toContain("1 partial");
+});

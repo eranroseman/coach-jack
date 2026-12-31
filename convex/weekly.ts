@@ -235,36 +235,40 @@ async function plannedOutcomes(
   planned.sort((a, b) =>
     (a.effective.date ?? "").localeCompare(b.effective.date ?? ""),
   );
-  return Promise.all(
-    planned.map(async (row) => {
-      const links = await forPlan(ctx, recordId, row._id);
-      const attempts = await Promise.all(
-        links.map(async (link) => {
-          const completed = await ctx.db.get("activities", link.activityId);
-          return assessOutcome(
-            row.effective,
-            { activityId: link.activityId, ...link.decision },
-            completed?.recordId === recordId
-              ? { ...completed, id: completed._id }
-              : null,
-          );
-        }),
+  return Promise.all(planned.map((row) => plannedOutcome(ctx, row)));
+}
+
+export async function plannedOutcome(
+  ctx: QueryCtx,
+  row: Doc<"plannedActivities">,
+) {
+  const { recordId } = row;
+  const links = await forPlan(ctx, recordId, row._id);
+  const attempts = await Promise.all(
+    links.map(async (link) => {
+      const completed = await ctx.db.get("activities", link.activityId);
+      return assessOutcome(
+        row.effective,
+        { activityId: link.activityId, ...link.decision },
+        completed?.recordId === recordId
+          ? { ...completed, id: completed._id }
+          : null,
       );
-      const { outcome, fulfilledCount } = aggregateOutcomes(
-        row.effective.times,
-        row.state === "skipped",
-        attempts,
-      );
-      return {
-        row,
-        fulfilledCount,
-        outcome:
-          links.length > 1
-            ? { ...outcome, activityIds: links.map((link) => link.activityId) }
-            : outcome,
-      };
     }),
   );
+  const { outcome, fulfilledCount } = aggregateOutcomes(
+    row.effective.times,
+    row.state === "skipped",
+    attempts,
+  );
+  return {
+    row,
+    fulfilledCount,
+    outcome:
+      links.length > 1
+        ? { ...outcome, activityIds: links.map((link) => link.activityId) }
+        : outcome,
+  };
 }
 
 export async function readFollowUps(
@@ -379,7 +383,8 @@ async function recordedWeek(
 function outcomeCounts(planned: Awaited<ReturnType<typeof plannedOutcomes>>) {
   const counts = { fulfilled: 0, partial: 0, skipped: 0, unknown: 0 };
   for (const { row, outcome } of planned)
-    if (row.state !== "paused") counts[outcome.status]++;
+    if (row.state !== "paused" || outcome.status !== "unknown")
+      counts[outcome.status]++;
   return counts;
 }
 

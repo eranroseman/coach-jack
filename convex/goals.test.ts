@@ -241,6 +241,7 @@ test("a new supporting goal invalidates the whole pause", async () => {
   expect(selected.reminders).toContain(f.postponed);
   expect(selected.reminders).not.toContain(f.shared);
   expect(labels[f.postponed]).toContain("14:00");
+  expect(labels[f.postponed]).toContain("2026-12-13");
   await f.second.mutation(api.planChanges.apply, {
     recordId: f.recordId,
     revision: 1,
@@ -344,4 +345,128 @@ test("pausing only an invitation keeps the action active without a new skip", as
   expect(await f.remaining()).toEqual(
     [f.postponed, f.shared, "weekly:2026-W51"].sort(),
   );
+});
+
+test("pausing a flexible remainder retains its match and excludes decided actions", async () => {
+  const { alice } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  const id = await alice.mutation(api.goals.create, {
+    recordId,
+    words: "Walk",
+    pillar: "movement",
+    revision: 0,
+  });
+  const week = "2026-W51",
+    asOf = "2026-12-20";
+  const walk = {
+    type: "Walk",
+    date: null,
+    minutes: 15,
+    schedule: "",
+    goalIds: [id],
+  };
+  await alice.mutation(api.planChanges.apply, {
+    recordId,
+    revision: 0,
+    change: {
+      kind: "createWeek",
+      week,
+      activities: [{ ...walk, times: 3 }, { ...walk, times: 2 }, walk],
+    },
+  });
+  const summary = () =>
+    alice.query(api.weekly.overview, { recordId, week, asOf });
+  const [partial, full, attempt] = (await summary()).planned;
+  for (const [i, item] of [partial, full, full, attempt].entries()) {
+    await alice.mutation(api.activities.log, {
+      recordId,
+      plannedId: item.id,
+      requirePlannedMatch: true,
+      submissionId: String(i),
+      activity: {
+        type: "Walk",
+        date: asOf,
+        minutes: item === attempt ? 5 : 15,
+      },
+    });
+  }
+  const before = await summary();
+  const { labels, ...selected } = await alice.query(api.goals.previewPause, {
+    recordId,
+    id,
+  });
+  expect(selected.actions).toEqual([partial.id]);
+  expect(labels[partial.id]).toContain("2 remaining");
+  await alice.mutation(api.goals.change, {
+    recordId,
+    id,
+    revision: selected.revision,
+    status: "paused",
+    selected,
+  });
+  const after = await summary();
+  expect(after.counts).toEqual({
+    fulfilled: 1,
+    partial: 2,
+    unknown: 0,
+    skipped: 0,
+  });
+  expect(after.planned[0]).toEqual({ ...before.planned[0], paused: true });
+  expect(after.planned[0]).toMatchObject({
+    fulfilledCount: 1,
+    outcome: { status: "partial", activityId: expect.any(String) },
+  });
+  expect(after.planned.slice(1)).toEqual(before.planned.slice(1));
+});
+
+test("pause labels distinguish same-time routines and reminders by source and criteria", async () => {
+  const { alice } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  const id = await alice.mutation(api.goals.create, {
+    recordId,
+    words: "Walk",
+    pillar: "movement",
+    revision: 0,
+  });
+  const walk = {
+    type: "Walk",
+    date: "2026-12-21",
+    localTime: "13:00",
+    minutes: 15,
+    schedule: "",
+    goalIds: [id],
+    repeat: { kind: "routine" as const, ongoing: true },
+  };
+  await alice.mutation(api.planChanges.apply, {
+    recordId,
+    revision: 0,
+    change: {
+      kind: "createWeek",
+      week: "2026-W52",
+      activities: [
+        walk,
+        { ...walk, date: "2026-12-25" },
+        { ...walk, minutes: 30 },
+      ],
+    },
+  });
+  await alice.mutation(api.reminders.update, {
+    recordId,
+    daily: { enabled: true },
+  });
+  const { actions, reminders, routines, labels } = await alice.query(
+    api.goals.previewPause,
+    { recordId, id },
+  );
+  for (const group of [actions, reminders, routines]) {
+    const choices = group.map((key) => labels[key]);
+    expect(new Set(choices).size).toBe(3);
+    expect(choices).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/Monday.*15 min/),
+        expect.stringMatching(/Friday.*15 min/),
+        expect.stringMatching(/Monday.*30 min/),
+      ]),
+    );
+  }
 });
