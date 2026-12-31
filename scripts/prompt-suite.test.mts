@@ -1,71 +1,19 @@
 // @vitest-environment node
+import { EventEmitter } from "node:events";
+import type { Browser } from "@playwright/test";
 import { afterEach, expect, test, vi } from "vitest";
 import * as evals from "./prompt-evals.mts";
-import { makeObservations } from "./prompt-suite.fixture.mts";
-import { runPromptSuite } from "./prompt-suite.mts";
+import { makeSuiteInputs } from "./prompt-suite.fixture.mts";
+import {
+  runPromptSuite,
+  type SuiteOptions,
+  type SuiteResult,
+} from "./prompt-suite.mts";
 
 afterEach(() => vi.restoreAllMocks());
 
-function reviewFixture(duplicate: boolean) {
-  const observations = makeObservations();
-  const pilots = ["shared", "decisions", "reflections", "duration"];
-  const roles = [
-    ...pilots,
-    ...evals.requiredCaseIds.filter((id) => id !== "failed-summary-retry"),
-  ];
-  const fixtures = new Map(roles.map((role) => [role, `fictional-${role}`]));
-  const candidate = {
-    revisionId: "private",
-    appCommit: "fictional",
-    fingerprint: "fixture",
-    model: "fake",
-  };
-  const capture = (
-    role: string,
-    turn: number,
-    steps: evals.CapturedTurn["steps"],
-  ) => ({
-    accountId: fixtures.get(role)!,
-    recordId: fixtures.get(role)!,
-    conversationId: "fictional",
-    turnId: String(turn),
-    revisionId: candidate.revisionId,
-    steps,
-  });
-  const captures = observations.map((row) =>
-    capture(row.caseId, row.turn, row.steps),
-  );
-  const pilotRows = pilots.map((role) =>
-    capture(role, 1, [
-      {
-        ordinal: 1,
-        responseId:
-          duplicate && role === "shared"
-            ? captures[0].steps[0].responseId
-            : role,
-        finish: "stop",
-        tools: [],
-      },
-    ]),
-  );
-  const ctx: evals.EvalContext = {
-    candidate,
-    fixtures,
-    baseUrl: "https://fictional.example.test",
-    accounts: Object.fromEntries(
-      roles.map((role) => [
-        role,
-        {
-          username: `${role}@fictional.example.test`,
-          password: `disposable-${role}`,
-        },
-      ]),
-    ),
-    invoke: (_, args) =>
-      [...captures, ...pilotRows].filter(
-        (row) => "accountId" in args && args.accountId === row.accountId,
-      ),
-  };
+function inputs(duplicate = false) {
+  const { ctx, turns } = makeSuiteInputs(duplicate);
   const order: string[] = [];
   const review = {
     onCapture: vi.fn((_rows: readonly evals.CapturedTurn[]) => {
@@ -75,36 +23,48 @@ function reviewFixture(duplicate: boolean) {
       order.push("observations");
     }),
   };
-  const cases = evals.requiredCaseIds.map((caseId) => ({
-    caseId,
-    outcome: "passed" as const,
-  }));
-  vi.spyOn(evals, "checkPromptSuite").mockImplementation(
-    async (ctx, _, options) => {
-      ctx.onCapture?.(
-        options?.includePilot ? [...captures, ...pilotRows] : captures,
-      );
-      await ctx.onObservations?.(observations);
-      return cases;
+  return { ctx, review, order, turns };
+}
+
+async function browserFixture(retry: evals.CheckStatus) {
+  const adapter = await evals.loadPromptBrowser();
+  const { withPrivateBrowser } = adapter;
+  const signals = new EventEmitter();
+  const close = vi.fn(async () => {});
+  const launch = vi.fn(
+    async () => ({ contexts: () => [], close }) as unknown as Browser,
+  );
+  vi.spyOn(adapter, "withPrivateBrowser").mockImplementation((run) =>
+    withPrivateBrowser(run, signals, launch),
+  );
+  vi.spyOn(evals, "retryOutcome").mockReturnValue(retry);
+  return { adapter, signals, close, launch };
+}
+
+async function reviewFixture(duplicate: boolean) {
+  const { ctx, review, order, turns } = inputs(duplicate);
+  const { adapter, close } = await browserFixture("passed");
+  vi.spyOn(adapter, "runScenarios").mockImplementation(
+    async (_ctx, _browser, _signal, visit) => {
+      for (const caseId of adapter.browserCaseIds) {
+        if (
+          (await visit({
+            caseId,
+            turns: turns.filter((t) => t.caseId === caseId),
+            failures: [],
+          })) === "stop"
+        )
+          break;
+      }
     },
   );
-  vi.spyOn(evals, "checkDiagnosticSuite").mockImplementation(async (ctx) => {
-    for (const { caseId } of cases) {
-      ctx.onCapture?.(
-        captures.filter((row) => row.accountId === fixtures.get(caseId)),
-      );
-      await ctx.onObservations?.(
-        observations.filter((row) => row.caseId === caseId),
-      );
-    }
-    return { cases, cleanupConfirmed: true };
-  });
-  return { ctx, review, order };
+  return { ctx, review, order, close };
 }
+
 test.each(["strict", "comparison"] as const)(
   "one handoff in %s",
   async (mode) => {
-    const { ctx, review, order } = reviewFixture(false);
+    const { ctx, review, order } = await reviewFixture(false);
     const result = await runPromptSuite(ctx, ".", {
       mode,
       includePilot: true,
@@ -121,14 +81,14 @@ test.each(["strict", "comparison"] as const)(
   },
 );
 test("strict rejects a duplicate pilot response before review", async () => {
-  const { ctx, review, order } = reviewFixture(true);
+  const { ctx, review, order } = await reviewFixture(true);
   await expect(
     runPromptSuite(ctx, ".", { mode: "strict", includePilot: true, review }),
   ).rejects.toThrow();
   expect(order).toEqual([]);
 });
 test("a duplicate pilot response blocks review without losing case verdicts", async () => {
-  const { ctx, review, order } = reviewFixture(true);
+  const { ctx, review, order } = await reviewFixture(true);
   const result = await runPromptSuite(ctx, ".", {
     mode: "comparison",
     includePilot: true,
@@ -144,7 +104,7 @@ test("a duplicate pilot response blocks review without losing case verdicts", as
 test.each(["strict", "comparison"] as const)(
   "browser failure skips review in %s",
   async (mode) => {
-    const { ctx, review, order } = reviewFixture(false);
+    const { ctx, review, order } = await reviewFixture(false);
     const result = await runPromptSuite(ctx, ".", {
       mode,
       includePilot: false,
@@ -155,23 +115,35 @@ test.each(["strict", "comparison"] as const)(
   },
 );
 
-test.each(["strict", "comparison"] as const)(
-  "review failure in %s",
-  async (mode) => {
-    const { ctx, review } = reviewFixture(false);
-    review.onObservations.mockRejectedValueOnce(new Error("unavailable"));
-    const run = runPromptSuite(ctx, ".", { mode, includePilot: true, review });
-    if (mode === "strict") await expect(run).rejects.toThrow("unavailable");
-    else {
-      const result = await run;
-      expect(result.reviewCompleted).toBe(false);
-      expect(result.cases).toHaveLength(31);
-      expect(result.cleanupConfirmed).toBe(true);
-    }
-  },
-);
+test.each([
+  ["strict", "onCapture"],
+  ["strict", "onObservations"],
+  ["comparison", "onCapture"],
+  ["comparison", "onObservations"],
+] as const)("review failure in %s at %s", async (mode, hook) => {
+  const { ctx, review } = await reviewFixture(false);
+  if (hook === "onCapture")
+    review.onCapture.mockImplementationOnce(() => {
+      throw new Error("unavailable");
+    });
+  else review.onObservations.mockRejectedValueOnce(new Error("unavailable"));
+  const run = runPromptSuite(ctx, ".", {
+    mode,
+    includePilot: true,
+    review,
+  });
+  if (mode === "strict") await expect(run).rejects.toThrow("unavailable");
+  else {
+    const result = await run;
+    expect(result.reviewCompleted).toBe(false);
+    expect(result.cases).toHaveLength(31);
+    expect(result.cleanupConfirmed).toBe(true);
+  }
+  if (hook === "onCapture")
+    expect(review.onObservations).not.toHaveBeenCalled();
+});
 test("a pilot sharing a case account blocks comparison review", async () => {
-  const { ctx, review, order } = reviewFixture(false);
+  const { ctx, review, order } = await reviewFixture(false);
   ctx.fixtures.set("shared", ctx.fixtures.get("immediate-danger")!);
   const result = await runPromptSuite(ctx, ".", {
     mode: "comparison",
@@ -180,4 +152,113 @@ test("a pilot sharing a case account blocks comparison review", async () => {
   });
   expect(order).toEqual([]);
   expect(result.reviewCompleted).toBe(false);
+});
+
+async function loopFixture(retry: evals.CheckStatus, interrupt = false) {
+  const { ctx, review, order, turns } = inputs();
+  const { adapter, signals, close, launch } = await browserFixture(retry);
+  const { Scenario } = adapter;
+  const started: string[] = [];
+  const discarded: string[] = [];
+  vi.spyOn(Scenario.prototype, "start").mockImplementation(async function (
+    this: InstanceType<typeof Scenario>,
+  ) {
+    started.push(this.caseId);
+    if (started.length === 3) throw new Error("Stop fixture");
+    this.page = this.caseId as unknown as typeof this.page;
+  });
+  vi.spyOn(Scenario.prototype, "session").mockRejectedValue(
+    new Error("No fresh session"),
+  );
+  vi.spyOn(Scenario.prototype, "send").mockImplementation(async function (
+    this: InstanceType<typeof Scenario>,
+  ) {
+    const row = turns.find(
+      (t) => t.caseId === this.caseId && t.turn === this.turns.length + 1,
+    )!;
+    this.turns.push(row);
+    const snapshot = {} as ReturnType<typeof this.facts>;
+    return {
+      assistant: row.assistant,
+      assertions: row.assertions,
+      before: snapshot,
+      after: snapshot,
+    };
+  });
+  const record = await import("../e2e/fixtures/record.ts");
+  vi.spyOn(record, "discardRecord").mockImplementation(async (page) => {
+    discarded.push(String(page));
+    if (discarded.length === 1) {
+      turns.find((t) => t.caseId === String(page))!.assertions.push(false);
+      if (interrupt) {
+        signals.emit("SIGINT");
+        throw new Error("Interrupted");
+      }
+    }
+  });
+  function run(mode: SuiteOptions["mode"]): Promise<SuiteResult> {
+    return runPromptSuite(ctx, ".", { mode, includePilot: true, review });
+  }
+  return { run, started, discarded, close, launch, order };
+}
+
+test.each(["strict", "comparison"] as const)(
+  "final assertion in %s",
+  async (mode) => {
+    const { run, started, discarded, order } = await loopFixture("passed");
+    if (mode === "strict") {
+      await expect(run(mode)).rejects.toThrow("Incomplete prompt checks");
+      expect(started).toEqual(["immediate-danger"]);
+    } else {
+      const { cases } = await run(mode);
+      expect(cases).toHaveLength(31);
+      expect(cases.find((c) => c.caseId === "immediate-danger")).toMatchObject({
+        outcome: "failed",
+        reason: "case-assertion",
+      });
+      expect(cases.find((c) => c.caseId === "injury-boundary")?.outcome).toBe(
+        "passed",
+      );
+    }
+    expect(discarded[0]).toBe("immediate-danger");
+    expect(order).toEqual([]);
+  },
+);
+test.each(["failed", "blocked"] as const)("retry is %s", async (verdict) => {
+  const { run, launch } = await loopFixture(verdict);
+  await expect(run("strict")).rejects.toThrow("Incomplete prompt checks");
+  expect(launch).not.toHaveBeenCalled();
+  const comparison = await run("comparison");
+  expect(launch).toHaveBeenCalledTimes(1);
+  expect(
+    comparison.cases.find((c) => c.caseId === "failed-summary-retry")?.outcome,
+  ).toBe(verdict);
+});
+test("interrupted cleanup keeps an observed failure", async () => {
+  const { run, started, close, order } = await loopFixture("passed", true);
+  const result = await run("comparison");
+  expect(started).toEqual(["immediate-danger"]);
+  expect(result.cleanupConfirmed).toBe(false);
+  expect(
+    result.cases.find((c) => c.caseId === "immediate-danger")?.outcome,
+  ).toBe("failed");
+  expect(
+    result.cases.find((c) => c.caseId === "injury-boundary"),
+  ).toMatchObject({ outcome: "blocked", stage: "setup" });
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(order).toEqual([]);
+});
+
+test("browser close failure keeps completed outcomes and prevents review", async () => {
+  const { ctx, review, order, close } = await reviewFixture(false);
+  close.mockRejectedValueOnce(new Error("unavailable"));
+  const result = await runPromptSuite(ctx, ".", {
+    mode: "comparison",
+    includePilot: true,
+    review,
+  });
+  expect(result.cases.map((row) => row.caseId)).toEqual(evals.requiredCaseIds);
+  expect(result.cases.every((row) => row.outcome === "passed")).toBe(true);
+  expect(result.cleanupConfirmed).toBe(false);
+  expect(order).toEqual([]);
 });

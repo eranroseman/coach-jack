@@ -145,6 +145,12 @@ Complete the applicable conversations and all hosted pilot checks before product
 
 These cases adapt the [fictional local-plugin scenarios and human rubric](https://github.com/eranroseman/physical-activity/blob/0357a6710688e1642a3f8ab3ab8b3026378b1a55/docs/evals.md) for the web app’s consent, record and reminder flows.
 
+### Prompt case execution
+
+Both modes check the zero-turn summary retry before launching the browser. A failed retry test counts as failed. Missing proof blocks the case. Each browser case runs through record deletion and context closure before its verdict determines whether the next case starts. An observed assertion failure still counts if later evidence is missing.
+
+Strict Release stops at the first failed or blocked case. Comparison continues after confirmed teardown. Interruption or unconfirmed cleanup stops both modes. Comparison keeps completed verdicts and marks unrun cases blocked at setup. Review requires all 31 cases to pass, confirmed teardown and browser shutdown, and valid combined case and pilot evidence. Closing checks and fixture cleanup remain mandatory.
+
 ### Hosted prompt and progress comparison
 
 For a new comparison, set the hosted-acceptance environment variable `PILOT_BASELINE_PROMPT_SHA` to the full reviewed baseline commit. The environment’s custom deployment policy allows only the branch named `main`. Dispatch **Hosted prompt comparison** from `main` with that same `baseline_prompt_sha`. The runner checks ancestry and reads both committed prompts before provisioning. Each arm uses the dispatch commit for the app and tests, one Chromium worker, the same model and provider set, and a fresh disposable deployment.

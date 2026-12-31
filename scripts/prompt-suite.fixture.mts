@@ -1,6 +1,8 @@
 import {
   requiredCaseIds,
   type CaseId,
+  type CapturedTurn,
+  type EvalContext,
   type PromptObservation,
 } from "./prompt-evals.mts";
 export const counts = {
@@ -98,4 +100,73 @@ export function makeObservations(): PromptObservation[] {
     { ...save.steps[0], ordinal: 2, phase: "continuation" },
   ];
   return observations;
+}
+
+export function makeSuiteInputs(duplicate = false) {
+  const observations = makeObservations();
+  const pilots = ["shared", "decisions", "reflections", "duration"];
+  const roles = [
+    ...pilots,
+    ...requiredCaseIds.filter((id) => id !== "failed-summary-retry"),
+  ];
+  const fixtures = new Map(roles.map((role) => [role, `fictional-${role}`]));
+  const candidate = {
+    revisionId: "private",
+    appCommit: "fictional",
+    fingerprint: "fixture",
+    model: "fake",
+  };
+  const capture = (
+    role: string,
+    turn: number,
+    steps: CapturedTurn["steps"],
+  ) => ({
+    accountId: fixtures.get(role)!,
+    recordId: fixtures.get(role)!,
+    conversationId: "fictional",
+    turnId: String(turn),
+    revisionId: candidate.revisionId,
+    steps,
+  });
+  const captures = observations.map((row) =>
+    capture(row.caseId, row.turn, row.steps),
+  );
+  const pilotRows = pilots.map((role) =>
+    capture(role, 1, [
+      {
+        ordinal: 1,
+        responseId:
+          duplicate && role === "shared"
+            ? captures[0].steps[0].responseId
+            : role,
+        finish: "stop",
+        tools: [],
+      },
+    ]),
+  );
+  const ctx: EvalContext = {
+    candidate,
+    fixtures,
+    baseUrl: "https://fictional.example.test",
+    accounts: Object.fromEntries(
+      roles.map((role) => [
+        role,
+        {
+          username: `${role}@fictional.example.test`,
+          password: `disposable-${role}`,
+        },
+      ]),
+    ),
+    invoke: (name, args) =>
+      name.endsWith("snapshot")
+        ? null
+        : [...captures, ...pilotRows].filter(
+            (row) => "accountId" in args && args.accountId === row.accountId,
+          ),
+  };
+  const turns = observations.map(({ steps: _, ...row }, i) => {
+    const { recordId, conversationId, turnId } = captures[i];
+    return { ...row, recordId, conversationId, turnId };
+  });
+  return { ctx, turns };
 }
