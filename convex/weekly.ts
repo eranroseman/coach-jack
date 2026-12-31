@@ -74,6 +74,7 @@ const planValidator = v.array(
   v.object({
     id: v.id("plannedActivities"),
     ...plannedFields,
+    fulfilledCount: v.number(),
     outcome: v.object({
       ...outcomeFields,
       activityId: v.optional(v.id("activities")),
@@ -87,6 +88,8 @@ const editableActivity = v.object({
   version: v.number(),
 });
 const weekOverviewValidator = v.object({
+  hasPlan: v.boolean(),
+  revision: v.number(),
   ...totalFields,
   planned: planValidator,
   rescheduled: v.array(v.id("plannedActivities")),
@@ -163,12 +166,13 @@ export async function bumpWeeks(
   ctx: MutationCtx,
   recordId: RecordId,
   weeks: Iterable<IsoWeek>,
+  minimumPreviousVersion = 0,
 ) {
   for (const week of new Set(weeks)) {
     const row = await weekVersion(ctx, recordId, week);
-    if (row)
-      await ctx.db.patch("weekVersions", row._id, { version: row.version + 1 });
-    else await ctx.db.insert("weekVersions", { recordId, week, version: 1 });
+    const version = Math.max(row?.version ?? 0, minimumPreviousVersion) + 1;
+    if (row) await ctx.db.patch("weekVersions", row._id, { version });
+    else await ctx.db.insert("weekVersions", { recordId, week, version });
   }
 }
 
@@ -255,7 +259,9 @@ async function plannedOutcomes(
           ? { ...completed, id: completed._id }
           : null,
       );
-      return { row, outcome };
+      const fulfilledCount = outcome.status === "fulfilled" ? 1 : 0;
+      if (fulfilledCount && row.effective.times > 1) outcome.status = "partial";
+      return { row, outcome, fulfilledCount };
     }),
   );
 }
@@ -468,21 +474,12 @@ async function weekDetails(
     weekFacts(ctx, recordId, week, asOf, activities),
     movesOut(ctx, recordId, week),
   ]);
-  const plan = planned.map(({ row, outcome }) => {
-    const { type, date, schedule, localTime, intensity, minutes, fallback } =
-      row.effective;
-    return {
-      id: row._id,
-      type,
-      date,
-      schedule,
-      localTime,
-      intensity,
-      minutes,
-      fallback,
-      outcome,
-    };
-  });
+  const plan = planned.map(({ row, outcome, fulfilledCount }) => ({
+    id: row._id,
+    ...row.effective,
+    fulfilledCount,
+    outcome,
+  }));
   return { totals, planned: plan, rescheduled };
 }
 
@@ -538,15 +535,20 @@ async function readWeekOverview(
   asOf: LocalDate,
   activities?: Doc<"activities">[],
 ): Promise<WeekOverview> {
-  const { totals, planned, rescheduled } = await weekDetails(
-    ctx,
-    recordId,
-    week,
-    asOf,
-    activities,
-  );
+  const [{ totals, planned, rescheduled }, version, plan] = await Promise.all([
+    weekDetails(ctx, recordId, week, asOf, activities),
+    weekVersion(ctx, recordId, week),
+    ctx.db
+      .query("weeklyPlans")
+      .withIndex("by_record_week", (q) =>
+        q.eq("recordId", recordId).eq("week", week),
+      )
+      .unique(),
+  ]);
   return {
     ...totals,
+    revision: version?.version ?? 0,
+    hasPlan: plan !== null,
     planned,
     rescheduled: rescheduled.map(({ id }) => id),
     ...(rescheduled.length > 0 && { rescheduledDetails: rescheduled }),

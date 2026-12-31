@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
+import { schedule } from "./reminderSchedule";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -28,8 +29,14 @@ async function setup(start = due) {
     const planId = await db.insert("weeklyPlans", { recordId, week });
     const activity = {
       type: "Walk",
-      intensity: "moderate",
-      minutes: 30,
+      pillar: "movement" as const,
+      goalIds: [],
+      times: 1,
+      criteria: {
+        kind: "minutes" as const,
+        minutes: 30,
+        intensity: "moderate",
+      },
       schedule: "",
       date: "2026-12-18",
     };
@@ -711,3 +718,80 @@ test.each(["expired", "deleting"])(
     }
   },
 );
+
+test("Sunday call moves, floats and returns", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+  const { t, alice } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  await alice.mutation(api.reminders.update, {
+    recordId,
+    timeZone: "America/Chicago",
+    weekly: { enabled: false, weekday: 7, time: "18:00" },
+    daily: { enabled: true, fallbackTime: "08:00" },
+  });
+  const week = "2026-W51",
+    nextWeek = "2026-W52",
+    asOf = "2026-12-20";
+  const read = (week: string) => alice.query(api.weekly.get, { week, asOf });
+  const call = {
+    type: "Call",
+    date: asOf,
+    localTime: "17:00",
+    pillar: "connection",
+    criteria: { kind: "done" },
+    schedule: "",
+  } as const;
+  await alice.mutation(api.planChanges.apply, {
+    recordId,
+    revision: (await read(week)).revision,
+    change: { kind: "createWeek", week, activities: [call] },
+  });
+  const [{ id }] = (await read(week)).planned;
+  const slots = () =>
+    t.run(
+      async (ctx) =>
+        (
+          await schedule(
+            ctx,
+            (await ctx.db.get("records", recordId))!,
+            Date.now(),
+            "coach",
+          )
+        ).slots,
+    );
+  expect(await slots()).toMatchObject([{ plannedId: id, date: asOf }]);
+  async function revise(source: string, date: string | null) {
+    await alice.mutation(api.planChanges.apply, {
+      recordId,
+      revision: (await read(source)).revision,
+      change: { kind: "reviseActivity", plannedId: id, patch: { date } },
+    });
+    const [original, next] = await Promise.all([read(week), read(nextWeek)]);
+    return {
+      originalMoves: original.rescheduled,
+      original: original.planned.map((p) => p.id),
+      next: next.planned.map((p) => p.id),
+    };
+  }
+  const moved = await revise(week, "2026-12-21");
+  expect(moved).toEqual({ originalMoves: [id], original: [], next: [id] });
+  expect(await slots()).toMatchObject([{ plannedId: id, date: "2026-12-21" }]);
+  const cleared = await revise(nextWeek, null);
+  expect(cleared).toEqual(moved);
+  const floating = { next: cleared.next, dailySlots: (await slots()).length };
+  expect(floating).toEqual({ next: [id], dailySlots: 0 });
+  const restored = {
+    ...(await revise(nextWeek, asOf)),
+    time: (await read(week)).planned[0].localTime,
+  };
+  expect(restored).toEqual({
+    originalMoves: [],
+    original: [id],
+    next: [],
+    time: "17:00",
+  });
+  expect(await slots()).toMatchObject([
+    { plannedId: id, date: asOf, due: Date.parse("2026-12-20T23:00Z") },
+  ]);
+});

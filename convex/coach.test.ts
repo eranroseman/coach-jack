@@ -1868,7 +1868,11 @@ test("an explicitly named planned attempt links on review confirmation", async (
   expect(items[0]).not.toHaveProperty("match");
   expect(items[1]).toMatchObject({
     match: { plannedId: fridayId, version: 1 },
-    planned: { date: "2026-12-18" },
+    planned: {
+      date: "2026-12-18",
+      pillar: "movement",
+      criteria: { kind: "minutes", minutes: 30, intensity: "moderate" },
+    },
   });
   const receipts = await alice.mutation(api.coachTurns.confirmActivities, {
     ...turn,

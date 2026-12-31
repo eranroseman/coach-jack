@@ -2,18 +2,11 @@ import { useMutation, useQuery } from "convex/react";
 import { ConvexError } from "convex/values";
 import { type FormEvent, type ReactElement, useId, useState } from "react";
 import { api } from "../convex/_generated/api";
-import { type Pillar, pillars } from "../convex/domain/actions";
+import { pillars } from "../convex/domain/actions";
 import type { GoalId } from "../convex/goals";
 import type { RecordId } from "../convex/records";
 
-const pillarLabels: Record<Pillar, string> = {
-  movement: "Physical activity",
-  nutrition: "Nutrition",
-  sleep: "Restorative sleep",
-  stress: "Stress management",
-  connection: "Positive social connection",
-  substances: "Avoidance of risky substances",
-};
+import { pillarLabels } from "./formatSchedule";
 
 export function Goals({ recordId }: { recordId: RecordId }): ReactElement {
   const heading = useId();

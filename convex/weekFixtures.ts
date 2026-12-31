@@ -13,10 +13,16 @@ export async function seedWeek45(t: FixtureHarness, recordId: RecordId) {
   const week = "2026-W51";
   const walk: Omit<PlannedDraft, "date"> = {
     type: "Walk",
-    intensity: "moderate",
-    minutes: 30,
+    pillar: "movement" as const,
+    goalIds: [],
+    times: 1,
+    criteria: { kind: "minutes" as const, minutes: 30, intensity: "moderate" },
     schedule: "",
-    fallback: { condition: "rain", type: "Indoor walk", minutes: 10 },
+    fallback: {
+      condition: "rain",
+      type: "Indoor walk",
+      criteria: { kind: "minutes", minutes: 10 },
+    },
   };
   const save = (submissionId: string, activity: ActivityDraft) =>
     actor.mutation(api.activities.log, { recordId, submissionId, activity });

@@ -1,3 +1,5 @@
+import { PlanEditor } from "./PlanEditor";
+import { describeCriteria } from "../convex/domain/actions";
 import {
   useMutation,
   usePaginatedQuery,
@@ -10,7 +12,12 @@ import { shiftWeek, weekBounds, weekOf } from "../convex/domain/isoCalendar";
 import type { RecordId } from "../convex/records";
 import type { CompletedActivity, WeekOverview } from "../convex/weekly";
 import { ActivityForm } from "./ActivityForm";
-import { formatDate, formatTime, formatWeek } from "./formatSchedule";
+import {
+  formatDate,
+  formatTime,
+  formatWeek,
+  pillarLabels,
+} from "./formatSchedule";
 import { localCalendar } from "./localCalendar";
 import { useLocalToday } from "./useLocalToday";
 import { WeekReflections } from "./WeekReflections";
@@ -51,6 +58,7 @@ export function WeekDetails({
   today = summary.end,
   actions,
   plannedActions,
+  planEditor,
   editing,
   logging,
   onMove,
@@ -61,6 +69,7 @@ export function WeekDetails({
   active?: boolean;
   today?: string;
   actions?: (activity: CompletedActivity, available: boolean) => ReactNode;
+  planEditor?: ReactNode;
   plannedActions?: (activity: PlannedActivity, available: boolean) => ReactNode;
   editing?: CompletedActivity;
   logging?: PlannedActivity;
@@ -154,6 +163,7 @@ export function WeekDetails({
       <section className="week-section" aria-labelledby="week-plan">
         <div className="week-plan-heading">
           <h3 id="week-plan">Plan</h3>
+          {planEditor}
           {planned.length > 0 && onPlan && (
             <button type="button" onClick={() => onPlan("review")}>
               Review plan with Coach
@@ -200,12 +210,13 @@ export function WeekDetails({
                     </>
                   )}
                   {item.schedule && ` · ${item.schedule}`}
-                  {` · ${item.intensity} · ${item.minutes} min`}
+                  {` · ${pillarLabels[item.pillar]} · ${describeCriteria(item.criteria)} · ${item.fulfilledCount} of ${item.times}`}
+                  {item.hopedFor && ` · ${item.hopedFor}`}
                 </p>
                 {item.fallback && (
                   <p className="muted">
-                    If {item.fallback.condition}, try {item.fallback.type} for{" "}
-                    {item.fallback.minutes} min.
+                    If {item.fallback.condition}, try {item.fallback.type} ·{" "}
+                    {describeCriteria(item.fallback.criteria)}.
                   </p>
                 )}
                 {plannedActions?.(item, available)}
@@ -651,12 +662,19 @@ export function ThisWeek({
                 onCoachDraft(`${request} for ${period}.`);
               })
             }
+            planEditor={
+              <PlanEditor
+                recordId={recordId}
+                week={week}
+                summary={visibleSummary}
+              />
+            }
             plannedActions={(item, available) => {
               const canLog =
                 available &&
                 item.outcome.reason === "no_link" &&
                 !upcoming(item, start, today);
-              if (item.id !== logging?.id && !canLog) return null;
+
               const logLabel =
                 item.id === logging?.id ? "Close log" : "Log this activity";
               const labelDetails = item.date
@@ -664,6 +682,14 @@ export function ThisWeek({
                 : `${item.type}, flexible day`;
               return (
                 <>
+                  {available && (
+                    <PlanEditor
+                      recordId={recordId}
+                      week={week}
+                      summary={visibleSummary}
+                      item={item}
+                    />
+                  )}
                   {canLog && (
                     <div className="activity-actions">
                       <button

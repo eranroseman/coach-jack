@@ -1075,8 +1075,10 @@ test("a changed match keeps the edited batch until explicit unlink", async () =>
   const planned = {
     type: "Walk",
     date: "2026-12-18",
-    minutes: 30,
-    intensity: "moderate",
+    pillar: "movement",
+    goalIds: [],
+    times: 1,
+    criteria: { kind: "minutes", minutes: 30, intensity: "moderate" },
     schedule: "",
   };
   const row = {

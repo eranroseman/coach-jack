@@ -1,3 +1,4 @@
+import { describeCriteria } from "../convex/domain/actions";
 import type { FunctionReturnType } from "convex/server";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { api } from "../convex/_generated/api";
@@ -191,8 +192,7 @@ export function ActivityLogDraft({
                           planned.date,
                           planned.localTime,
                           planned.schedule,
-                          `${planned.minutes} minutes`,
-                          planned.intensity,
+                          describeCriteria(planned.criteria),
                         ]
                           .filter(Boolean)
                           .join(" · ")}

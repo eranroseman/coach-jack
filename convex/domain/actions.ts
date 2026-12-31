@@ -19,3 +19,16 @@ export type Report = {
   intensity?: string;
   repsBySet?: (number | null)[];
 };
+
+export function describeCriteria(criteria: Criteria) {
+  switch (criteria.kind) {
+    case "done":
+      return "Doing the action";
+    case "minutes":
+      return [`${criteria.minutes} min`, criteria.intensity]
+        .filter(Boolean)
+        .join(" · ");
+    case "strength":
+      return `${criteria.sets} sets of ${criteria.reps} reps`;
+  }
+}

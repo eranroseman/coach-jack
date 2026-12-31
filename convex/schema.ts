@@ -12,20 +12,51 @@ export const activityFields = {
   notes: v.optional(v.string()),
 };
 
+const pillar = v.union(...pillars.map((pillar) => v.literal(pillar)));
+const criteria = v.union(
+  v.object({ kind: v.literal("done") }),
+  v.object({
+    kind: v.literal("minutes"),
+    minutes: v.number(),
+    intensity: v.optional(v.string()),
+  }),
+  v.object({ kind: v.literal("strength"), sets: v.number(), reps: v.number() }),
+);
 const fallback = v.object({
   condition: v.string(),
   type: v.string(),
-  minutes: v.number(),
+  criteria,
 });
 export const plannedFields = {
   type: v.string(),
-  intensity: v.string(),
-  minutes: v.number(),
+  pillar,
+  goalIds: v.array(v.id("goals")),
+  times: v.number(),
+  criteria,
+  hopedFor: v.optional(v.string()),
   date: v.union(v.string(), v.null()),
   schedule: v.string(),
   localTime: v.optional(v.string()),
   fallback: v.optional(fallback),
 };
+
+// Requests can still use the original timed shorthand. Only plannedFields
+// is used for original agreements, effective plans and revision history.
+const requestedFallback = v.object({
+  ...fallback.fields,
+  criteria: v.optional(criteria),
+  minutes: v.optional(v.number()),
+});
+const planned = v.object({
+  ...plannedFields,
+  pillar: v.optional(pillar),
+  goalIds: v.optional(plannedFields.goalIds),
+  times: v.optional(v.number()),
+  minutes: v.optional(v.number()),
+  intensity: v.optional(v.string()),
+  criteria: v.optional(criteria),
+  fallback: v.optional(requestedFallback),
+});
 
 const planState = v.union(
   v.literal("active"),
@@ -46,12 +77,13 @@ export const linkDecision = v.union(
 );
 
 const plannedId = v.id("plannedActivities");
-const planned = v.object(plannedFields);
+
 const revision = v
   .object({
-    ...plannedFields,
+    ...planned.fields,
+    hopedFor: v.optional(v.nullable(v.string())),
     localTime: v.optional(v.union(v.string(), v.null())),
-    fallback: v.optional(v.union(fallback, v.null())),
+    fallback: v.optional(v.union(requestedFallback, v.null())),
   })
   .partial();
 export const planChange = v.union(
@@ -159,7 +191,7 @@ export const mailRequest = v.object({
 
 export const goalFields = {
   words: v.string(),
-  pillar: v.union(...pillars.map((pillar) => v.literal(pillar))),
+  pillar,
   status: v.union(
     v.literal("active"),
     v.literal("paused"),

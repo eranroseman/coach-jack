@@ -77,13 +77,19 @@ test("Week totals cover every activity while editable details are paginated", as
 
 test("a fallback linked under an old condition needs follow-up", () => {
   const id = "activity" as import("./activities").ActivityId;
-  const planned = {
+  const planned: PlannedDraft = {
     type: "Walk",
-    minutes: 30,
-    intensity: "moderate",
+    pillar: "movement",
+    goalIds: [],
+    times: 1,
+    criteria: { kind: "minutes", minutes: 30, intensity: "moderate" },
     date: "2026-12-18",
     schedule: "Morning",
-    fallback: { condition: "heat", type: "Indoor walk", minutes: 10 },
+    fallback: {
+      condition: "heat",
+      type: "Indoor walk",
+      criteria: { kind: "minutes", minutes: 10 },
+    },
   };
   const outcome = assessOutcome(
     planned,
@@ -100,7 +106,9 @@ test("a fallback linked under an old condition needs follow-up", () => {
 
 async function plannedWeek(
   date: string | null = asOf,
-  overrides: Partial<PlannedDraft> = {},
+  overrides: Partial<
+    Extract<PlanChange, { kind: "addActivity" }>["activity"]
+  > = {},
 ) {
   vi.useFakeTimers();
   onTestFinished(() => {
@@ -151,7 +159,7 @@ async function plannedWeek(
     original,
     accept,
     details,
-    revise: (patch: Partial<PlannedDraft>) =>
+    revise: (patch: Extract<PlanChange, { kind: "reviseActivity" }>["patch"]) =>
       accept({ kind: "reviseActivity", plannedId, patch }),
     summary: (which = week) =>
       alice.query(internal.coachTurns.week, { ...turn, week: which, asOf }),
@@ -210,7 +218,19 @@ test("the four weekly views share outcomes and select just their own facts after
   };
   const planned = [
     {
-      ...original,
+      type: original.type,
+      localTime: original.localTime,
+      schedule: original.schedule,
+      pillar: "movement",
+      goalIds: [],
+      times: 1,
+      criteria: { kind: "minutes", minutes: 20, intensity: "moderate" },
+      fallback: {
+        condition: "rain",
+        type: "Indoor walk",
+        criteria: { kind: "minutes", minutes: 10 },
+      },
+      fulfilledCount: 1,
       date,
       id: plannedId,
       outcome: { status: "fulfilled", activityId },
@@ -222,6 +242,8 @@ test("the four weekly views share outcomes and select just their own facts after
     entryLabel: expect.stringMatching(/^Entry #\d+$/),
   };
   expect(await details()).toStrictEqual({
+    revision: expect.any(Number),
+    hasPlan: true,
     ...totals,
     planned,
     rescheduled: [],
@@ -611,10 +633,12 @@ test("the weekly projection tracks substitutions through edits and removal", asy
 });
 
 test("an explicitly timed plan validates its local wall time", () => {
-  const draft = {
+  const draft: PlannedDraft = {
     type: "Walk",
-    minutes: 10,
-    intensity: "moderate",
+    pillar: "movement",
+    goalIds: [],
+    times: 1,
+    criteria: { kind: "minutes", minutes: 10, intensity: "moderate" },
     date: null,
     schedule: "Before breakfast",
   };
@@ -845,4 +869,25 @@ test("progress requires the active record and a running turn", async () => {
   ).rejects.toThrow("ACTIVE_RECORD_REQUIRED");
   await alice.mutation(internal.coachTurns.finish, { ...turn, failed: false });
   await expect(progress(asOf, asOf)).rejects.toThrow("TURN_CLOSED");
+});
+
+test("one fulfilled occasion counts as partial for a two-occasion plan", async () => {
+  const { alice, recordId, plannedId, details, summary } = await plannedWeek(
+    null,
+    { times: 2 },
+  );
+  await alice.mutation(api.activities.log, {
+    recordId,
+    plannedId,
+    submissionId: "one",
+    activity: { type: "Walk", date: asOf, minutes: 20 },
+  });
+  for (const view of [await details(), await summary()]) {
+    expect(view.counts).toMatchObject({ partial: 1, fulfilled: 0 });
+    expect(view.planned[0]).toMatchObject({
+      times: 2,
+      fulfilledCount: 1,
+      outcome: { status: "partial" },
+    });
+  }
 });

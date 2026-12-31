@@ -1,16 +1,23 @@
 import { Fragment, useCallback, useLayoutEffect, useRef } from "react";
 import { ProposalDecisionStatus } from "./ProposalDecisionStatus";
 import type { DecisionView } from "./useConversation";
-import type { PlannedDraft } from "../convex/domain/outcomes";
+import { describeCriteria } from "../convex/domain/actions";
 import type { PlanChange, ProposalView } from "../convex/proposals";
-import { formatDate, formatTime, formatWeek } from "./formatSchedule";
+import {
+  formatDate,
+  formatTime,
+  formatWeek,
+  pillarLabels,
+} from "./formatSchedule";
 
-type DetailFields = Omit<Partial<PlannedDraft>, "localTime" | "fallback"> & {
-  localTime?: string | null;
-  fallback?: PlannedDraft["fallback"] | null;
-};
+type DetailFields = Extract<PlanChange, { kind: "reviseActivity" }>["patch"];
 function details({
   type,
+  pillar,
+  criteria,
+  times,
+  hopedFor,
+  goalIds,
   minutes,
   intensity,
   date,
@@ -30,6 +37,11 @@ function details({
             <time dateTime={localTime}>{formatTime(localTime)}</time>
           ),
     type,
+    pillar: pillar && pillarLabels[pillar],
+    criteria: criteria && describeCriteria(criteria),
+    times: times === 1 ? "Once" : times && `${times} times`,
+    hopedFor: hopedFor === null ? "Remove hoped-for result" : hopedFor,
+    goals: goalIds && `${goalIds.length} linked goals`,
     duration: minutes && `${minutes} min`,
     intensity,
     schedule: schedule === "" ? "No schedule" : schedule,
@@ -37,7 +49,7 @@ function details({
       fallback === null
         ? "Remove fallback"
         : fallback &&
-          `If ${fallback.condition}, ${fallback.type} for ${fallback.minutes} min`,
+          `If ${fallback.condition}, ${fallback.type} · ${fallback.criteria ? describeCriteria(fallback.criteria) : `${fallback.minutes} min`}`,
   };
   return Object.entries(parts)
     .filter(([, part]) => Boolean(part))

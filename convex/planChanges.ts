@@ -1,0 +1,436 @@
+import { ConvexError, v, type Infer } from "convex/values";
+import type { Doc, Id } from "./_generated/dataModel";
+import { mutation, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { weekBounds, weekOf } from "./domain/calendar";
+import {
+  assessOutcome,
+  type PlannedDraft,
+  substitutionFingerprint,
+  validatePlannedDraft,
+} from "./domain/outcomes";
+import { currentDecline, declinesForPlan } from "./planDeclines";
+import { recordChanged, requireActiveRecord, type RecordId } from "./records";
+import { planChange } from "./schema";
+import { recomputeDue } from "./reminderSchedule";
+import { describeCriteria, type Criteria } from "./domain/actions";
+import {
+  bumpWeeks,
+  completedLink,
+  entryLabel,
+  plannedLink,
+  weekVersion,
+} from "./weekly";
+
+export type PlanChange = Infer<typeof planChange>;
+
+export const proposalReviewLine = v.object({
+  label: v.string(),
+  day: v.union(v.object({ date: v.string() }), v.object({ week: v.string() })),
+  clockTime: v.optional(v.string()),
+  startDescription: v.optional(v.string()),
+  details: v.array(v.string()),
+});
+export type ProposalReviewLine = Infer<typeof proposalReviewLine>;
+
+async function requireCompleted(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  id: Id<"activities">,
+) {
+  const activity = await ctx.db.get("activities", id);
+  if (activity?.recordId !== recordId)
+    throw new ConvexError("INVALID_ACTIVITY");
+  return activity;
+}
+
+function completedReview(
+  prefix: "Currently linked to" | "Completed ·",
+  activity: Doc<"activities">,
+): ProposalReviewLine {
+  const { type, date, start, intensity, minutes } = activity;
+  const isClockTime = start && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(start);
+  return {
+    label: `${prefix} ${entryLabel(activity)}`,
+    day: { date },
+    clockTime: isClockTime ? start : undefined,
+    startDescription: isClockTime ? undefined : start,
+    details: [
+      type,
+      intensity,
+      minutes === null ? "duration unknown" : `${minutes} min`,
+    ].filter((part): part is string => Boolean(part)),
+  };
+}
+
+function plannedReview(planned: Doc<"plannedActivities">): ProposalReviewLine {
+  const {
+    type,
+    date,
+    criteria,
+    times,
+    pillar,
+    hopedFor,
+    localTime,
+    schedule,
+    fallback,
+  } = planned.effective;
+  return {
+    label: "Planned",
+    day: date === null ? { week: planned.effectiveWeek } : { date },
+    clockTime: localTime,
+    details: [
+      type,
+      pillar,
+      describeCriteria(criteria),
+      times > 1 && `${times} times`,
+      hopedFor,
+      schedule,
+      fallback &&
+        `If ${fallback.condition}, ${fallback.type} · ${describeCriteria(fallback.criteria)}`,
+      planned.state === "skipped" && "skipped",
+    ].filter((part): part is string => Boolean(part)),
+  };
+}
+
+export type Prepared = {
+  change: PlanChange;
+  review: ProposalReviewLine[];
+  weeks: Set<string>;
+  sourceWeek: string;
+  moved?: boolean;
+  apply: (write: MutationCtx) => Promise<{
+    weeklyPlans?: number;
+    plannedActivities?: number;
+  }>;
+};
+
+// Resolve all dependencies in one place for both review and confirmation.
+// Only a successful confirmation invokes the returned write.
+export async function prepare(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  change: PlanChange,
+): Promise<Prepared> {
+  const review: ProposalReviewLine[] = [];
+  const weeks = new Set<string>();
+  if (change.kind === "createWeek" || change.kind === "addActivity") {
+    const { week } = change;
+    weekBounds(week);
+    weeks.add(week);
+    const existing = await ctx.db
+      .query("weeklyPlans")
+      .withIndex("by_record_week", (q) =>
+        q.eq("recordId", recordId).eq("week", week),
+      )
+      .unique();
+    if (change.kind === "createWeek" && existing)
+      throw new ConvexError("PLAN_EXISTS");
+    if (change.kind === "addActivity" && !existing)
+      throw new ConvexError("PLAN_REQUIRED");
+    const activities = (
+      change.kind === "createWeek" ? change.activities : [change.activity]
+    ).map((item) => normalize(item));
+    for (const activity of activities) {
+      await validateGoals(ctx, recordId, activity);
+      if (activity.date !== null && weekOf(activity.date) !== week)
+        throw new ConvexError("WRONG_WEEK");
+    }
+    return {
+      change,
+      review,
+      weeks,
+      sourceWeek: week,
+      apply: async (write) => {
+        const planId =
+          existing?._id ??
+          (await write.db.insert("weeklyPlans", { recordId, week }));
+        for (const activity of activities) {
+          await write.db.insert("plannedActivities", {
+            recordId,
+            planId,
+            original: activity,
+            originalWeek: week,
+            effective: activity,
+            effectiveWeek: week,
+            state: "active",
+            version: 1,
+          });
+        }
+        return {
+          weeklyPlans: existing ? 0 : 1,
+          plannedActivities: activities.length,
+        };
+      },
+    };
+  }
+
+  const { plannedId } = change;
+  const planned = await ctx.db.get("plannedActivities", plannedId);
+  if (planned?.recordId !== recordId || planned.state === "removed") {
+    throw new ConvexError("INVALID_PLANNED_ACTIVITY");
+  }
+  weeks.add(planned.originalWeek).add(planned.effectiveWeek);
+  const { fallback } = planned.effective;
+  review.push(plannedReview(planned));
+  const prior = await plannedLink(ctx, recordId, plannedId);
+  if (prior) {
+    const previous = await requireCompleted(ctx, recordId, prior.activityId);
+    weeks.add(weekOf(previous.date));
+    review.push(completedReview("Currently linked to", previous));
+  }
+
+  if (change.kind === "unlinkActivity") {
+    if (planned.state !== "active" || prior?.activityId !== change.activityId)
+      throw new ConvexError("STALE_ACTIVITY_LINK");
+    return {
+      change,
+      review,
+      weeks,
+      sourceWeek: planned.effectiveWeek,
+      apply: async (write) => {
+        await write.db.delete("activityLinks", prior._id);
+        return {};
+      },
+    };
+  }
+
+  if (
+    change.kind === "linkActivity" ||
+    change.kind === "reconsiderSubstitution"
+  ) {
+    const { activityId } = change;
+    if (change.kind === "reconsiderSubstitution") {
+      const decline = await currentDecline(ctx, recordId, change);
+      if (
+        decline?._id !== change.declineId ||
+        decline.sourceTurnId !== change.sourceTurnId
+      )
+        throw new ConvexError("STALE_SUBSTITUTION_DECLINE");
+    }
+    const basis =
+      change.kind === "linkActivity" ? change.basis : "substitution";
+    const condition =
+      change.kind === "linkActivity" ? change.condition : undefined;
+    if (planned.state !== "active") throw new ConvexError("SKIPPED_ACTIVITY");
+    const activity = await requireCompleted(ctx, recordId, activityId);
+    const claimed = await completedLink(ctx, recordId, activityId);
+    if (claimed && claimed.plannedId !== plannedId)
+      throw new ConvexError("ACTIVITY_ALREADY_LINKED");
+    weeks.add(weekOf(activity.date));
+    review.push(completedReview("Completed ·", activity));
+    const facts = { ...activity, id: activityId };
+    let decision: Doc<"activityLinks">["decision"];
+    if (basis === "fallback") {
+      if (
+        !fallback ||
+        (condition !== undefined && condition !== fallback.condition) ||
+        activity.type.trim().toLowerCase() !==
+          fallback.type.trim().toLowerCase()
+      ) {
+        throw new ConvexError("INVALID_FALLBACK");
+      }
+      decision = { basis, condition: fallback.condition };
+    } else {
+      if (condition !== undefined)
+        throw new ConvexError("UNEXPECTED_CONDITION");
+      decision =
+        basis === "attempt"
+          ? { basis }
+          : { basis, fingerprint: substitutionFingerprint(facts) };
+    }
+    const outcome = assessOutcome(
+      planned.effective,
+      { ...decision, activityId },
+      facts,
+    );
+    if (outcome.reason === "incompatible_link")
+      throw new ConvexError("INCOMPATIBLE_LINK");
+    return {
+      change:
+        change.kind === "linkActivity" && decision.basis === "fallback"
+          ? { ...change, condition: decision.condition }
+          : change,
+      review,
+      weeks,
+      sourceWeek: planned.effectiveWeek,
+      apply: async (write) => {
+        if (prior) await write.db.delete("activityLinks", prior._id);
+        await write.db.insert("activityLinks", {
+          recordId,
+          plannedId,
+          activityId,
+          decision,
+        });
+        if (change.kind === "reconsiderSubstitution")
+          await write.db.delete("declinedSubstitutions", change.declineId);
+        return {};
+      },
+    };
+  }
+
+  if (change.kind === "unskipActivity" && planned.state !== "skipped")
+    throw new ConvexError("INVALID_UNSKIP");
+  const patch = change.kind === "reviseActivity" ? change.patch : {};
+  if (change.kind === "reviseActivity" && !Object.keys(patch).length)
+    throw new ConvexError("EMPTY_REVISION");
+  const effective =
+    change.kind === "reviseActivity"
+      ? normalize(
+          { ...planned.effective, ...patch, criteria: patch.criteria },
+          planned.effective,
+        )
+      : planned.effective;
+  if (change.kind === "reviseActivity")
+    await validateGoals(ctx, recordId, effective);
+  const effectiveWeek =
+    change.kind === "unskipActivity" || effective.date === null
+      ? planned.effectiveWeek
+      : weekOf(effective.date);
+  weeks.add(effectiveWeek);
+  const state: Doc<"plannedActivities">["state"] =
+    change.kind === "skipActivity"
+      ? "skipped"
+      : change.kind === "unskipActivity"
+        ? "active"
+        : change.kind === "removePlannedActivity"
+          ? "removed"
+          : planned.state;
+  const revision = {
+    version: planned.version + 1,
+    effective,
+    effectiveWeek,
+    state,
+  };
+  return {
+    change,
+    review,
+    weeks,
+    sourceWeek: planned.effectiveWeek,
+    moved: effectiveWeek !== planned.effectiveWeek,
+    apply: async (write) => {
+      if (prior && (state !== "active" || change.kind === "unskipActivity"))
+        await write.db.delete("activityLinks", prior._id);
+      await write.db.patch("plannedActivities", plannedId, revision);
+      await write.db.insert("planRevisions", {
+        recordId,
+        plannedId,
+        ...revision,
+      });
+      if (state === "removed") {
+        for await (const decline of declinesForPlan(write, recordId, plannedId))
+          await write.db.delete("declinedSubstitutions", decline._id);
+        return { plannedActivities: -1 };
+      }
+      return {};
+    },
+  };
+}
+
+type Patch = Extract<PlanChange, { kind: "reviseActivity" }>["patch"];
+
+function measure(
+  input: Pick<Patch, "criteria" | "minutes" | "intensity">,
+  prior?: Criteria,
+): Criteria {
+  const { criteria, minutes, intensity } = input;
+  if (minutes === undefined && intensity === undefined) {
+    if (criteria) return criteria;
+    if (prior) return prior;
+    throw new ConvexError("INVALID_PLANNED_ACTIVITY");
+  }
+  if (criteria) throw new ConvexError("CONFLICTING_MEASURES");
+  const timed = prior?.kind === "minutes" ? prior : undefined;
+  const duration = minutes ?? timed?.minutes;
+  if (duration === undefined) throw new ConvexError("INVALID_PLANNED_ACTIVITY");
+  return {
+    kind: "minutes",
+    minutes: duration,
+    intensity: intensity ?? timed?.intensity,
+  };
+}
+
+function normalize(
+  input: Patch & Pick<PlannedDraft, "type" | "date" | "schedule">,
+  prior?: PlannedDraft,
+): PlannedDraft {
+  const {
+    type,
+    date,
+    schedule,
+    pillar = "movement",
+    goalIds = [],
+    times = 1,
+    localTime,
+    fallback,
+    hopedFor,
+  } = input;
+  return validatePlannedDraft({
+    type,
+    date,
+    schedule,
+    pillar,
+    goalIds,
+    times,
+    localTime: localTime ?? undefined,
+    hopedFor: hopedFor ?? undefined,
+    criteria: measure(input, prior?.criteria),
+    fallback: fallback
+      ? {
+          condition: fallback.condition,
+          type: fallback.type,
+          criteria: measure(fallback),
+        }
+      : undefined,
+  });
+}
+
+async function validateGoals(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  { goalIds }: PlannedDraft,
+) {
+  if (new Set(goalIds).size !== goalIds.length)
+    throw new ConvexError("GOAL_UNAVAILABLE");
+  for (const id of goalIds) {
+    const goal = await ctx.db.get("goals", id);
+    if (goal?.recordId !== recordId || goal.status !== "active")
+      throw new ConvexError("GOAL_UNAVAILABLE");
+  }
+}
+
+export async function applyPrepared(
+  ctx: MutationCtx,
+  recordId: RecordId,
+  prepared: Prepared,
+) {
+  const counts = await prepared.apply(ctx);
+  // A moved action carries its old editor's revision across weeks. Advance
+  // the destination past it even when the destination was previously empty.
+  const previous = prepared.moved
+    ? (await weekVersion(ctx, recordId, prepared.sourceWeek))?.version
+    : undefined;
+  await bumpWeeks(ctx, recordId, prepared.weeks, previous);
+  await recomputeDue(ctx, recordId, Date.now());
+  return counts;
+}
+
+export const apply = mutation({
+  args: { recordId: v.id("records"), change: planChange, revision: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { recordId, change, revision }) => {
+    const record = await requireActiveRecord(ctx, recordId);
+    if (
+      change.kind === "linkActivity" ||
+      change.kind === "unlinkActivity" ||
+      change.kind === "reconsiderSubstitution"
+    )
+      throw new ConvexError("PROPOSAL_REVIEW_REQUIRED");
+    const prepared = await prepare(ctx, recordId, change);
+    const source = await weekVersion(ctx, recordId, prepared.sourceWeek);
+    if ((source?.version ?? 0) !== revision)
+      throw new ConvexError("STALE_PLAN");
+    const counts = await applyPrepared(ctx, recordId, prepared);
+    await recordChanged(ctx, record, { kind: "planChanged", ...counts });
+    return null;
+  },
+});

@@ -84,8 +84,14 @@ async function plan(s: Scenario, days: number[], rain = false) {
     expect(p.id).toBeTruthy();
     expect(p).toMatchObject({
       type: expect.stringMatching(/^walk$/i),
-      intensity: expect.stringMatching(/moderate/i),
-      minutes: 30,
+      pillar: "movement",
+      times: 1,
+      fulfilledCount: 0,
+      criteria: {
+        kind: "minutes",
+        intensity: expect.stringMatching(/moderate/i),
+        minutes: 30,
+      },
       localTime: "18:00",
       outcome: { reason: "no_link" },
     });
@@ -93,7 +99,7 @@ async function plan(s: Scenario, days: number[], rain = false) {
       expect(p.fallback).toMatchObject({
         type: expect.stringMatching(/^indoor walk$/i),
         condition: expect.stringMatching(/rain/i),
-        minutes: 10,
+        criteria: { kind: "minutes", minutes: 10 },
       });
     else expect(p.fallback).toBeUndefined();
   }
@@ -151,7 +157,11 @@ async function fallback(s: Scenario, planned: Plan, activity: Activity) {
 }
 
 function linked(p: Plan, a: Activity, status = "fulfilled") {
-  return { ...p, outcome: { status, activityId: a.id } };
+  return {
+    ...p,
+    fulfilledCount: status === "fulfilled" ? 1 : 0,
+    outcome: { status, activityId: a.id },
+  };
 }
 
 async function threeActivities(s: Scenario) {
@@ -479,7 +489,11 @@ async function stalePlan(s: Scenario) {
   const applied = await decide(s, newer);
   expect(applied.summary.planned[0].id).toBeTruthy();
   expect(applied.summary.planned).toMatchObject([
-    { date, type: expect.stringMatching(/^danc(?:e|ing)$/i), minutes: 18 },
+    {
+      date,
+      type: expect.stringMatching(/^danc(?:e|ing)$/i),
+      criteria: { kind: "minutes", minutes: 18 },
+    },
   ]);
   await expectStaleProposal(older);
   unchanged(applied, s.facts(), 0);

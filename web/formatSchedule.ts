@@ -1,3 +1,4 @@
+import type { Pillar } from "../convex/domain/actions";
 import { weekBounds } from "../convex/domain/isoCalendar";
 
 const dates = new Intl.DateTimeFormat(undefined, {
@@ -38,3 +39,12 @@ export function formatWeek(week: string) {
   const { start, end } = weekBounds(week);
   return formatDateRange(start, end);
 }
+
+export const pillarLabels: Record<Pillar, string> = {
+  movement: "Physical activity",
+  nutrition: "Nutrition",
+  sleep: "Restorative sleep",
+  stress: "Stress management",
+  connection: "Positive social connection",
+  substances: "Avoidance of risky substances",
+};

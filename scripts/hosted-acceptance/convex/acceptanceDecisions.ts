@@ -29,8 +29,14 @@ export const seedLegacyDecline = internalMutation({
     const planned = {
       type: "Walk",
       date: "2026-12-11",
-      intensity: "moderate",
-      minutes: 30,
+      pillar: "movement" as const,
+      goalIds: [],
+      times: 1,
+      criteria: {
+        kind: "minutes" as const,
+        minutes: 30,
+        intensity: "moderate",
+      },
       schedule: "After lunch",
     };
     const week = weekOf(planned.date);

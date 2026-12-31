@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { renderToStaticMarkup } from "react-dom/server";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vitest";
@@ -356,4 +357,35 @@ test.each([
     container.remove();
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
   }
+});
+
+test("reviews weekly targets and fallback criteria without inventing minutes", () => {
+  const proposal: ProposalView = {
+    id: "proposal" as Id<"proposals">,
+    state: "pending",
+    reason: "After work",
+    change: {
+      kind: "addActivity",
+      week: "2026-W51",
+      activity: {
+        type: "Call",
+        schedule: "",
+        date: null,
+        pillar: "connection",
+        times: 3,
+        criteria: { kind: "done" },
+        fallback: {
+          condition: "late",
+          type: "Text",
+          criteria: { kind: "done" },
+        },
+      },
+    },
+  };
+  const html = renderToStaticMarkup(
+    <ProposalCard proposal={proposal} onDecide={vi.fn()} />,
+  );
+  expect(html).toContain("3 times");
+  expect(html).toContain("Text");
+  expect(html).not.toMatch(/undefined| min/);
 });

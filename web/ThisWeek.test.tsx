@@ -9,6 +9,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { api } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import type { CompletedActivity, WeekOverview } from "../convex/weekly";
+import { PlanEditor } from "./PlanEditor";
 import { ThisWeek, WeekDetails } from "./ThisWeek";
 
 const { useQuery, useMutation, usePaginatedQuery } = vi.hoisted(() => ({
@@ -36,6 +37,8 @@ beforeEach(() => {
 });
 
 const empty: WeekOverview = {
+  revision: 0,
+  hasPlan: false,
   week: "2026-W51",
   start: "2026-12-14",
   end: "2026-12-20",
@@ -161,8 +164,12 @@ test("the Coach planning action follows the selected week's plan", async () => {
               id: "walk" as Id<"plannedActivities">,
               type: "Walk",
               date: empty.start,
-              minutes: 20,
-              intensity: "easy",
+              pillar: "movement",
+              goalIds: [],
+              times: 1,
+              fulfilledCount: 0,
+              schedule: "",
+              criteria: { kind: "minutes", minutes: 20, intensity: "easy" },
               outcome: { status: "unknown", reason: "no_link" },
             },
           ],
@@ -881,6 +888,63 @@ test("a reflection edit survives browsing to another week and back", async () =>
     useMutation.mockReset();
     usePaginatedQuery.mockReset();
     vi.useRealTimers();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});
+
+test("Week saves a flexible connection plan only on explicit submit", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const save = vi.fn();
+  useMutation.mockReturnValue(save);
+  useQuery.mockImplementation((op) =>
+    getFunctionName(op) === "goals:list" ? { goals: [] } : empty,
+  );
+  try {
+    await act(async () =>
+      root.render(<PlanEditor recordId={recordId} week={empty.week} />),
+    );
+    await act(async () => container.querySelector("button")!.click());
+    const form = container.querySelector("form")!;
+    const pillar = form.querySelector("select")!;
+    await act(async () => {
+      pillar.value = "connection";
+      pillar.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(form.textContent).not.toMatch(/Intensity|Sets|Strength/);
+    form.querySelector<HTMLInputElement>('[name="type"]')!.value = "Call";
+    await act(async () => {
+      const times = form.querySelector<HTMLInputElement>('[name="times"]')!;
+      times.value = "3";
+      times.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(form.querySelector('[name="date"]:enabled')).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => form.requestSubmit());
+    expect(save).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        recordId,
+        revision: empty.revision,
+        change: {
+          kind: "createWeek",
+          week: empty.week,
+          activities: [
+            expect.objectContaining({
+              type: "Call",
+              pillar: "connection",
+              criteria: { kind: "done" },
+              times: 3,
+              date: null,
+            }),
+          ],
+        },
+      }),
+    );
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
   }
 });

@@ -697,7 +697,23 @@ test("creates a validated plan, adds an open day, and retains the original and e
   });
   await expect(
     t.run(({ db }) => db.get("plannedActivities", plannedId)),
-  ).resolves.toMatchObject({ original: monday, version: 3 });
+  ).resolves.toMatchObject({
+    original: {
+      type: monday.type,
+      date: monday.date,
+      schedule: monday.schedule,
+      localTime: monday.localTime,
+      pillar: "movement",
+      goalIds: [],
+      times: 1,
+      criteria: {
+        kind: "minutes",
+        minutes: monday.minutes,
+        intensity: monday.intensity,
+      },
+    },
+    version: 3,
+  });
   expect(
     await t.run(({ db }) => db.query("planRevisions").collect()),
   ).toHaveLength(2);
@@ -1704,4 +1720,143 @@ test("backfill preserves the first intact decline and stales ordinary cards", as
     ...snapshot,
     revision: snapshot.revision + 1,
   });
+});
+
+test("saving in Week stales Coach and preserves the original timed plan", async () => {
+  const { alice, recordId, offer, respond, fridayId, summary, t } =
+    await setup();
+  const proposal = await offer({ kind: "skipActivity", plannedId: fridayId });
+  const revision = (await summary()).revision;
+  const save = () =>
+    alice.mutation(api.planChanges.apply, {
+      recordId,
+      revision,
+      change: {
+        kind: "reviseActivity",
+        plannedId: fridayId,
+        patch: { minutes: 15 },
+      },
+    });
+  await save();
+  await expect(save()).rejects.toThrow("STALE_PLAN");
+  await expect(respond(proposal)).resolves.toMatchObject({ state: "stale" });
+  const row = await t.run(({ db }) => db.get("plannedActivities", fridayId));
+  expect(row?.original.criteria).toEqual({
+    kind: "minutes",
+    minutes: 30,
+    intensity: "moderate",
+  });
+  expect(row?.effective.criteria).toEqual({
+    kind: "minutes",
+    minutes: 15,
+    intensity: "moderate",
+  });
+  expect(row?.effective).not.toHaveProperty("minutes");
+});
+
+test("a cross-week move cannot reuse the previous source revision", async () => {
+  const { alice, recordId, summary } = await setup();
+  const next = "2026-W52";
+  const revision = (await summary(next)).revision;
+  await alice.mutation(api.planChanges.apply, {
+    recordId,
+    revision,
+    change: {
+      kind: "createWeek",
+      week: next,
+      activities: [{ ...draft, date: "2026-12-21" }],
+    },
+  });
+  const created = await summary(next);
+  const plannedId = created.planned[0].id;
+  const move = (date: string) =>
+    alice.mutation(api.planChanges.apply, {
+      recordId,
+      revision: created.revision,
+      change: { kind: "reviseActivity", plannedId, patch: { date } },
+    });
+  await move("2026-12-28");
+  await expect(move("2026-12-30")).rejects.toThrow("STALE_PLAN");
+});
+
+test("Week rejects conflicting measures and invalid targets atomically", async () => {
+  const { alice, recordId, summary } = await setup();
+  const existing = await summary();
+  const save = (
+    activity: Extract<PlanChange, { kind: "addActivity" }>["activity"],
+  ) =>
+    alice.mutation(api.planChanges.apply, {
+      recordId,
+      revision: existing.revision,
+      change: { kind: "addActivity", week, activity },
+    });
+  await expect(save({ ...draft, criteria: { kind: "done" } })).rejects.toThrow(
+    "CONFLICTING_MEASURES",
+  );
+  await expect(save({ ...draft, times: 0 })).rejects.toThrow(
+    "INVALID_PLANNED_ACTIVITY",
+  );
+  await expect(save({ ...draft, times: 2 })).rejects.toThrow(
+    "INVALID_PLANNED_ACTIVITY",
+  );
+  await expect(save({ ...draft, pillar: "sleep" })).rejects.toThrow(
+    "INVALID_PLANNED_ACTIVITY",
+  );
+  await expect(
+    save({
+      ...draft,
+      fallback: {
+        condition: "rain",
+        type: "Dance",
+        minutes: 1,
+        criteria: { kind: "done" },
+      },
+    }),
+  ).rejects.toThrow("CONFLICTING_MEASURES");
+  expect(await summary()).toEqual(existing);
+  await save({
+    ...draft,
+    date: null,
+    times: 2,
+    fallback: { condition: "rain", type: "Dance", minutes: 10 },
+  });
+  expect((await summary()).planned[0]).toMatchObject({
+    fulfilledCount: 0,
+    times: 2,
+    fallback: {
+      condition: "rain",
+      type: "Dance",
+      criteria: { kind: "minutes", minutes: 10 },
+    },
+  });
+});
+
+test("both writers check every goal and approval rechecks its availability", async () => {
+  const { alice, bob, recordId, offer, respond, summary, t } = await setup();
+  const other = await startFixtureRecord(bob);
+  const goal = async (actor: typeof alice, id: typeof recordId) =>
+    actor.mutation(api.goals.create, {
+      recordId: id,
+      revision: (await actor.query(api.goals.list, { recordId: id })).revision,
+      words: "Walk with friends",
+      pillar: "connection",
+    });
+  const own = await goal(alice, recordId);
+  const foreign = await goal(bob, other);
+  const change: PlanChange = {
+    kind: "addActivity",
+    week,
+    activity: { ...draft, goalIds: [own, foreign] },
+  };
+  const revision = (await summary()).revision;
+  await expect(
+    alice.mutation(api.planChanges.apply, { recordId, revision, change }),
+  ).rejects.toThrow("GOAL_UNAVAILABLE");
+  await expect(offer(change)).rejects.toThrow("GOAL_UNAVAILABLE");
+  const request = { ...change, activity: { ...draft, goalIds: [own] } };
+  const proposal = await offer(request);
+  await expect(offer(request)).resolves.toEqual(proposal);
+  await t.run(({ db }) => db.patch("goals", own, { status: "paused" }));
+  await expect(respond(proposal)).resolves.toMatchObject({ state: "stale" });
+  expect((await summary()).revision).toBe(revision);
 });

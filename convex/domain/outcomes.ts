@@ -20,8 +20,27 @@ export type Outcome = {
 };
 
 export function validatePlannedDraft(draft: PlannedDraft): PlannedDraft {
-  const { type, intensity, minutes, date, localTime, fallback } = draft;
-  if (!type.trim() || !intensity.trim() || !positiveInteger(minutes)) {
+  const { type, pillar, times, criteria, date, localTime, fallback } = draft;
+  function valid(target: Criteria) {
+    if (target.kind === "done") return true;
+    if (target.kind === "strength")
+      return (
+        pillar === "movement" &&
+        positiveInteger(target.sets) &&
+        positiveInteger(target.reps)
+      );
+    return (
+      positiveInteger(target.minutes) &&
+      (target.intensity === undefined ||
+        (pillar === "movement" && !!target.intensity.trim()))
+    );
+  }
+  if (
+    !type.trim() ||
+    !positiveInteger(times) ||
+    !valid(criteria) ||
+    (times > 1 && date !== null)
+  ) {
     throw new ConvexError("INVALID_PLANNED_ACTIVITY");
   }
   if (
@@ -34,7 +53,7 @@ export function validatePlannedDraft(draft: PlannedDraft): PlannedDraft {
     fallback &&
     (!fallback.condition.trim() ||
       !fallback.type.trim() ||
-      !positiveInteger(fallback.minutes))
+      !valid(fallback.criteria))
   ) {
     throw new ConvexError("INVALID_FALLBACK");
   }
@@ -71,6 +90,7 @@ export function assessCriteria(
   goal: Criteria,
   actual: Report,
 ): Outcome["status"] {
+  // The caller has confirmed both the occurrence and its match.
   if (goal.kind === "done") return "fulfilled";
 
   if (goal.kind === "minutes") {
@@ -139,14 +159,7 @@ export function assessOutcome(
     link.condition !== planned.fallback?.condition
   )
     return incompatible;
-  const status = assessCriteria(
-    {
-      kind: "minutes",
-      minutes: target.minutes,
-      intensity: link.basis === "fallback" ? undefined : planned.intensity,
-    },
-    completed,
-  );
+  const status = assessCriteria(target.criteria, completed);
   if (status === "unknown") {
     return { status, reason: "untimed_attempt", activityId };
   }
