@@ -1,5 +1,6 @@
 import {
   useAction,
+  useConvex,
   useMutation,
   useQueries,
   type RequestForQueries,
@@ -33,8 +34,11 @@ type Review = {
   draft: Draft;
   conflict?: number;
   invalid?: boolean;
+  countNotice?: string;
 };
 type PendingSave = {
+  basis?: Draft["basis"];
+  report?: Draft["report"];
   request: Request;
   activities: FunctionArgs<
     typeof api.coachTurns.confirmActivities
@@ -262,6 +266,7 @@ export function useConversation(
   consentVersion: number | null,
   active: boolean,
 ) {
+  const convex = useConvex();
   const respond = useMutation(api.proposals.respond);
   const submittedDecisions = useRef(new WeakSet<object>());
   const confirm = useMutation(api.coachTurns.confirmActivities);
@@ -597,16 +602,18 @@ export function useConversation(
     const index = review.conflict;
     const previous =
       index === undefined ? undefined : review.draft.activities[index];
-    const conflict = previous?.match
-      ? draft.activities.findIndex(
-          (item) =>
-            item.match === previous.match &&
-            item.type === previous.type &&
-            item.date === previous.date &&
-            item.week === previous.week &&
-            item.pillar === previous.pillar,
-        )
-      : -1;
+    const conflict =
+      previous?.match || previous?.matches
+        ? draft.activities.findIndex(
+            (item) =>
+              item.match === previous.match &&
+              item.matches === previous.matches &&
+              item.type === previous.type &&
+              item.date === previous.date &&
+              item.week === previous.week &&
+              item.pillar === previous.pillar,
+          )
+        : -1;
     setChat((state) => ({
       ...state,
       review: {
@@ -628,19 +635,32 @@ export function useConversation(
     if (!save && (review?.conflict !== undefined || draftLocked)) return;
     submitted.current.add(attempt);
     const source = attempt.request;
+    const { basis, report } = "activities" in attempt ? attempt : attempt.draft;
     const activities =
       "activities" in attempt
         ? attempt.activities
         : attempt.draft.activities.map(({ planned, ...item }) => item);
     setChat((state) => ({
       ...state,
-      save: { request: source, activities, status: "saving" },
+      save: { request: source, activities, basis, report, status: "saving" },
       review: review && { ...review, invalid: false },
     }));
     try {
-      const receipts = await confirm({ ...turnFields(source), activities });
+      const receipts = await confirm({
+        ...turnFields(source),
+        activities,
+        ...(basis && { basis }),
+      });
       setChat((state) => mergeResult(state, { receipts }, true, false, source));
     } catch (error) {
+      const stale =
+        error instanceof ConvexError && error.data === "COUNT_CHANGED";
+      const fresh =
+        stale && report
+          ? await convex
+              .query(api.activities.reviewCount, { recordId, report })
+              .catch(() => undefined)
+          : undefined;
       setChat((state) => {
         if (state.save?.request !== source) return state;
         if (!(error instanceof ConvexError))
@@ -650,6 +670,29 @@ export function useConversation(
           return { ...state, save: undefined };
         if (error.data === "STALE_TURN")
           return { ...state, save: undefined, review: undefined };
+        if (stale) {
+          const countNotice = !fresh
+            ? "The week changed. Discard this draft and report the count again."
+            : fresh.clarify
+              ? "The week changed. Discard this draft and clarify the total or additional occasions."
+              : !fresh.items.length
+                ? "Already counted. Discard this draft."
+                : `The week changed. ${fresh.known} already logged. Review the new entries before saving.`;
+          return {
+            ...state,
+            save: undefined,
+            review: {
+              ...state.review,
+              countNotice,
+              draft: {
+                ...state.review.draft,
+                basis: fresh?.basis,
+                choices: fresh?.choices,
+                activities: fresh?.items ?? [],
+              },
+            },
+          };
+        }
         const conflict =
           error.data?.code === "MATCH_CHANGED" ? error.data.index : undefined;
         return {
@@ -836,6 +879,7 @@ export function useConversation(
     savedTurnId: chat.savedTurnId,
     conflict: review?.conflict,
     invalidDraft: review?.invalid,
+    countNotice: review?.countNotice,
     retryRead: read?.failed ? () => finishRead(read) : undefined,
     transcript: chat.transcript,
     receipts: chat.receipts,

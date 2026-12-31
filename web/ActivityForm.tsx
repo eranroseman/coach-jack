@@ -11,6 +11,7 @@ import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import type { api } from "../convex/_generated/api";
 import { ConvexError } from "convex/values";
 import { useLocalToday } from "./useLocalToday";
+import { WeeklyCountForm, type WeeklyLogging } from "./WeeklyCountForm";
 import { ActionFields } from "./ActionFields";
 import { formatDate } from "./formatSchedule";
 import type { ActivityDraft } from "../convex/activities";
@@ -36,6 +37,7 @@ type ActivityFormProps = {
   | {
       recordId: LogArgs["recordId"];
       save: LogActivity;
+      weekly?: WeeklyLogging;
       planned?: DateRange & {
         id: NonNullable<LogArgs["plannedId"]>;
         type: string;
@@ -85,6 +87,7 @@ export function ActivityForm(props: ActivityFormProps) {
     (action.date && action.date === initial?.date && action.date > today
       ? action.date
       : today);
+  const [countOpen, setCountOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [invalidType, setInvalidType] = useState(false);
   const [notice, setNotice] = useState<Notice>();
@@ -197,8 +200,9 @@ export function ActivityForm(props: ActivityFormProps) {
     }
   }
 
-  return (
+  const entry = (
     <section
+      hidden={countOpen}
       className={initial || planned ? "edit-activity" : "panel"}
       aria-labelledby={headingId}
     >
@@ -349,6 +353,31 @@ export function ActivityForm(props: ActivityFormProps) {
           The activity save couldn’t be confirmed. Please try again.
         </p>
       )}
+      {"weekly" in props && props.weekly && (
+        <button
+          type="button"
+          disabled={disabled || pending}
+          onClick={() => {
+            setCountOpen(true);
+            props.onInput?.();
+          }}
+        >
+          Log a weekly count
+        </button>
+      )}
     </section>
+  );
+  return (
+    <>
+      {entry}
+      {countOpen && "weekly" in props && props.weekly && (
+        <WeeklyCountForm
+          weekly={props.weekly}
+          recordId={props.recordId}
+          disabled={disabled}
+          close={() => setCountOpen(false)}
+        />
+      )}
+    </>
   );
 }

@@ -34,6 +34,10 @@
   min-inline-size: 0;
 }
 
+.week-log [hidden] {
+  display: none;
+}
+
 .week-log .activity-actions {
   display: flex;
   flex-wrap: wrap;

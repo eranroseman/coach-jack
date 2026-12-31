@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { ConvexError } from "convex/values";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vitest";
@@ -308,6 +309,113 @@ test("a strength log keeps unknown sets and clears reps for the next action", as
       minutes: null,
     });
     expect(reps().value).toBe("");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});
+
+test("weekly count reviews freeze approvals and recalculate before a fresh save", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const week = "2026-W51";
+  const item = {
+    type: "Walk",
+    pillar: "movement",
+    week,
+    date: null,
+    matches: [],
+  };
+  const planned = {
+    ...item,
+    schedule: "",
+    goalIds: [],
+    times: 2,
+    criteria: { kind: "done" },
+  };
+  const choices = [
+    { plannedId: "p", version: 1, planned },
+    {
+      plannedId: "q",
+      version: 1,
+      planned: { ...planned, type: "Visit", pillar: "connection" },
+    },
+  ];
+  const review = vi
+    .fn()
+    .mockResolvedValueOnce({
+      items: [item, item],
+      known: 0,
+      basis: { week, version: 1 },
+      choices,
+    })
+    .mockResolvedValueOnce({
+      items: [item],
+      known: 1,
+      basis: { week, version: 2 },
+      choices,
+    });
+  const saveBatch = vi
+    .fn()
+    .mockRejectedValueOnce(new ConvexError("COUNT_CHANGED"))
+    .mockRejectedValueOnce(new Error("lost"))
+    .mockResolvedValueOnce([{ activityId: "a", status: "saved" }]);
+  const click = (name: string) =>
+    act(async () =>
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent === name && !b.closest("[hidden]"))!
+        .click(),
+    );
+  try {
+    await act(async () =>
+      root.render(
+        <ActivityForm
+          recordId={"record" as Id<"records">}
+          timeZone="America/Chicago"
+          save={vi.fn()}
+          weekly={{ week, review, saveBatch }}
+        />,
+      ),
+    );
+    await click("Log a weekly count");
+    container.querySelector<HTMLInputElement>('[name="countType"]')!.value =
+      "Walk";
+    container.querySelector<HTMLInputElement>('[name="count"]')!.value = "2";
+    container.querySelector<HTMLSelectElement>('[name="mode"]')!.value =
+      "total";
+    await click("Review count");
+    expect(review).toHaveBeenCalledWith({
+      type: "Walk",
+      pillar: "movement",
+      week,
+      count: 2,
+      mode: "total",
+    });
+    const checks =
+      container.querySelectorAll<HTMLInputElement>('[name="match"]');
+    expect(checks).toHaveLength(4);
+    await act(async () => checks[0].click());
+    await act(async () => checks[1].click());
+    await click("Remove activity 2");
+    await click("Save activity");
+    expect(saveBatch.mock.calls[0][0].items[0].matches).toMatchObject([
+      { plannedId: "p" },
+      { plannedId: "q" },
+    ]);
+    expect(container.textContent).toContain("week changed");
+    expect(review).toHaveBeenCalledTimes(2);
+    expect(saveBatch).toHaveBeenCalledTimes(1);
+    await click("Save activity");
+    expect(saveBatch.mock.calls[1][0]).toMatchObject({
+      items: [{ matches: [] }],
+      basis: { week, version: 2 },
+    });
+    await click("Retry save");
+    expect(saveBatch.mock.calls[2][0]).toEqual(saveBatch.mock.calls[1][0]);
+    expect(container.textContent).toContain("Walk saved");
   } finally {
     await act(async () => root.unmount());
     container.remove();

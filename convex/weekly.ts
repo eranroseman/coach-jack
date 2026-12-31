@@ -278,7 +278,7 @@ export async function readFollowUps(
   }));
 }
 
-function completedIn(
+export function completedIn(
   ctx: QueryCtx,
   recordId: RecordId,
   week: IsoWeek,

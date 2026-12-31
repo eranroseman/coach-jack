@@ -7,6 +7,7 @@ import {
   startFixtureWork,
 } from "./test.setup";
 import { validateLocalDate, weekBounds, weekOf } from "./domain/calendar";
+import type { Match } from "./actionMatches";
 import { seedWeek45 } from "./weekFixtures";
 
 const activity = {
@@ -857,4 +858,190 @@ test("declined invitations fulfill repeated invitations but never an unagreed me
     [2, "fulfilled"],
     [0, "unknown"],
   ]);
+});
+
+test("weekly totals recheck the week before saving", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+  const week = "2026-W51";
+  const lunch = { type: "Lunch", pillar: "nutrition" as const, week };
+  for (const mode of ["total", "additional", "stale"] as const) {
+    const { alice, bob } = await newPilot();
+    const recordId = await startFixtureRecord(alice);
+    const monday = { ...lunch, date: "2026-12-14" };
+    await alice.mutation(api.activities.log, {
+      recordId,
+      submissionId: "monday",
+      activity: monday,
+    });
+    const read = () =>
+      alice.query(api.weekly.get, { week, asOf: activity.date });
+    const report = {
+      ...lunch,
+      type: " lunch ",
+      count: 2,
+      mode: mode === "stale" ? ("total" as const) : mode,
+    };
+    const review = () =>
+      alice.query(api.activities.reviewCount, { recordId, report });
+    const { items, basis, known } = await review();
+    expect(known).toBe(1);
+    const args = { recordId, key: "lunch", items, basis };
+    const save = () => alice.mutation(api.activities.logBatch, args);
+    await expect(bob.mutation(api.activities.logBatch, args)).rejects.toThrow(
+      "STALE_RECORD",
+    );
+    if (mode === "stale") {
+      await alice.mutation(api.activities.log, {
+        recordId,
+        submissionId: "tab-B",
+        activity: { ...lunch, date: null },
+      });
+      const before = await read();
+      await expect(save()).rejects.toThrow("COUNT_CHANGED");
+      expect(await read()).toEqual(before);
+      expect(await review()).toMatchObject({ known: 2, items: [] });
+      continue;
+    }
+    const receipts = await save();
+    expect(await save()).toEqual(receipts);
+    const summary = await read();
+    expect(summary.completedCount).toBe(mode === "total" ? 2 : 3);
+    expect(summary.activities.filter((a) => a.date !== null)).toHaveLength(1);
+    expect((await review()).known).toBe(summary.completedCount);
+    const removed = await alice.mutation(
+      api.activities.remove,
+      await reviewRemoval(alice, {
+        recordId,
+        activityId: receipts[0].activityId,
+      }),
+    );
+    expect(await save()).toEqual([removed, ...receipts.slice(1)]);
+    await expect(
+      alice.mutation(api.activities.logBatch, { ...args, basis: undefined }),
+    ).rejects.toThrow("SUBMISSION_MISMATCH");
+    await expect(
+      alice.mutation(api.activities.logBatch, {
+        ...args,
+        items: [{ ...items[0], notes: "changed" }, ...items.slice(1)],
+      }),
+    ).rejects.toThrow("SUBMISSION_MISMATCH");
+  }
+});
+
+test("batch matches are checked per pair before saving any row", async () => {
+  const { alice, t } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  const { fridayId } = await seedWeek45(t, recordId);
+  const match = {
+    plannedId: fridayId,
+    version: 1,
+    decision: { basis: "attempt" as const },
+  };
+  const row = { ...activity, pillar: "movement" as const, matches: [match] };
+  const save = (matches: typeof row.matches, key = "batch") =>
+    alice.mutation(api.activities.logBatch, {
+      recordId,
+      key,
+      items: [row, { ...row, matches, minutes: 20 }],
+    });
+  const before = await alice.query(api.records.previewDeletion, { recordId });
+  await expect(save([match, match])).rejects.toMatchObject({
+    data: { code: "MATCH_CHANGED", index: 1 },
+  });
+  await expect(save([{ ...match, version: 2 }])).rejects.toMatchObject({
+    data: { code: "MATCH_CHANGED", index: 1 },
+  });
+  await expect(save([match], "review:private")).rejects.toThrow(
+    "INVALID_SUBMISSION_ID",
+  );
+  expect(await alice.query(api.records.previewDeletion, { recordId })).toEqual(
+    before,
+  );
+  const saved = await save([match]);
+  expect(saved).toHaveLength(2);
+  await t.run(({ db }) =>
+    db.patch("plannedActivities", fridayId, { version: 2 }),
+  );
+  expect(await save([match])).toEqual(saved);
+  await expect(save([])).rejects.toThrow("SUBMISSION_MISMATCH");
+  const removed = await alice.mutation(
+    api.activities.remove,
+    await reviewRemoval(alice, { recordId, activityId: saved[1].activityId }),
+  );
+  expect(await save([match])).toEqual([saved[0], removed]);
+  await expect(
+    alice.mutation(api.activities.logBatch, {
+      recordId,
+      key: "batch",
+      items: [{ ...row, minutes: 20 }, row],
+    }),
+  ).rejects.toThrow("SUBMISSION_MISMATCH");
+});
+
+test("one reviewed row credits two selected commitments and rejects forged shared or substitution decisions", async () => {
+  const { t, alice } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  const { mondayId, fridayId } = await seedWeek45(t, recordId);
+  const week = "2026-W51";
+  const effective = {
+    pillar: "connection" as const,
+    type: "Visit",
+    date: null,
+    criteria: { kind: "done" as const },
+    times: 1,
+    goalIds: [],
+    schedule: "",
+  };
+  await t.run(({ db }) =>
+    db.patch("plannedActivities", mondayId, { effective }),
+  );
+  const decision = {
+    basis: "shared" as const,
+    targetPillar: effective.pillar,
+    targetType: effective.type,
+    pillar: "movement" as const,
+    type: "Walk",
+    week,
+  };
+  const save = (selected: Match["decision"]) =>
+    alice.mutation(api.activities.logBatch, {
+      recordId,
+      key: "both",
+      items: [
+        {
+          ...activity,
+          pillar: "movement",
+          minutes: 30,
+          matches: [
+            { plannedId: fridayId, version: 1, decision: { basis: "attempt" } },
+            { plannedId: mondayId, version: 1, decision: selected },
+          ],
+        },
+      ],
+    });
+  for (const forged of [
+    { ...decision, targetType: "Something else" },
+    { ...decision, type: "Dance" },
+    { basis: "fallback" as const, condition: "rain" },
+    { basis: "substitution" as const, fingerprint: "fake" },
+  ])
+    await expect(save(forged)).rejects.toMatchObject({
+      data: { code: "MATCH_CHANGED", index: 0 },
+    });
+  const receipts = await save(decision);
+  expect(receipts).toHaveLength(1);
+  const summary = await alice.query(api.weekly.get, {
+    week,
+    asOf: activity.date,
+  });
+  expect(summary.completedCount).toBe(4);
+  expect(
+    summary.planned
+      .filter((p) => p.id === mondayId || p.id === fridayId)
+      .map((p) => p.fulfilledCount),
+  ).toEqual([1, 1]);
 });

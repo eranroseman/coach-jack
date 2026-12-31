@@ -436,6 +436,7 @@ export function ThisWeek({
   const convex = useConvex();
   const remove = useMutation(api.activities.remove);
   const save = useMutation(api.activities.log);
+  const saveBatch = useMutation(api.activities.logBatch);
   const [mutationPending, setMutationPending] = useState(false);
   const [notice, setNotice] = useState<
     "updated" | "removed" | "failed" | "stale" | "matched"
@@ -631,6 +632,19 @@ export function ThisWeek({
         >
           <ActivityForm
             key={week}
+            weekly={{
+              week,
+              review: (report) =>
+                convex.query(api.activities.reviewCount, { recordId, report }),
+              saveBatch: async (input) => {
+                setMutationPending(true);
+                try {
+                  return await saveBatch(input);
+                } finally {
+                  setMutationPending(false);
+                }
+              },
+            }}
             recordId={recordId}
             timeZone={timeZone}
             save={async (input) => {

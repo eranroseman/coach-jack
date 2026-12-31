@@ -1,3 +1,4 @@
+import type { WeeklyReport } from "./domain/weeklyCounts";
 import { forPlan } from "./actionMatches";
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
@@ -3044,4 +3045,85 @@ test("Coach preserves the selected replacement when sharing a saved walk", async
   expect(
     (await read()).planned.find((row) => row.id === plannedId),
   ).toMatchObject({ fulfilledCount: 1, outcome: { activityId: walkId } });
+});
+
+test("Coach confirms a weekly batch against its original count and recovers exactly that selection", async () => {
+  const { alice, turn, send } = await setup();
+  script(log, "Review.");
+  await send();
+  const report = {
+    week: "2026-W51",
+    type: "Walk",
+    pillar: "movement" as const,
+    count: 2,
+    mode: "total" as const,
+  };
+  const review = () =>
+    alice.query(api.activities.reviewCount, {
+      recordId: turn.recordId,
+      report,
+    });
+  const first = await review();
+  await alice.mutation(api.activities.log, {
+    recordId: turn.recordId,
+    submissionId: "tab-B",
+    activity: walk,
+  });
+  const save = ({ items, basis }: typeof first) =>
+    alice.mutation(api.coachTurns.confirmActivities, {
+      ...turn,
+      activities: items,
+      basis,
+    });
+  await expect(save(first)).rejects.toThrow("COUNT_CHANGED");
+  const next = await review();
+  const saved = await save(next);
+  expect(saved).toHaveLength(1);
+  expect(await save(next)).toEqual(saved);
+  await expect(save(first)).rejects.toThrow("SUBMISSION_MISMATCH");
+});
+
+test("weekly drafts use the live turn and clarify overlap before presenting rows", async () => {
+  const { alice, turn } = await setup();
+  await startFixtureWork(alice, { ...turn, sequence: 1, consentVersion: 1 });
+  const report = {
+    week: "2026-W51",
+    pillar: "movement" as const,
+    type: "Walk",
+    count: 2,
+    mode: "ambiguous" as const,
+  };
+  const prepare = (weekly: WeeklyReport) =>
+    alice.query(internal.coachTurns.prepareWeeklyDraft, {
+      ...turn,
+      weekly,
+      reads: [],
+    });
+  const first = await prepare(report);
+  expect(first).toMatchObject({
+    basis: { week: report.week, version: 0 },
+    activities: [{ date: null }, { date: null }],
+  });
+  await alice.mutation(api.activities.log, {
+    recordId: turn.recordId,
+    submissionId: "sunday",
+    activity: walk,
+  });
+  expect(await prepare(report)).toEqual({ clarify: true });
+  expect(await prepare({ ...report, mode: "total", count: 1 })).toEqual({
+    alreadyCounted: true,
+  });
+  await expect(
+    prepare({
+      ...report,
+      mode: "additional",
+      count: ACTIVITY_RECEIPT_BATCH_SIZE + 1,
+    }),
+  ).rejects.toThrow("REPORT_TOO_LARGE");
+  await alice.mutation(internal.coachTurns.finish, {
+    ...turn,
+    failed: false,
+    draftOffered: true,
+  });
+  await expect(prepare(report)).rejects.toThrow();
 });

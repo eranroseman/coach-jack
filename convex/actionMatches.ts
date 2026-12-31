@@ -1,3 +1,6 @@
+import { ConvexError } from "convex/values";
+import { matchFor } from "./domain/weeklyCounts";
+import type { Pillar } from "./domain/actions";
 import type { Doc } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import type { ActivityId } from "./activities";
@@ -52,4 +55,43 @@ export function forPair(
         .eq("plannedId", plannedId),
     )
     .unique();
+}
+
+export async function checkMatches(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  item: { pillar: Pillar; type: string; week: string; matches: Match[] },
+  index: number,
+) {
+  const seen = new Set<PlannedId>();
+  const weeks: string[] = [];
+  const links = [];
+  for (const { plannedId, version, decision } of item.matches) {
+    const row = await ctx.db.get("plannedActivities", plannedId);
+    const expected =
+      row &&
+      matchFor(item, { plannedId, version, planned: row.effective })?.decision;
+    if (
+      seen.has(plannedId) ||
+      row?.recordId !== recordId ||
+      row.version !== version ||
+      row.state !== "active" ||
+      row.effectiveWeek !== item.week ||
+      !expected ||
+      expected.basis !== decision.basis ||
+      (expected.basis === "shared" &&
+        (decision.basis !== "shared" ||
+          decision.type !== expected.type ||
+          decision.week !== expected.week ||
+          decision.pillar !== expected.pillar ||
+          decision.targetPillar !== expected.targetPillar ||
+          decision.targetType !== expected.targetType))
+    ) {
+      throw new ConvexError({ code: "MATCH_CHANGED", index });
+    }
+    seen.add(plannedId);
+    weeks.push(row.originalWeek);
+    links.push({ plannedId, decision: expected });
+  }
+  return { weeks, links };
 }

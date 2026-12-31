@@ -14,6 +14,7 @@ const send = vi.fn(),
   respond = vi.fn(),
   confirm = vi.fn(),
   resume = vi.fn();
+const countReview = vi.fn();
 const createGoal = vi.fn();
 const focusGoal = vi.fn();
 let goalState: { goals: Goal[]; focusId: GoalId | null; revision: number };
@@ -83,7 +84,7 @@ vi.mock("convex/react", () => ({
     status: "Exhausted",
     loadMore: vi.fn(),
   }),
-  useConvex: () => ({ query: vi.fn() }),
+  useConvex: () => ({ query: countReview }),
   useConvexAuth: () => ({ isAuthenticated: true }),
   useQuery: (query: Parameters<typeof getFunctionName>[0], args: unknown) =>
     args === "skip" ? undefined : queries(getFunctionName(query)),
@@ -122,6 +123,7 @@ beforeEach(() => {
   focusGoal.mockReset();
   goalState = { goals: [], focusId: null, revision: 2 };
   confirm.mockReset();
+  countReview.mockReset();
   respond.mockReset();
   resume.mockReset();
   removed.clear();
@@ -2005,4 +2007,102 @@ test("Coach lets the person set and clear focus explicitly", async () => {
     revision: 3,
   });
   expect(createGoal).not.toHaveBeenCalled();
+});
+
+test("Coach keeps the reviewed basis and independent choices through an uncertain save", async () => {
+  const week = "2026-W51";
+  const row = {
+    type: "Walk",
+    pillar: "movement",
+    date: null,
+    week,
+    matches: [],
+  };
+  const basis = { week, version: 4 };
+  const planned = {
+    ...row,
+    criteria: { kind: "done" },
+    times: 2,
+    schedule: "",
+    goalIds: [],
+  };
+  send.mockResolvedValueOnce({
+    text: "Review.",
+    receipts: [],
+    draft: {
+      basis,
+      activities: [row, row],
+      choices: [{ plannedId: "p", version: 1, planned }],
+      reads: [],
+    },
+  });
+  confirm
+    .mockRejectedValueOnce(new Error("lost"))
+    .mockResolvedValueOnce([saved, { ...saved, activityId: "b" }]);
+  await render();
+  await submit();
+  const matches =
+    editor()!.querySelectorAll<HTMLInputElement>('[name="match"]');
+  expect(matches).toHaveLength(2);
+  await updateView(() => matches[1].click());
+  await click("Save activity");
+  expect(confirm.mock.calls[0][0]).toMatchObject({
+    basis,
+    activities: [
+      { matches: [] },
+      {
+        matches: [
+          { plannedId: "p", version: 1, decision: { basis: "attempt" } },
+        ],
+      },
+    ],
+  });
+  await click("Retry save");
+  expect(confirm.mock.calls[1][0]).toEqual(confirm.mock.calls[0][0]);
+});
+
+test("Coach recalculates a changed count without automatically confirming it", async () => {
+  const week = "2026-W51";
+  const item = {
+    type: "Lunch",
+    pillar: "nutrition",
+    date: null,
+    week,
+    matches: [],
+  };
+  const report = {
+    type: "Lunch",
+    pillar: "nutrition",
+    week,
+    count: 2,
+    mode: "total",
+  };
+  const basis = { week, version: 2 };
+  send.mockResolvedValueOnce({
+    text: "Review.",
+    receipts: [],
+    draft: {
+      report,
+      basis: { week, version: 1 },
+      activities: [item, item],
+      reads: [],
+    },
+  });
+  confirm
+    .mockRejectedValueOnce(new ConvexError("COUNT_CHANGED"))
+    .mockResolvedValueOnce([saved]);
+  countReview.mockResolvedValueOnce({
+    known: 1,
+    basis,
+    items: [item],
+    choices: [],
+  });
+  await render();
+  await submit();
+  await click("Save activity");
+  expect(countReview.mock.calls[0][1].report).toEqual(report);
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(container.textContent).toContain("1 already logged");
+  await click("Save activity");
+  expect(confirm.mock.calls[1][0]).toMatchObject({ basis, activities: [item] });
 });

@@ -411,9 +411,10 @@ function Conversation({
       )}
       {chat.draftTurnId && (
         <div className="draft-controls">
+          {chat.countNotice && <p role="alert">{chat.countNotice}</p>}
           {chat.draft && (
             <ActivityLogDraft
-              key={chat.draftTurnId}
+              key={`${chat.draftTurnId}:${chat.draft.basis?.version}`}
               draft={chat.draft}
               locked={chat.draftLocked}
               conflict={chat.conflict}
@@ -551,6 +552,7 @@ function Conversation({
               A new request to change the record can close this proposal.
             </p>
           )}
+          {chat.countNotice && <p role="alert">{chat.countNotice}</p>}
           {chat.draft && (
             <p id="draft-warning" className="muted">
               A new activity report can replace this unsaved draft.

@@ -16,8 +16,14 @@ import {
   activityReceipt,
   normalizeActivity,
   receiptValidator,
-  REVIEW_SUBMISSION_PREFIX,
-  saveCompleted,
+  saveBatch,
+  reviewWeeklyCount,
+  matchValidator,
+  basisValidator,
+  choiceValidator,
+  reportValidator,
+  type CountBasis,
+  type ReviewedItem,
   type ActivityDraft,
   type ActivityReceipt,
 } from "./activities";
@@ -38,7 +44,7 @@ import {
   sameSelection,
   type RecordId,
 } from "./records";
-import { recomputeDue } from "./reminderSchedule";
+import type { MatchChoice, WeeklyReport } from "./domain/weeklyCounts";
 import {
   activityInputFields,
   modelSelection,
@@ -217,13 +223,18 @@ export const rememberContinuedReviews = internalMutation({
   },
 });
 
-export type ReviewedItem = ActivityDraft & {
+type DraftRow = ActivityDraft & {
+  matches?: ReviewedItem["matches"];
   match?: { plannedId: PlannedId; version: number };
 };
-export type ReviewBatch = Turn & { activities: ReviewedItem[] };
+export type ReviewBatch = Turn & {
+  activities: ReviewedItem[];
+  basis?: CountBasis;
+};
 
 const reviewedFields = {
   ...activityInputFields,
+  matches: v.optional(v.array(matchValidator)),
   match: v.optional(
     v.object({
       plannedId: v.id("plannedActivities"),
@@ -232,13 +243,19 @@ const reviewedFields = {
   ),
 };
 export const draftValidator = v.object({
+  basis: v.optional(basisValidator),
+  choices: v.optional(v.array(choiceValidator)),
+  report: v.optional(reportValidator),
   activities: v.array(
     v.object({ ...reviewedFields, planned: v.optional(plannedDraftValidator) }),
   ),
   reads: v.array(pendingRead),
 });
 export type ActivityLogDraft = {
-  activities: (ReviewedItem & { planned?: PlannedDraft })[];
+  basis?: CountBasis;
+  choices?: MatchChoice[];
+  report?: WeeklyReport;
+  activities: (DraftRow & { planned?: PlannedDraft })[];
   reads: PendingRead[];
 };
 
@@ -565,6 +582,35 @@ export const progress = internalQuery({
   },
 });
 
+export const prepareWeeklyDraft = internalQuery({
+  args: { ...turnFields, weekly: reportValidator, reads: v.array(pendingRead) },
+  returns: v.union(
+    draftValidator,
+    v.object({ clarify: v.literal(true) }),
+    v.object({ alreadyCounted: v.literal(true) }),
+  ),
+  handler: async (
+    ctx,
+    { weekly, reads, ...turn },
+  ): Promise<
+    ActivityLogDraft | { clarify: true } | { alreadyCounted: true }
+  > => {
+    const { current } = await running(ctx, turn);
+    if (!current.reservationDate) throw new ConvexError("TURN_CLOSED");
+    validateReads(reads);
+    if (!weekly.type.trim()) return { clarify: true };
+    checkActivityDate({ ...weekly, date: null }, current.reservationDate);
+    const { items, basis, choices, clarify } = await reviewWeeklyCount(
+      ctx,
+      turn.recordId,
+      weekly,
+    );
+    if (clarify) return { clarify: true };
+    if (!items.length) return { alreadyCounted: true };
+    return { activities: items, basis, choices, report: weekly, reads };
+  },
+});
+
 export const prepareDraft = internalQuery({
   args: {
     ...turnFields,
@@ -583,6 +629,8 @@ export const prepareDraft = internalQuery({
   ): Promise<ActivityLogDraft> => {
     const { current } = await running(ctx, turn);
     if (!activities.length) throw new ConvexError("EMPTY_REPORT");
+    if (activities.length > ACTIVITY_RECEIPT_BATCH_SIZE)
+      throw new ConvexError("REPORT_TOO_LARGE");
     if (!current.reservationDate) throw new ConvexError("TURN_CLOSED");
     const today = current.reservationDate;
     validateReads(reads);
@@ -609,7 +657,7 @@ export const prepareDraft = internalQuery({
 async function checkMatches(
   ctx: QueryCtx,
   recordId: RecordId,
-  items: ReviewedItem[],
+  items: DraftRow[],
 ): Promise<void> {
   const seen = new Set<PlannedId>();
   for (const [index, item] of items.entries()) {
@@ -636,60 +684,61 @@ export const confirmActivities = mutation({
   args: {
     ...turnFields,
     activities: v.array(v.object(reviewedFields)),
+    basis: v.optional(basisValidator),
   },
   returns: receipts,
-  handler: async (ctx, { activities, ...turn }) => {
+  handler: async (ctx, { activities, basis, ...turn }) => {
     await requireActiveRecord(ctx, turn.recordId, "STALE_RECORD");
     const row = await findTurn(ctx, turn);
     if (row?.state !== "complete" || !row.draftOffered)
       throw new ConvexError("TURN_CLOSED");
     if (!activities.length) throw new ConvexError("EMPTY_REPORT");
+    if (activities.length > ACTIVITY_RECEIPT_BATCH_SIZE)
+      throw new ConvexError("REPORT_TOO_LARGE");
 
-    const submissionIds = activities.map(
-      (_, index) => `${REVIEW_SUBMISSION_PREFIX}${row._id}:${index}`,
-    );
-    const committed = row.activityIds !== undefined;
+    const legacy =
+      !basis && activities.every((item) => item.matches === undefined);
+    const key = legacy ? `review:${row._id}` : `review:batch:${row._id}`;
     if (row.activityIds) {
       if (row.activityIds.length !== activities.length)
         throw new ConvexError("SUBMISSION_MISMATCH");
-      // Establish that every original item key has a receipt before any call that can insert.
-      await recover(ctx, row, submissionIds);
-    } else if (!row.current) {
-      throw new ConvexError("STALE_TURN");
-    }
-
-    if (!committed) {
-      const items = activities.map(({ match, ...activity }) => ({
-        ...normalizeActivity(activity),
-        match,
-      }));
-      await checkMatches(ctx, turn.recordId, items);
-    }
-
-    const saved: ActivityReceipt[] = [];
-    for (const [index, { match, ...activity }] of activities.entries()) {
-      saved.push(
-        await saveCompleted(
-          ctx,
-          turn.recordId,
-          submissionIds[index],
-          activity,
-          match?.plannedId,
-          {
-            recompute: false,
-            requirePlannedMatch: !!match,
-            reviewedVersion: match?.version,
-          },
-        ),
+      await recover(
+        ctx,
+        row,
+        activities.map((_, i) => `${key}:${i}`),
       );
-    }
-    if (!committed) {
+    } else if (!row.current) throw new ConvexError("STALE_TURN");
+
+    // Preserve the singular-match contract for old clients only.
+    const seen = new Set<PlannedId>();
+    const items = activities.map(({ match, matches, ...activity }, index) => {
+      if (
+        match &&
+        (matches || (legacy && !row.activityIds && seen.has(match.plannedId)))
+      )
+        throw new ConvexError({ code: "MATCH_CHANGED", index });
+      if (match) seen.add(match.plannedId);
+      return {
+        ...activity,
+        matches:
+          matches ??
+          (match
+            ? [{ ...match, decision: { basis: "attempt" as const } }]
+            : []),
+      };
+    });
+    const saved = await saveBatch(
+      ctx,
+      turn.recordId,
+      key,
+      items,
+      basis,
+      legacy ? "coach" : undefined,
+    );
+    if (!row.activityIds)
       await ctx.db.patch("coachTurns", row._id, {
         activityIds: saved.map((item) => item.activityId),
       });
-      if (activities.some((item) => item.match))
-        await recomputeDue(ctx, turn.recordId, Date.now());
-    }
     return saved;
   },
 });

@@ -1,3 +1,5 @@
+import { matchFor } from "../convex/domain/weeklyCounts";
+import { weekBounds } from "../convex/domain/isoCalendar";
 import { ActionFields } from "./ActionFields";
 import { describeCriteria } from "../convex/domain/actions";
 import type { FunctionReturnType } from "convex/server";
@@ -25,6 +27,7 @@ export function ActivityLogDraft({
   onDiscard,
 }: Props): React.JSX.Element {
   const { activities } = draft;
+  const range = draft.basis && weekBounds(draft.basis.week);
   const id = useId();
   const [keys, setKeys] = useState(() => activities.map((_, index) => index));
   const changed = useRef<HTMLFieldSetElement>(null);
@@ -65,13 +68,22 @@ export function ActivityLogDraft({
         }}
       >
         {activities.map((row, index) => {
-          const replace = (next: typeof row) =>
+          const replace = (next: typeof row) => {
+            if (
+              row.matches &&
+              (next.type !== row.type ||
+                next.pillar !== row.pillar ||
+                next.week !== row.week ||
+                next.date !== row.date)
+            )
+              next = { ...next, matches: [] };
             onChange({
               ...draft,
               activities: activities.map((item, i) =>
                 i === index ? next : item,
               ),
             });
+          };
           const edit = (patch: Partial<Omit<typeof row, "week" | "date">>) =>
             replace({ ...row, ...patch });
           const { planned } = row;
@@ -117,9 +129,16 @@ export function ActivityLogDraft({
               <ActionFields
                 value={row}
                 onChange={(next) =>
-                  replace({ ...next, match: row.match, planned })
+                  replace({
+                    ...next,
+                    match: row.match,
+                    planned,
+                    matches: row.matches,
+                  })
                 }
                 locked={locked}
+                earliestDate={range?.start}
+                latestDate={range?.end}
                 invalidDate={invalidRow.date}
                 dateError={dateError}
               />
@@ -183,6 +202,58 @@ export function ActivityLogDraft({
                   </label>
                 );
               })}
+              {draft.choices?.map((choice) => {
+                const week = draft.basis?.week ?? row.week;
+                const match =
+                  week &&
+                  matchFor(
+                    { pillar: row.pillar, type: row.type, week },
+                    choice,
+                  );
+                const selected = row.matches ?? [];
+                const checked = selected.some(
+                  (m) => m.plannedId === choice.plannedId,
+                );
+                if (!match && !checked) return null;
+                const plan = choice.planned;
+                return (
+                  <label key={choice.plannedId}>
+                    <input
+                      type="checkbox"
+                      name="match"
+                      checked={checked}
+                      onChange={() =>
+                        edit({
+                          matches:
+                            checked || !match
+                              ? selected.filter(
+                                  (m) => m.plannedId !== choice.plannedId,
+                                )
+                              : [...selected, match],
+                        })
+                      }
+                    />
+                    {match && match.decision.basis === "shared"
+                      ? "Also count toward"
+                      : "Match"}{" "}
+                    {[
+                      plan.type,
+                      plan.date,
+                      plan.localTime,
+                      plan.schedule,
+                      describeCriteria(plan.criteria),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </label>
+                );
+              })}
+              {row.matches?.length ? (
+                <p>
+                  Fallback and substitution credit require separate
+                  confirmation.
+                </p>
+              ) : null}
               {row.match && (
                 <>
                   <p>

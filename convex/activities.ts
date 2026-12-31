@@ -7,9 +7,9 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
-import { assessOutcome, type PlannedId } from "./domain/outcomes";
-import { forEntry } from "./actionMatches";
-import { bumpWeeks } from "./weekly";
+import { sameActivityType, type PlannedId } from "./domain/outcomes";
+import { forEntry, checkMatches, type Match } from "./actionMatches";
+import { bumpWeeks, completedIn, weekVersion } from "./weekly";
 import {
   localDateAt,
   weekBounds,
@@ -20,8 +20,21 @@ import {
 import { recordChanged, requireActiveRecord, type RecordId } from "./records";
 import { declinesForActivity } from "./planDeclines";
 import type { Pillar, Report } from "./domain/actions";
-import { activityFields, activityInputFields } from "./schema";
-import { ACTIVITY_TEXT_MAX_LENGTH } from "./domain/activityLimits";
+import {
+  activityFields,
+  activityInputFields,
+  plannedFields,
+  linkDecision,
+} from "./schema";
+import {
+  additionalCount,
+  type CountBasis,
+  type WeeklyReport,
+} from "./domain/weeklyCounts";
+import {
+  ACTIVITY_TEXT_MAX_LENGTH,
+  ACTIVITY_RECEIPT_BATCH_SIZE,
+} from "./domain/activityLimits";
 
 export const REVIEW_SUBMISSION_PREFIX = "review:";
 
@@ -116,118 +129,268 @@ export function normalizeActivity(activity: ActivityInput) {
   };
 }
 
-async function submissionDigest(
-  activity: ActivityDraft,
-  plannedId?: PlannedId,
-  requirePlannedMatch = false,
-  reviewedVersion?: number,
-): Promise<string> {
-  const bytes = new TextEncoder().encode(
-    JSON.stringify({
-      ...activity,
-      plannedId,
-      ...(requirePlannedMatch && { requirePlannedMatch }),
-      ...(reviewedVersion !== undefined && { reviewedVersion }),
-    }),
-  );
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), (byte) =>
+export type ReviewedItem = ActivityDraft & { matches: Match[] };
+export type { CountBasis } from "./domain/weeklyCounts";
+export const basisValidator = v.object({
+  week: v.string(),
+  version: v.number(),
+});
+export const matchValidator = v.object({
+  plannedId: v.id("plannedActivities"),
+  version: v.number(),
+  decision: linkDecision,
+});
+const reviewedItem = v.object({
+  ...activityInputFields,
+  pillar: activityFields.pillar,
+  matches: v.array(matchValidator),
+});
+export const reportValidator = v.object({
+  week: v.string(),
+  pillar: activityFields.pillar,
+  type: v.string(),
+  count: v.number(),
+  mode: v.union(
+    v.literal("total"),
+    v.literal("additional"),
+    v.literal("ambiguous"),
+  ),
+});
+export const choiceValidator = v.object({
+  plannedId: v.id("plannedActivities"),
+  version: v.number(),
+  planned: v.object(plannedFields),
+});
+
+export async function reviewWeeklyCount(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  report: WeeklyReport,
+) {
+  const record = await requireActiveRecord(ctx, recordId, "STALE_RECORD");
+  const { week, pillar, count, mode } = report;
+  const type = report.type.trim();
+  const sample = normalizeActivity({ date: null, week, pillar, type });
+  checkActivityDate(sample, localDateAt(Date.now(), record.timeZone));
+  let known = 0;
+  for await (const row of completedIn(ctx, recordId, week)) {
+    if (row.pillar === pillar && sameActivityType(type, row.type)) known++;
+  }
+  const extra = additionalCount(known, count, mode);
+  if (extra !== "clarify" && extra > ACTIVITY_RECEIPT_BATCH_SIZE)
+    throw new ConvexError("REPORT_TOO_LARGE");
+  const choices = [];
+  for await (const row of ctx.db
+    .query("plannedActivities")
+    .withIndex("by_record_effective_week", (q) =>
+      q.eq("recordId", recordId).eq("effectiveWeek", week),
+    )) {
+    if (row.state === "active")
+      choices.push({
+        plannedId: row._id,
+        version: row.version,
+        planned: row.effective,
+      });
+  }
+  const version = (await weekVersion(ctx, recordId, week))?.version ?? 0;
+  return {
+    basis: { week, version },
+    known,
+    clarify: extra === "clarify",
+    choices,
+    items: Array.from({ length: extra === "clarify" ? 0 : extra }, () => ({
+      ...sample,
+      matches: [],
+    })),
+  };
+}
+
+export const reviewCount = query({
+  args: { recordId: v.id("records"), report: reportValidator },
+  returns: v.object({
+    basis: basisValidator,
+    known: v.number(),
+    clarify: v.boolean(),
+    choices: v.array(choiceValidator),
+    items: v.array(
+      v.object({ ...activityFields, matches: v.array(matchValidator) }),
+    ),
+  }),
+  handler: (ctx, { recordId, report }) =>
+    reviewWeeklyCount(ctx, recordId, report),
+});
+
+async function digest(value: unknown) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
 }
 
-export async function saveCompleted(
-  ctx: MutationCtx,
-  recordId: RecordId,
-  submissionId: string,
-  activity: ActivityInput,
-  plannedId?: PlannedId,
-  {
-    recompute = true,
-    requirePlannedMatch = false,
-    reviewedVersion,
-  }: {
-    recompute?: boolean;
-    requirePlannedMatch?: boolean;
-    reviewedVersion?: number;
-  } = {},
-): Promise<ActivityReceipt> {
-  const record = await requireActiveRecord(ctx, recordId, "STALE_RECORD");
-  if (!submissionId.trim()) throw new ConvexError("INVALID_SUBMISSION_ID");
-  if (requirePlannedMatch && !plannedId)
-    throw new ConvexError("INVALID_PLANNED_ACTIVITY");
-  const receipt = await ctx.db
+function lookup(ctx: QueryCtx, recordId: RecordId, submissionId: string) {
+  return ctx.db
     .query("activityReceipts")
     .withIndex("by_record_submission", (q) =>
       q.eq("recordId", recordId).eq("submissionId", submissionId),
     )
     .unique();
-  if (receipt?.status === "removed")
-    return { activityId: receipt.activityId, status: "removed" };
-
-  const normalized = normalizeActivity(activity);
-  const digest = await submissionDigest(
-    normalized,
-    plannedId,
-    requirePlannedMatch,
-    reviewedVersion,
-  );
-  if (receipt) {
-    if (receipt.digest !== digest) throw new ConvexError("SUBMISSION_MISMATCH");
-    return { activityId: receipt.activityId, status: "saved" };
-  }
-
-  checkActivityDate(normalized, localDateAt(Date.now(), record.timeZone));
-  const entryNumber = await recordChanged(ctx, record, {
-    kind: "activityLogged",
-  });
-  const activityId = await ctx.db.insert("activities", {
-    recordId,
-    entryNumber,
-    version: 1,
-    ...normalized,
-  });
-  const weeks = [normalized.week];
-  if (plannedId) {
-    const planned = await ctx.db.get("plannedActivities", plannedId);
-    if (planned?.recordId !== recordId)
-      throw new ConvexError("INVALID_PLANNED_ACTIVITY");
-    const decision = { basis: "attempt" } as const;
-    const outcome = assessOutcome(
-      planned.effective,
-      { activityId, ...decision },
-      { id: activityId, ...normalized },
-    );
-    const canLink =
-      planned.state === "active" && outcome.reason !== "incompatible_link";
-    if (
-      requirePlannedMatch &&
-      (!canLink || planned.effectiveWeek !== weeks[0])
-    ) {
-      throw new ConvexError("PLAN_MATCH_UNAVAILABLE");
-    }
-    if (canLink) {
-      await ctx.db.insert("activityLinks", {
-        recordId,
-        plannedId,
-        activityId,
-        decision,
-      });
-      weeks.push(planned.originalWeek, planned.effectiveWeek);
-    }
-  }
-  await bumpWeeks(ctx, recordId, weeks);
-  await ctx.db.insert("activityReceipts", {
-    recordId,
-    submissionId,
-    activityId,
-    status: "saved",
-    digest,
-  });
-  if (plannedId && recompute) await recomputeDue(ctx, recordId, Date.now());
-  return { activityId, status: "saved" };
 }
 
+type Single = { plannedId?: PlannedId; requirePlannedMatch?: boolean };
+
+async function submissionDigests(
+  items: (ReturnType<typeof normalizeActivity> & { matches: Match[] })[],
+  basis?: CountBasis,
+  legacy?: Single | "coach",
+) {
+  // Keep the original receipt format for single-entry and singular-match clients.
+  if (legacy)
+    return Promise.all(
+      items.map(({ matches, ...activity }) => {
+        const match = matches[0];
+        const plannedId =
+          legacy === "coach" ? match?.plannedId : legacy.plannedId;
+        const required =
+          legacy === "coach" ? !!match : legacy.requirePlannedMatch;
+        return digest({
+          ...activity,
+          plannedId,
+          ...(required && { requirePlannedMatch: true }),
+          ...(match && { reviewedVersion: match.version }),
+        });
+      }),
+    );
+  // Bind the whole ordered submission to every receipt, including tombstones.
+  const canonical = items.map(({ matches, ...fields }) => ({
+    ...fields,
+    matches: matches.map(({ plannedId, version, decision }) => [
+      plannedId,
+      version,
+      Object.entries(decision).sort(),
+    ]),
+  }));
+  const hash = await digest([canonical, basis && [basis.week, basis.version]]);
+  return items.map(() => `batch:${hash}`);
+}
+
+export async function saveBatch(
+  ctx: MutationCtx,
+  recordId: RecordId,
+  key: string,
+  items: (ActivityInput & { matches: Match[] })[],
+  basis?: CountBasis,
+  legacy?: Single | "coach",
+): Promise<ActivityReceipt[]> {
+  let record = await requireActiveRecord(ctx, recordId, "STALE_RECORD");
+  if (!key.trim()) throw new ConvexError("INVALID_SUBMISSION_ID");
+  if (!items.length) throw new ConvexError("EMPTY_REPORT");
+  if (items.length > ACTIVITY_RECEIPT_BATCH_SIZE)
+    throw new ConvexError("REPORT_TOO_LARGE");
+  const single = typeof legacy === "object" ? legacy : undefined;
+  const ids = items.map((_, index) => (single ? key : `${key}:${index}`));
+  const existing = await Promise.all(
+    ids.map((id) => lookup(ctx, recordId, id)),
+  );
+  if (single && existing[0]?.status === "removed")
+    return [{ activityId: existing[0].activityId, status: "removed" }];
+  const normalized = items.map(({ matches, ...fields }) => ({
+    ...normalizeActivity(fields),
+    matches,
+  }));
+  const digests = await submissionDigests(normalized, basis, legacy);
+  if (existing.some(Boolean)) {
+    return existing.map((receipt, i) => {
+      if (!receipt) throw new ConvexError("MISSING_RECEIPT");
+      if (
+        !(legacy && receipt.status === "removed") &&
+        receipt.digest !== digests[i]
+      )
+        throw new ConvexError("SUBMISSION_MISMATCH");
+      return { activityId: receipt.activityId, status: receipt.status };
+    });
+  }
+  if (
+    basis &&
+    (normalized.some((item) => item.week !== basis.week) ||
+      ((await weekVersion(ctx, recordId, basis.week))?.version ?? 0) !==
+        basis.version)
+  )
+    throw new ConvexError("COUNT_CHANGED");
+  const today = localDateAt(Date.now(), record.timeZone);
+  const weeks: string[] = [];
+  const prepared = [];
+  for (const [i, item] of normalized.entries()) {
+    checkActivityDate(item, today);
+    const { matches, ...activity } = item;
+    const checked = await checkMatches(ctx, recordId, item, i);
+    if (single?.plannedId) {
+      const planned = await ctx.db.get("plannedActivities", single.plannedId);
+      if (planned?.recordId !== recordId)
+        throw new ConvexError("INVALID_PLANNED_ACTIVITY");
+      const compatible =
+        planned.state === "active" &&
+        planned.effective.pillar === item.pillar &&
+        sameActivityType(planned.effective.type, item.type);
+      if (
+        single.requirePlannedMatch &&
+        (!compatible || planned.effectiveWeek !== item.week)
+      )
+        throw new ConvexError("PLAN_MATCH_UNAVAILABLE");
+      if (compatible) {
+        checked.links.push({
+          plannedId: planned._id,
+          decision: { basis: "attempt" },
+        });
+        checked.weeks.push(planned.originalWeek, planned.effectiveWeek);
+      }
+    }
+    weeks.push(item.week, ...checked.weeks);
+    prepared.push({ activity, links: checked.links });
+  }
+  const receipts: ActivityReceipt[] = [];
+  for (const [i, { activity, links }] of prepared.entries()) {
+    if (i) record = await requireActiveRecord(ctx, recordId, "STALE_RECORD");
+    const entryNumber = await recordChanged(ctx, record, {
+      kind: "activityLogged",
+    });
+    const activityId = await ctx.db.insert("activities", {
+      recordId,
+      entryNumber,
+      version: 1,
+      ...activity,
+    });
+    for (const link of links)
+      await ctx.db.insert("activityLinks", { recordId, activityId, ...link });
+    await ctx.db.insert("activityReceipts", {
+      recordId,
+      submissionId: ids[i],
+      activityId,
+      status: "saved",
+      digest: digests[i],
+    });
+    receipts.push({ activityId, status: "saved" });
+  }
+  await bumpWeeks(ctx, recordId, weeks);
+  if (prepared.some((row) => row.links.length))
+    await recomputeDue(ctx, recordId, Date.now());
+  return receipts;
+}
+
+export const logBatch = mutation({
+  args: {
+    recordId: v.id("records"),
+    key: v.string(),
+    items: v.array(reviewedItem),
+    basis: v.optional(basisValidator),
+  },
+  returns: v.array(receiptValidator),
+  handler: (ctx, { recordId, key, items, basis }) => {
+    if (!key.trim() || key.startsWith(REVIEW_SUBMISSION_PREFIX))
+      throw new ConvexError("INVALID_SUBMISSION_ID");
+    return saveBatch(ctx, recordId, `review:week:${key}`, items, basis);
+  },
+});
 export const log = mutation({
   args: {
     recordId: v.id("records"),
@@ -237,15 +400,24 @@ export const log = mutation({
     requirePlannedMatch: v.optional(v.boolean()),
   },
   returns: receiptValidator,
-  handler: (
+  handler: async (
     ctx,
     { recordId, submissionId, activity, plannedId, requirePlannedMatch },
   ) => {
     if (submissionId.startsWith(REVIEW_SUBMISSION_PREFIX))
       throw new ConvexError("INVALID_SUBMISSION_ID");
-    return saveCompleted(ctx, recordId, submissionId, activity, plannedId, {
-      requirePlannedMatch,
-    });
+    if (requirePlannedMatch && !plannedId)
+      throw new ConvexError("INVALID_PLANNED_ACTIVITY");
+    return (
+      await saveBatch(
+        ctx,
+        recordId,
+        submissionId,
+        [{ ...activity, matches: [] }],
+        undefined,
+        { plannedId, requirePlannedMatch },
+      )
+    )[0];
   },
 });
 
@@ -419,7 +591,7 @@ export const remove = mutation({
     await ctx.db.delete("activities", activityId);
     await ctx.db.patch("activityReceipts", receipt._id, {
       status: "removed",
-      digest: undefined,
+      digest: receipt.digest?.startsWith("batch:") ? receipt.digest : undefined,
     });
     await recordChanged(ctx, record, { kind: "activityRemoved" });
     await recomputeDue(ctx, recordId, Date.now());
