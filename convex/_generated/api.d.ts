@@ -29,6 +29,7 @@ import type * as domain_outcomes from "../domain/outcomes.js";
 import type * as domain_weeklyCounts from "../domain/weeklyCounts.js";
 import type * as goals from "../goals.js";
 import type * as http from "../http.js";
+import type * as lifestyleReviews from "../lifestyleReviews.js";
 import type * as pilot from "../pilot.js";
 import type * as planChanges from "../planChanges.js";
 import type * as planDeclines from "../planDeclines.js";
@@ -71,6 +72,7 @@ declare const fullApi: ApiFromModules<{
   "domain/weeklyCounts": typeof domain_weeklyCounts;
   goals: typeof goals;
   http: typeof http;
+  lifestyleReviews: typeof lifestyleReviews;
   pilot: typeof pilot;
   planChanges: typeof planChanges;
   planDeclines: typeof planDeclines;

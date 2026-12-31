@@ -1,3 +1,4 @@
+import { LifestyleReview } from "./LifestyleReview";
 import { useConvex, useMutation, useQuery } from "convex/react";
 import { ConvexError } from "convex/values";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -16,6 +17,8 @@ type SettingsProps = {
 const countLabels: Record<string, string> = {
   coachingFacts: "Coaching profiles, weekly check-ins and self-reflections",
   records: "Coaching records",
+  lifestyleReviews: "Private lifestyle reviews",
+  ratings: "Private satisfaction ratings",
   activities: "Completed activities",
   goals: "Lifestyle goals",
   weeklyPlans: "Weekly plans",
@@ -43,6 +46,9 @@ export function Settings({
         record={record}
         active={active}
       />
+      {active && (
+        <LifestyleReview key={`${record.recordId}-review`} {...record} />
+      )}
       <RecordDeletion
         key={`deletion-${record.recordId}`}
         record={record}

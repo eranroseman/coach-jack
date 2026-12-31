@@ -66,7 +66,8 @@ export function Consent(props: Props) {
       {renewing && (
         <p className="consent-intro">
           Review the updated model and providers to resume chat. You can still
-          view and log activities in the Week tab.
+          view and log activities in the Week tab and manage private lifestyle
+          ratings in Settings.
         </p>
       )}
       <div className="consent-facts">
@@ -75,7 +76,8 @@ export function Consent(props: Props) {
             <h3>What Coach Jack saves</h3>
             <p>
               Convex hosts your record for access across devices. It can include
-              coaching answers, activities, plans and reminder settings.
+              coaching answers, activities, plans, optional private lifestyle
+              ratings and reminder settings.
             </p>
           </section>
         )}

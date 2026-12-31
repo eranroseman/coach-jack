@@ -224,6 +224,7 @@ function RecordWorkspace({
           )}
           <Suspense fallback={<p role="status">Loading Coach…</p>}>
             <Coach
+              timeZone={record.timeZone}
               recordId={record.recordId}
               active={page === "coach"}
               consentVersion={consentVersion}

@@ -57,6 +57,7 @@ const queries = vi.fn((name: string) => {
         week: "2026-W51",
       },
     };
+  if (name === "lifestyleReviews:history") return { due: true, reviews: [] };
   if (name === "goals:list") return goalState;
   if (name === "pilot:viewer") return viewer;
   if (name === "records:deletionStatus") return deletionStatus;
@@ -2285,4 +2286,20 @@ test("a corrected receipt shows the new details and keeps edited notes out of th
   expect(container.textContent).not.toContain("Private note");
   await submit("Did that save?");
   expect(JSON.stringify(send.mock.calls[1][0])).not.toContain("Private note");
+});
+
+test("opens an optional private review outside conversation while chat consent is paused", async () => {
+  await render(null);
+  const opener = [...container.querySelectorAll("button")].find(
+    (b) => b.textContent === "Open private lifestyle review",
+  )!;
+  expect(opener.closest('form,[role="log"]')).toBeNull();
+  await click("Open private lifestyle review");
+  expect(
+    container.querySelectorAll(
+      'section[aria-label="Private lifestyle review"] input',
+    ),
+  ).toHaveLength(6);
+  await click("Close private lifestyle review");
+  expect(send).not.toHaveBeenCalled();
 });

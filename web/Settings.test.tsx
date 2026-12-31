@@ -25,7 +25,19 @@ vi.mock("convex/react", () => ({
   ) =>
     getFunctionName(query) === "reminders:preferences"
       ? preferences(args)
-      : null,
+      : getFunctionName(query) === "lifestyleReviews:history"
+        ? {
+            due: false,
+            reviews: [
+              {
+                date: "2026-12-20",
+                ratings: [
+                  { id: "rating", pillar: "sleep", version: 1, value: 3 },
+                ],
+              },
+            ],
+          }
+        : null,
   useMutation: (mutation: Parameters<typeof getFunctionName>[0]) =>
     getFunctionName(mutation) === "records:confirmDeletion"
       ? confirmDeletion
@@ -234,6 +246,45 @@ test("stale deletion shows the new scope and waits for fresh confirmation", asyn
   } finally {
     await act(async () => root.unmount());
     container.remove();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});
+
+test("Settings shows dated sparse ratings and sends versioned corrections and deletions", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div"),
+    root = createRoot(container);
+  try {
+    await act(async () => root.render(<Settings record={record} />));
+    const panel = container.querySelector(
+      'section[aria-label="Private lifestyle review"]',
+    )!;
+    await act(async () => panel.querySelector("button")!.click());
+    expect(panel.textContent).toContain("2026-12-20");
+    expect(panel.textContent?.match(/Unrated/g)).toHaveLength(5);
+    const input = panel.querySelector("input")!;
+    input.value = "4";
+    await act(async () => input.form!.requestSubmit());
+    expect(update).toHaveBeenLastCalledWith({
+      recordId: record.recordId,
+      id: "rating",
+      version: 1,
+      value: 4,
+    });
+    await act(async () =>
+      [...panel.querySelectorAll("button")]
+        .find((b) => b.textContent === "Delete rating")!
+        .click(),
+    );
+    expect(update).toHaveBeenLastCalledWith({
+      recordId: record.recordId,
+      id: "rating",
+      version: 1,
+      value: null,
+    });
+  } finally {
+    await act(async () => root.unmount());
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
   }
 });

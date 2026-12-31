@@ -182,6 +182,14 @@ export const removed = internalQuery({
     return (
       !(await ctx.db.get("records", recordId)) &&
       !(await ctx.db
+        .query("ratings")
+        .withIndex("by_record_review_pillar", (q) => q.eq("recordId", recordId))
+        .first()) &&
+      !(await ctx.db
+        .query("lifestyleReviews")
+        .withIndex("by_record_date", (q) => q.eq("recordId", recordId))
+        .first()) &&
+      !(await ctx.db
         .query("goals")
         .withIndex("by_record", (q) => q.eq("recordId", recordId))
         .first()) &&

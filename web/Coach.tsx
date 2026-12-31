@@ -1,3 +1,4 @@
+import { LifestyleReview } from "./LifestyleReview";
 import {
   Fragment,
   lazy,
@@ -34,6 +35,7 @@ const starters = [
 const TRANSCRIPT_PAGE_SIZE = 30;
 
 type Props = {
+  timeZone?: string;
   recordId: RecordId;
   consentVersion: number | null;
   active?: boolean;
@@ -47,6 +49,7 @@ export function Coach(props: Props) {
 }
 
 function Conversation({
+  timeZone,
   recordId,
   consentVersion,
   active = true,
@@ -588,6 +591,7 @@ function Conversation({
           </button>
         </form>
       )}
+      {active && <LifestyleReview recordId={recordId} timeZone={timeZone} />}
       {active && <Goals recordId={recordId} />}
     </section>
   );

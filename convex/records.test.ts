@@ -435,3 +435,73 @@ test("routine templates are private, invalidate deletion previews and purge with
   await t.finishAllScheduledFunctions(vi.runAllTimers);
   expect(await t.run(({ db }) => db.query("routines").first())).toBeNull();
 });
+
+test("private reviews and ratings invalidate previews and purge only their owner's history", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { alice, bob, t } = await newPilot();
+  const recordId = await startFixtureRecord(alice),
+    other = await startFixtureRecord(bob);
+  const preview = () => alice.query(api.records.previewDeletion, { recordId });
+  const before = await preview();
+  const submit = {
+    recordId,
+    revision: 0,
+    values: {
+      sleep: 3,
+      stress: 3,
+      movement: 3,
+      nutrition: 3,
+      connection: 3,
+      substances: 3,
+    },
+  };
+  await expect(
+    bob.mutation(api.lifestyleReviews.submit, submit),
+  ).rejects.toThrow();
+  await bob.mutation(api.lifestyleReviews.submit, {
+    ...submit,
+    recordId: other,
+    values: { sleep: 3 },
+  });
+  await alice.mutation(api.lifestyleReviews.submit, submit);
+  const args = { recordId, asOf: "2026-12-20" };
+  await expect(bob.query(api.lifestyleReviews.history, args)).rejects.toThrow();
+  const [rating] = (await alice.query(api.lifestyleReviews.history, args))
+    .reviews[0].ratings;
+  const edit = { recordId, id: rating.id, version: rating.version, value: 4 };
+  await expect(
+    bob.mutation(api.lifestyleReviews.edit, { ...edit, recordId: other }),
+  ).rejects.toThrow();
+  const confirm = (revision: number) =>
+    alice.mutation(api.records.confirmDeletion, { recordId, revision });
+  expect(await confirm(before.revision)).toBe("stale");
+  const saved = await preview();
+  expect(saved.counts).toMatchObject({ ratings: 6, lifestyleReviews: 1 });
+  await alice.mutation(api.lifestyleReviews.edit, { ...edit, value: 3 });
+  expect(await preview()).toEqual(saved);
+  await alice.mutation(api.lifestyleReviews.edit, edit);
+  expect(await confirm(saved.revision)).toBe("stale");
+  expect(await confirm((await preview()).revision)).toBe("deleting");
+  await t.mutation(internal.records.purge, { recordId });
+  expect(
+    await t.run((ctx) =>
+      ctx.db
+        .query("ratings")
+        .withIndex("by_record_review_pillar", (q) => q.eq("recordId", recordId))
+        .collect(),
+    ),
+  ).toHaveLength(2);
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  for (const table of ["ratings", "lifestyleReviews"] as const) {
+    expect(
+      await t.run(async (ctx) =>
+        (await ctx.db.query(table).collect()).map((row) => row.recordId),
+      ),
+    ).toEqual([other]);
+  }
+});

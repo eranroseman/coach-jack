@@ -3,7 +3,7 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { pillars } from "./domain/actions";
 
-const pillar = v.union(...pillars.map((pillar) => v.literal(pillar)));
+export const pillar = v.union(...pillars.map((pillar) => v.literal(pillar)));
 export const activityFields = {
   type: v.string(),
   pillar,
@@ -237,6 +237,17 @@ export const goalFields = {
 };
 
 export default defineSchema({
+  lifestyleReviews: defineTable({
+    recordId: v.id("records"),
+    date: v.string(),
+  }).index("by_record_date", ["recordId", "date"]),
+  ratings: defineTable({
+    recordId: v.id("records"),
+    reviewId: v.id("lifestyleReviews"),
+    pillar,
+    value: v.number(),
+    version: v.number(),
+  }).index("by_record_review_pillar", ["recordId", "reviewId", "pillar"]),
   ...evidenceTables(turnFields),
   coachPromptActivations: defineTable({
     ...activationFields,
@@ -355,6 +366,8 @@ export default defineSchema({
       v.object({ selection: modelSelection, version: v.number() }),
     ),
     focusId: v.optional(v.nullable(v.id("goals"))),
+    lifestyleReviewCount: v.optional(v.number()),
+    ratingCount: v.optional(v.number()),
     goalCount: v.optional(v.number()),
     completedActivityCount: v.optional(v.number()),
     timeZone: v.string(),

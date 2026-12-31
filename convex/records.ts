@@ -60,6 +60,7 @@ export function requireConsent(
 }
 
 type RecordChange =
+  | { kind: "lifestyleReview"; reviews: number; ratings: number }
   | { kind: "goalCreated" }
   | { kind: "focusChanged" | "goalChanged"; focusId: Id<"goals"> | null }
   | { kind: "activityLogged" | "activityCorrected" | "activityRemoved" }
@@ -85,6 +86,11 @@ export async function recordChanged(
   const revision = record.revision + 1;
   const patch: Partial<Doc<"records">> = { revision };
   switch (change.kind) {
+    case "lifestyleReview":
+      patch.lifestyleReviewCount =
+        (record.lifestyleReviewCount ?? 0) + change.reviews;
+      patch.ratingCount = (record.ratingCount ?? 0) + change.ratings;
+      break;
     case "goalCreated":
       patch.goalCount = (record.goalCount ?? 0) + 1;
       break;
@@ -242,6 +248,12 @@ export const start = mutation({
 function recordChildren(ctx: MutationCtx, recordId: RecordId) {
   return [
     ctx.db
+      .query("ratings")
+      .withIndex("by_record_review_pillar", (q) => q.eq("recordId", recordId)),
+    ctx.db
+      .query("lifestyleReviews")
+      .withIndex("by_record_date", (q) => q.eq("recordId", recordId)),
+    ctx.db
       .query("goals")
       .withIndex("by_record", (q) => q.eq("recordId", recordId)),
     ctx.db
@@ -313,6 +325,10 @@ export const previewDeletion = query({
       revision: record.revision,
       counts: {
         records: 1,
+        ...(record.lifestyleReviewCount
+          ? { lifestyleReviews: record.lifestyleReviewCount }
+          : {}),
+        ...(record.ratingCount ? { ratings: record.ratingCount } : {}),
         activities: record.completedActivityCount ?? 0,
         ...(record.goalCount ? { goals: record.goalCount } : {}),
         ...(record.coachingFactCount
