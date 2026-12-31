@@ -1,25 +1,31 @@
-# Node and web development
+# Dependencies and build output
 node_modules/
 dist/
 .convex/
-/playwright/.auth/
-/playwright-report/
-/test-results/
+coverage/
+npm-debug.log*
+*.tsbuildinfo
 
-# Agent workspaces: SDD reports are never committed (see AGENTS.md)
-.superpowers/
-
-# Reference material: third-party PDFs and links kept local, not versioned
-sources/
-
-.worktrees/
-.claude/worktrees/
-
-# Local secrets and machine-specific settings
+# Local credentials and machine-specific files
 /.local/
 .env
 .env.*
 !.env.example
+
+# Playwright state and reports (may contain credentials)
+/.playwright/
+/playwright/.auth/
+/playwright/.cache/
+/playwright-report/
+/blob-report/
+/test-results/
+.playwright-cli/
+
+# Agent workspaces and private reference material
+.superpowers/
+.worktrees/
+.claude/worktrees/
+sources/
 
 # Editor and OS files
 .idea/
@@ -27,9 +33,3 @@ sources/
 *.swp
 .DS_Store
 Thumbs.db
-# Playwright CLI output (may contain credentials)
-.playwright-cli/
-
-# Playwright
-/blob-report/
-/playwright/.cache/
