@@ -33,13 +33,13 @@
 
 ## File structure and execution order
 
-| Responsibility | Files and boundary |
-| --- | --- |
-| Shared rules | `convex/domain/actions.ts` owns pillar and measurement types, `outcomes.ts` assesses matches and `weeklyCounts.ts` reconciles reports. |
-| Record changes | `convex/goals.ts`, `planChanges.ts`, `activities.ts`, `actionMatches.ts` and `routines.ts` own writes. `proposals.ts` owns review and approval. `weekly.ts` projects facts for each caller. |
-| Model access | `convex/coach.ts` owns the SDK boundary, `coachTurns.ts` owns turn identity, `turnAccess.ts` guards access, `lifestyleReviews.ts` owns ratings and `coachingFacts.ts` owns agreed facts. |
-| Reader experience | Extend `web/Coach.tsx`, `ThisWeek.tsx` and `Settings.tsx` with focused editors. `convex/domain/library.ts` supplies the same resources to the browser and Coach. |
-| Evaluation | `convex/*.test.ts` exercises transactions and model requests, `web/*.test.tsx` checks controls, `e2e/local/` exercises the assembled app. Keep [pilot checks](../../evals.md) alongside the new cases. |
+| Responsibility    | Files and boundary                                                                                                                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Shared rules      | `convex/domain/actions.ts` owns pillar and measurement types, `outcomes.ts` assesses matches and `weeklyCounts.ts` reconciles reports.                                                                 |
+| Record changes    | `convex/goals.ts`, `planChanges.ts`, `activities.ts`, `actionMatches.ts` and `routines.ts` own writes. `proposals.ts` owns review and approval. `weekly.ts` projects facts for each caller.            |
+| Model access      | `convex/coach.ts` owns the SDK boundary, `coachTurns.ts` owns turn identity, `turnAccess.ts` guards access, `lifestyleReviews.ts` owns ratings and `coachingFacts.ts` owns agreed facts.               |
+| Reader experience | Extend `web/Coach.tsx`, `ThisWeek.tsx` and `Settings.tsx` with focused editors. `convex/domain/library.ts` supplies the same resources to the browser and Coach.                                       |
+| Evaluation        | `convex/*.test.ts` exercises transactions and model requests, `web/*.test.tsx` checks controls, `e2e/local/` exercises the assembled app. Keep [pilot checks](../../evals.md) alongside the new cases. |
 
 Work in order on one integration branch. Each task’s files are relative to the repository root. Test blocks give the test name and assertions. Arrange the named observations using the operations in that step. In Convex tests reuse `newPilot()` and `startFixtureRecord(alice)` from `convex/test.setup.ts`, freeze Chicago time at `2026-12-20T18:00:00Z` unless specified, and restore timers and mocks. `week` is `2026-W51`, `asOf` is `2026-12-20`. `RecordId`, `PlannedId`, `ActivityId`, `IsoWeek` and `LocalDate` keep their existing meanings. API signatures below describe validated Convex arguments and resolved results.
 
@@ -58,20 +58,28 @@ For every new record-owned table, include a record-first index, enforce `require
 - Consumes: `Outcome` and `assessOutcome` in `convex/domain/outcomes.ts`. Keep the existing fallback, intensity and substitution checks.
 - Produces: In `actions.ts` export `pillars` as the ordered tuple `movement, nutrition, sleep, stress, connection, substances`, `Pillar` as its element type, `Criteria = {kind:'done'} | {kind:'minutes', minutes:number, intensity?:string} | {kind:'strength', sets:number, reps:number}` and `Report = {minutes?:number|null, intensity?:string, repsBySet?:(number|null)[]}`. In `outcomes.ts` export `assessCriteria(goal:Criteria, actual:Report):Outcome['status']`.
 
-- [ ] **Step 1: Write the failing test.** Name the test `strength needs reported work, not a clock`. Exercise a matching attempt after type and condition checks.
+- [ ] **Step 1: Write the failing test.** Name the test `strength needs reported work, not a clock`. Exercise a matching attempt after type and condition checks. In separate weekly fixtures, log five minutes toward 30 and compare with an agreed five-minute fallback before and after its condition is confirmed.
 
 ```ts
-const strength = {kind:"strength", sets:2, reps:10} as const
-expect(assessCriteria(strength,{repsBySet:[10,10]})).toBe("fulfilled")
-expect(assessCriteria(strength,{repsBySet:[10]})).toBe("partial")
-expect(assessCriteria(strength,{repsBySet:[20,0]})).toBe("partial")
-expect(assessCriteria(strength,{repsBySet:[10,null]})).toBe("unknown")
-expect(assessCriteria({kind:"minutes",minutes:20},{minutes:null})).toBe("unknown")
-expect(assessCriteria({kind:"done"},{})).toBe("fulfilled")
+const strength = { kind: "strength", sets: 2, reps: 10 } as const;
+expect(assessCriteria(strength, { repsBySet: [10, 10] })).toBe("fulfilled");
+expect(assessCriteria(strength, { repsBySet: [10] })).toBe("partial");
+expect(assessCriteria(strength, { repsBySet: [20, 0] })).toBe("partial");
+expect(assessCriteria(strength, { repsBySet: [10, null] })).toBe("unknown");
+expect(
+  assessCriteria({ kind: "minutes", minutes: 20 }, { minutes: null }),
+).toBe("unknown");
+expect(assessCriteria({ kind: "done" }, {})).toBe("fulfilled");
+expect([attempt.status, unconfirmed.status, confirmed.status]).toEqual([
+  "partial",
+  "unknown",
+  "fulfilled",
+]);
+expect([attemptWeek.knownMinutes, fallbackWeek.knownMinutes]).toEqual([5, 5]);
 ```
 
 - [ ] **Step 2: Verify red.** Run `npm test -- convex/domain/actions.test.ts convex/weekly.test.ts`. Expect failure on the missing assessor.
-- [ ] **Step 3: Implement.** Validate positive integer thresholds and nonnegative reported reps. Count qualifying sets individually. An incomplete report is unknown if missing information could change the result. Use the timed branch for existing timed attempts, including fallback duration without intensity. An observation such as waking tired never changes a completed action.
+- [ ] **Step 3: Implement.** Validate positive integer thresholds and nonnegative reported reps. Count qualifying sets individually. An incomplete report is unknown if missing information could change the result. Apply `done` to a confirmed occurrence, `strength` to the named exercise and `minutes` to a duration. Use the timed branch for existing timed attempts, including fallback duration without intensity. An observation such as waking tired never changes a completed action.
 - [ ] **Step 4: Verify green.** Run `npm test -- convex/domain/actions.test.ts convex/weekly.test.ts`. Expect all selected tests to pass.
 - [ ] **Step 5: Commit.**
 
@@ -96,12 +104,18 @@ git commit -m "Assess occurrence, timed and strength commitments independently"
 - [ ] **Step 1: Write the failing test.** Name it `changing focus leaves every goal intact`. Create movement and sleep goals in order, using the current revision for each write. Select movement then sleep. Read `state` via `list`. Render Coach and confirm a free-text outcome can be entered before completing intake.
 
 ```ts
-expect(state.focusId).toBe(sleepId)
-expect(state.goals).toEqual(expect.arrayContaining([
-  expect.objectContaining({id:walkId,status:"active"}),
-  expect.objectContaining({id:sleepId,words:"Wake up feeling rested",status:"active"})
-]))
-await expect(bob.query(api.goals.list,{recordId})).rejects.toThrow()
+expect(state.focusId).toBe(sleepId);
+expect(state.goals).toEqual(
+  expect.arrayContaining([
+    expect.objectContaining({ id: walkId, status: "active" }),
+    expect.objectContaining({
+      id: sleepId,
+      words: "Wake up feeling rested",
+      status: "active",
+    }),
+  ]),
+);
+await expect(bob.query(api.goals.list, { recordId })).rejects.toThrow();
 ```
 
 - [ ] **Step 2: Verify red.** Run `npm test -- convex/goals.test.ts convex/records.test.ts web/Coach.test.tsx`. Expect missing goals API and controls.
@@ -119,29 +133,34 @@ git commit -m "Support independent lifestyle goals and a chosen focus"
 **Files:**
 
 - Create: `convex/planChanges.ts`, `web/PlanEditor.tsx`
-- Modify: `convex/schema.ts`, `convex/_generated/api.d.ts`, `convex/domain/outcomes.ts`, `convex/proposals.ts`, `convex/weekly.ts`, `convex/records.ts`, `convex/reminderSchedule.ts`, `web/ThisWeek.tsx`, `web/ProposalCard.tsx`, `web/formatSchedule.ts`
+- Modify: `convex/weekFixtures.ts`, `scripts/hosted-acceptance/convex/acceptanceDecisions.ts`, `convex/schema.ts`, `convex/_generated/api.d.ts`, `convex/domain/outcomes.ts`, `convex/proposals.ts`, `convex/weekly.ts`, `convex/records.ts`, `convex/reminderSchedule.ts`, `web/ThisWeek.tsx`, `web/ProposalCard.tsx`, `web/formatSchedule.ts`
 - Test: `convex/proposals.test.ts`, `convex/weekly.test.ts`, `convex/reminders.test.ts`, `web/ThisWeek.test.tsx`, `web/ProposalCard.test.tsx`
 
 **Interfaces:**
 
 - Consumes: `GoalId`, `Criteria`, `PlanChange`, `weekVersion`, `bumpWeeks` and `recomputeDue`. Extract `prepare` and its `Prepared` type from `proposals.ts` without changing proposal freshness checks.
-- Produces: `prepare(ctx:QueryCtx,recordId:RecordId,change:PlanChange):Promise<Prepared>` in `planChanges.ts`. `api.planChanges.apply({recordId,change:PlanChange,revision:number}) → null`. Extend `PlannedDraft` with `pillar`, `goalIds:GoalId[]`, `times:number`, `criteria:Criteria`, optional `hopedFor:string` and `fallback?:{condition:string,type:string,criteria:Criteria}`. Keep `type, date, localTime, schedule`. `PlanEditor({recordId,week}:{recordId:RecordId,week:IsoWeek}):ReactElement`.
+- Produces: `prepare(ctx:QueryCtx,recordId:RecordId,change:PlanChange):Promise<Prepared>` in `planChanges.ts`. `api.planChanges.apply({recordId,change:PlanChange,revision:number}) → null`. Return `revision:number` on the owner’s weekly view. Replace top-level minutes and intensity in stored `PlannedDraft` with `pillar:Pillar`, `goalIds:GoalId[]`, `times:number`, `criteria:Criteria`, optional `hopedFor:string` and `fallback?:{condition:string,type:string,criteria:Criteria}`. Keep `type, date, localTime, schedule`. `PlanEditor({recordId,week}:{recordId:RecordId,week:IsoWeek}):ReactElement`.
 
 - [ ] **Step 1: Write the failing test.** Name it `Sunday call moves, floats and returns`. Plan a connection call on Dec 20 at 17:00. Use `reviseActivity` to move to Dec 21, clear the day and then restore the original. Read both weeks via `api.weekly.get` after each mutation and inspect the daily slots with reminders enabled. Capture IDs in `moved`, `floating` and `restored`.
 
 ```ts
-expect(moved).toEqual({originalMoves:[id],original:[],next:[id]})
-expect(floating).toEqual({next:[id],dailySlots:0})
-expect(restored).toEqual({originalMoves:[],original:[id],next:[],time:"17:00"})
+expect(moved).toEqual({ originalMoves: [id], original: [], next: [id] });
+expect(floating).toEqual({ next: [id], dailySlots: 0 });
+expect(restored).toEqual({
+  originalMoves: [],
+  original: [id],
+  next: [],
+  time: "17:00",
+});
 ```
 
 - [ ] **Step 2: Verify red.** Run `npm test -- convex/proposals.test.ts convex/weekly.test.ts convex/reminders.test.ts web/ThisWeek.test.tsx web/ProposalCard.test.tsx`. Expect missing direct plan mutation.
-- [ ] **Step 3: Implement.** Share preparation, approval-time validation, write, counters, week invalidation and reminder refresh with `respond`. Validate all goal IDs and require an explicit save in Week. Normalize the existing timed movement inputs to the new criteria at the input boundary. Store one canonical plan shape and update projections, fixture builders and card rendering. Keep the original immutable. A null date retains the latest effective week and disables dated reminders. Require positive `times`, default one. Allow a cue or open day. Show exercise fields only for movement.
+- [ ] **Step 3: Implement.** Share preparation, approval-time validation, write, counters, week invalidation and reminder refresh with `respond`. Validate all goal IDs and require an explicit save in Week. Accept the existing timed input shorthand only at the boundary. Convert minutes and intensity to `criteria`, fallback minutes to a timed fallback and omitted pillar and goals to movement and an empty list. Reject conflicting measures. Apply the same normalization to partial revisions before validation. Store one canonical plan shape and update projections, fixture builders and card rendering. Keep the original immutable. A null date retains the latest effective week and disables dated reminders. Require positive `times`, default one. For multi-occasion targets keep the day open. Expose progress as `fulfilledCount:number` and `times:number` on each planned row. Show exercise fields only for movement.
 - [ ] **Step 4: Verify green.** Run `npm test -- convex/proposals.test.ts convex/weekly.test.ts convex/reminders.test.ts web/ThisWeek.test.tsx web/ProposalCard.test.tsx`. Expect all selected tests to pass.
 - [ ] **Step 5: Commit.**
 
 ```sh
-git add -- convex/planChanges.ts web/PlanEditor.tsx convex/schema.ts convex/_generated/api.d.ts convex/domain/outcomes.ts convex/proposals.ts convex/weekly.ts convex/records.ts convex/reminderSchedule.ts web/ThisWeek.tsx web/ProposalCard.tsx web/formatSchedule.ts convex/proposals.test.ts convex/weekly.test.ts convex/reminders.test.ts web/ThisWeek.test.tsx web/ProposalCard.test.tsx
+git add -- convex/weekFixtures.ts scripts/hosted-acceptance/convex/acceptanceDecisions.ts convex/planChanges.ts web/PlanEditor.tsx convex/schema.ts convex/_generated/api.d.ts convex/domain/outcomes.ts convex/proposals.ts convex/weekly.ts convex/records.ts convex/reminderSchedule.ts web/ThisWeek.tsx web/ProposalCard.tsx web/formatSchedule.ts convex/proposals.test.ts convex/weekly.test.ts convex/reminders.test.ts web/ThisWeek.test.tsx web/ProposalCard.test.tsx
 git commit -m "Use the same weekly plan and rescheduling rules in Week and Coach"
 ```
 
@@ -150,31 +169,38 @@ git commit -m "Use the same weekly plan and rescheduling rules in Week and Coach
 **Files:**
 
 - Create: `web/ActionFields.tsx`
-- Modify: `convex/schema.ts`, `convex/activities.ts`, `convex/weekly.ts`, `convex/coachTurns.ts`, `convex/domain/outcomes.ts`, `convex/planDeclines.ts`, `convex/proposals.ts`, `convex/planChanges.ts`, `convex/coachingFacts.ts`, `convex/records.ts`, `web/ActivityForm.tsx`, `web/ThisWeek.tsx`, `web/Settings.tsx`, `docs/progress.md`
+- Modify: `convex/coach.ts`, `convex/weekFixtures.ts`, `convex/schema.ts`, `convex/activities.ts`, `convex/weekly.ts`, `convex/coachTurns.ts`, `convex/domain/outcomes.ts`, `convex/planDeclines.ts`, `convex/proposals.ts`, `convex/planChanges.ts`, `convex/coachingFacts.ts`, `convex/records.ts`, `web/ActivityForm.tsx`, `web/ThisWeek.tsx`, `web/Settings.tsx`, `docs/progress.md`
 - Test: `convex/activities.test.ts`, `convex/weekly.test.ts`, `web/ActivityForm.test.tsx`, `web/ThisWeek.test.tsx`
 
 **Interfaces:**
 
 - Consumes: `Report`, `Pillar`, `normalizeActivity`, `splitProgressDates`, `readCoachWeek`, `readCheckIn` and `readCoachProgress`.
-- Produces: Extend `ActivityDraft` with `Report`, `pillar:Pillar` and `date:LocalDate|null`. Require `week:IsoWeek` when undated. `actionWeek(a:ActivityDraft):IsoWeek` in `activities.ts` derives or validates the week. Persist the week and index `activities.by_record_week_date(recordId,week,date)`. Add `completedCount:number`, `undatedCount:number` and `recorded:boolean` to weekly rows. `ActionFields({value,onChange}:{value:ActivityDraft,onChange:(next:ActivityDraft)=>void}):ReactElement`.
+- Produces: In `activities.ts` define `ActivityDraft = Report & {type:string,pillar:Pillar,start?:string,notes?:string} & ({date:LocalDate,week?:IsoWeek}|{date:null,week:IsoWeek})`. Normalize omitted pillar only on existing dated movement inputs. Reject reps or intensity outside movement. `actionWeek(a:ActivityDraft):IsoWeek` in `activities.ts` derives or validates the week. Persist the week and index `activities.by_record_week_date(recordId,week,date)`. Add `completedCount:number`, `undatedCount:number` and `recorded:boolean` to weekly rows. `ActionFields({value,onChange}:{value:ActivityDraft,onChange:(next:ActivityDraft)=>void}):ReactElement`.
 
 - [ ] **Step 1: Write the failing test.** Name it `undated actions survive pagination without inventing active days`. Log an undated lunch with a private note, an untimed strength session and a five-minute dated walk in W51 without a plan. Read `full` from Week and `progress` for Dec 7–20. Compare an interior date range with no dated entries. Read Coach’s entry projection.
 
 ```ts
-expect(full).toMatchObject({recorded:true,completedCount:3,undatedCount:1,
-  totalActivities:2,activeDays:2,knownMinutes:5,missingDurations:1})
-expect(progress.weeks.map(w=>w.recorded)).toEqual([false,true])
-expect(interior.completedCount).toBe(0)
-expect(JSON.stringify(coachWeek)).not.toContain("private lunch note")
+expect(full).toMatchObject({
+  recorded: true,
+  completedCount: 3,
+  undatedCount: 1,
+  totalActivities: 2,
+  activeDays: 2,
+  knownMinutes: 5,
+  missingDurations: 1,
+});
+expect(progress.weeks.map((w) => w.recorded)).toEqual([false, true]);
+expect(interior.completedCount).toBe(0);
+expect(JSON.stringify(coachWeek)).not.toContain("private lunch note");
 ```
 
 - [ ] **Step 2: Verify red.** Run `npm test -- convex/activities.test.ts convex/weekly.test.ts web/ActivityForm.test.tsx web/ThisWeek.test.tsx`. Expect date rejection and missing action totals.
-- [ ] **Step 3: Implement.** Date the strength session Dec 15 and the walk Dec 16 in the fixture. Use Dec 17–18 for the interior range. Require valid nonfuture local dates or a nonfuture ISO week. Use the week index for paginated history and projections. Include undated entries only for complete weeks, disclosing excluded unknown dates in partial comparisons. Preserve the 84-date bound, empty rows and full-week plan statuses. Count original plans, assigned actions or logs as recorded. Project only allowed fields to Coach. Keep notes editable in Week. Use `actionWeek` on edits, refusals and links. Update [counting rules](../../progress.md) in this task.
+- [ ] **Step 3: Implement.** Date the strength session Dec 15 and the walk Dec 16 in the fixture. Use Dec 17–18 for the interior range. Require valid nonfuture local dates or a nonfuture ISO week. Use the week index for paginated history and projections. Include undated entries only for complete weeks, disclosing excluded unknown dates in partial comparisons. Preserve the 84-date bound, empty rows and full-week plan statuses. Count original plans, assigned actions or logs as recorded. Reserve day counts and duration metrics for movement. Keep the single-outing date clarification independent of explicitly weekly reports. Project only allowed fields to Coach. Keep notes editable in Week. Use `actionWeek` on edits, refusals and links. Update [counting rules](../../progress.md) in this task.
 - [ ] **Step 4: Verify green.** Run `npm test -- convex/activities.test.ts convex/weekly.test.ts web/ActivityForm.test.tsx web/ThisWeek.test.tsx`. Expect all selected tests to pass.
 - [ ] **Step 5: Commit.**
 
 ```sh
-git add -- web/ActionFields.tsx convex/schema.ts convex/activities.ts convex/weekly.ts convex/coachTurns.ts convex/domain/outcomes.ts convex/planDeclines.ts convex/proposals.ts convex/planChanges.ts convex/coachingFacts.ts convex/records.ts web/ActivityForm.tsx web/ThisWeek.tsx web/Settings.tsx docs/progress.md convex/activities.test.ts convex/weekly.test.ts web/ActivityForm.test.tsx web/ThisWeek.test.tsx
+git add -- convex/coach.ts convex/weekFixtures.ts web/ActionFields.tsx convex/schema.ts convex/activities.ts convex/weekly.ts convex/coachTurns.ts convex/domain/outcomes.ts convex/planDeclines.ts convex/proposals.ts convex/planChanges.ts convex/coachingFacts.ts convex/records.ts web/ActivityForm.tsx web/ThisWeek.tsx web/Settings.tsx docs/progress.md convex/activities.test.ts convex/weekly.test.ts web/ActivityForm.test.tsx web/ThisWeek.test.tsx
 git commit -m "Count weekly actions separately from physical activity totals"
 ```
 
@@ -194,16 +220,22 @@ git commit -m "Count weekly actions separately from physical activity totals"
 - [ ] **Step 1: Write the failing test.** Name it `another agreement invalidates an open removal preview`. Link a 30-minute walk to its walk plan. Preview removal, approve time together as a second match, and attempt the old removal. Correct to ten minutes, read `summary` and preview again. Cancel, then separately confirm deletion. Test a declined invitation against distinct invite and meetup commitments.
 
 ```ts
-await expect(oldRemoval).rejects.toThrow("STALE_PREVIEW")
-expect(summary).toMatchObject({completedCount:1,knownMinutes:10,counts:{partial:1,fulfilled:1}})
-expect(preview.affected.map(x=>x.id).sort()).toEqual([walkId,connectionId].sort())
-expect(afterCancel).toEqual(summary)
-expect(afterDelete.counts.unknown).toBe(2)
-expect([invitation.status,meetup.status]).toEqual(["fulfilled","unknown"])
+await expect(oldRemoval).rejects.toThrow("STALE_PREVIEW");
+expect(summary).toMatchObject({
+  completedCount: 1,
+  knownMinutes: 10,
+  counts: { partial: 1, fulfilled: 1 },
+});
+expect(preview.affected.map((x) => x.id).sort()).toEqual(
+  [walkId, connectionId].sort(),
+);
+expect(afterCancel).toEqual(summary);
+expect(afterDelete.counts.unknown).toBe(2);
+expect([invitation.status, meetup.status]).toEqual(["fulfilled", "unknown"]);
 ```
 
 - [ ] **Step 2: Verify red.** Run `npm test -- convex/activities.test.ts convex/proposals.test.ts convex/weekly.test.ts convex/reminders.test.ts web/ThisWeek.test.tsx`. Expect second match rejected or stale removal accepted.
-- [ ] **Step 3: Implement.** Replace singular link lookups in both directions with indexed lists and enforce unique record/entry/plan triples. Append only on agreement. Replacement identifies one prior pair. Keep condition approval and substitution fingerprints separate. For a separately approved nonmovement occurrence such as time together, bind the shared decision to the actual action’s pillar, type and week so minutes alone do not invalidate it. Aggregate distinct qualifying links per plan as `fulfilledCount` out of `times`, one status per commitment. Reassess every link and refresh affected original, effective and logged weeks and reminders on edit or removal. Recheck the preview in the write. Preserve unrelated links, refusals, notes and removed receipts. Replace obsolete single-owner test expectations.
+- [ ] **Step 3: Implement.** Replace singular link lookups in both directions with indexed lists and enforce unique record/entry/plan triples. Append only on agreement. Replacement identifies one prior pair. Keep condition approval and substitution fingerprints separate. For a separately approved nonmovement occurrence such as time together, bind the shared decision to the actual action’s pillar, type and week so minutes alone do not invalidate it. Aggregate distinct qualifying links per plan as `fulfilledCount` out of `times`, one status per commitment. Return fulfilled at the target, partial for progress below it or a known partial attempt, unknown without decisive evidence, and skipped only by explicit choice. Reassess every link and refresh affected original, effective and logged weeks and reminders on edit or removal. Recheck the preview in the write. Preserve unrelated links, refusals, notes and removed receipts. Replace obsolete single-owner test expectations.
 - [ ] **Step 4: Verify green.** Run `npm test -- convex/activities.test.ts convex/proposals.test.ts convex/weekly.test.ts convex/reminders.test.ts web/ThisWeek.test.tsx`. Expect all selected tests to pass.
 - [ ] **Step 5: Commit.**
 
@@ -228,14 +260,17 @@ git commit -m "Share an entry across approved commitments and recheck deletion p
 - [ ] **Step 1: Write the failing test.** Name it `weekly totals recheck the week before saving`. Log Monday’s lunch, then review two total on one record and two additional on another. In a third run add a lunch in tab B before tab A saves a total. Retry the successful batch after its version changed, and test a stale match in the final row.
 
 ```ts
-expect(["total","additional","ambiguous"].map(mode =>
-  additionalCount(1,2,mode as "total"|"additional"|"ambiguous"))).toEqual([1,2,"clarify"])
-expect(additionalCount(0,2,"ambiguous")).toBe(2)
-expect([total.completedCount,extra.completedCount]).toEqual([2,3])
-expect(extra.activities.filter(a=>a.date!==null)).toHaveLength(1)
-await expect(staleCount).rejects.toThrow("COUNT_CHANGED")
-expect(replay).toEqual(receipts)
-expect([staleBatchWrites,staleCountWrites]).toEqual([0,0])
+expect(
+  ["total", "additional", "ambiguous"].map((mode) =>
+    additionalCount(1, 2, mode as "total" | "additional" | "ambiguous"),
+  ),
+).toEqual([1, 2, "clarify"]);
+expect(additionalCount(0, 2, "ambiguous")).toBe(2);
+expect([total.completedCount, extra.completedCount]).toEqual([2, 3]);
+expect(extra.activities.filter((a) => a.date !== null)).toHaveLength(1);
+await expect(staleCount).rejects.toThrow("COUNT_CHANGED");
+expect(replay).toEqual(receipts);
+expect([staleBatchWrites, staleCountWrites]).toEqual([0, 0]);
 ```
 
 - [ ] **Step 2: Verify red.** Run `npm test -- convex/domain/weeklyCounts.test.ts convex/activities.test.ts convex/coach.test.ts web/Coach.test.tsx web/ActivityForm.test.tsx`. Expect missing reconciliation and batch APIs.
@@ -253,22 +288,27 @@ git commit -m "Reconcile weekly totals and share atomic reviewed saves"
 **Files:**
 
 - Create: `convex/routines.ts`, `web/RoutineEditor.tsx`
-- Modify: `convex/schema.ts`, `convex/_generated/api.d.ts`, `convex/planChanges.ts`, `convex/records.ts`, `convex/weekly.ts`, `convex/reminders.ts`, `convex/reminderSchedule.ts`, `convex/crons.ts`, `web/ThisWeek.tsx`, `web/PlanEditor.tsx`, `web/Settings.tsx`
+- Modify: `web/App.tsx`, `convex/schema.ts`, `convex/_generated/api.d.ts`, `convex/planChanges.ts`, `convex/records.ts`, `convex/weekly.ts`, `convex/reminders.ts`, `convex/reminderSchedule.ts`, `convex/crons.ts`, `web/ThisWeek.tsx`, `web/PlanEditor.tsx`, `web/Settings.tsx`
 - Test: `convex/routines.test.ts`, `convex/reminders.test.ts`, `convex/records.test.ts`, `web/ThisWeek.test.tsx`
 
 **Interfaces:**
 
 - Consumes: `PlannedDraft`, `instant`, `localDateAt`, `weekBounds` and the shared plan writer from Task 3.
-- Produces: `RoutineId = Id<'routines'>`. `Repeat = {kind:'routine',cue:string,ongoing:boolean} | {kind:'experiment',through:LocalDate,notice:string}` on a planned action. `materialize(ctx:MutationCtx,id:RoutineId,now:number):Promise<PlannedId|null>` and `internal.routines.rollover({now:number}) → number`. `api.routines.update({recordId,id,revision,plan:PlannedDraft|null}) → null` pauses on null. `RoutineEditor({recordId,week}:{recordId:RecordId,week:IsoWeek}):ReactElement`.
+- Produces: `RoutineId = Id<'routines'>`. `Repeat = {kind:'routine',cue?:string,ongoing:boolean} | {kind:'experiment',through:LocalDate,notice:string}` as `repeat?:Repeat` on `PlannedDraft`. Require a cue or a time for a routine. `materialize(ctx:MutationCtx,id:RoutineId,now:number):Promise<PlannedId|null>` and `internal.routines.rollover({now:number}) → number` return the occurrence and number created respectively. `api.routines.ensureCurrent({recordId}) → null` runs on record open and resume. `api.routines.update({recordId,id,revision,plan:PlannedDraft|null}) → null` pauses on null. `RoutineEditor({recordId,week}:{recordId:RecordId,week:IsoWeek}):ReactElement`.
 
-- [ ] **Step 1: Write the failing test.** Name it `Monday rollover survives duplicate workers with mail disabled`. Start a Monday walk and a one-week bedtime experiment in Chicago in 2026-W53. Switch focus to sleep. Advance from Jan 3 to Jan 4, 2027 without a check-in. Race two rollovers, refresh twice, then retry. Repeat with daily reminders enabled and a timed routine.
+- [ ] **Step 1: Write the failing test.** Name it `Monday rollover survives duplicate workers with mail disabled`. Start a Monday walk and a one-week bedtime experiment in Chicago in 2026-W53. Switch focus to sleep. Record two of three bedtime occasions and an observation of waking tired. Advance from Jan 3 to Jan 4, 2027 without a check-in. Race two rollovers, refresh twice, then retry. Repeat with daily reminders enabled and a timed routine.
 
 ```ts
-expect(weekOf("2027-01-04")).toBe("2027-W01")
-expect([beforeMidnight,afterMidnight,afterRetry]).toEqual([0,1,1])
-expect(next.planned.map(p=>p.type)).toEqual(["Walk"])
-expect(originalAfter).toEqual(originalBefore)
-expect([disabledSlots,enabledSlots]).toEqual([0,1])
+expect(weekOf("2027-01-04")).toBe("2027-W01");
+expect([beforeMidnight, afterMidnight, afterRetry]).toEqual([0, 1, 1]);
+expect(next.planned.map((p) => p.type)).toEqual(["Walk"]);
+expect(originalAfter).toEqual(originalBefore);
+expect(bedtimeAfterObservation).toMatchObject({
+  fulfilledCount: 2,
+  times: 3,
+  status: "partial",
+});
+expect([disabledSlots, enabledSlots]).toEqual([0, 1]);
 ```
 
 - [ ] **Step 2: Verify red.** Run `npm test -- convex/routines.test.ts convex/reminders.test.ts convex/records.test.ts web/ThisWeek.test.tsx`. Expect absent recurrence or duplicate occurrences.
@@ -277,7 +317,7 @@ expect([disabledSlots,enabledSlots]).toEqual([0,1])
 - [ ] **Step 5: Commit.**
 
 ```sh
-git add -- convex/routines.ts web/RoutineEditor.tsx convex/schema.ts convex/_generated/api.d.ts convex/planChanges.ts convex/records.ts convex/weekly.ts convex/reminders.ts convex/reminderSchedule.ts convex/crons.ts web/ThisWeek.tsx web/PlanEditor.tsx web/Settings.tsx convex/routines.test.ts convex/reminders.test.ts convex/records.test.ts web/ThisWeek.test.tsx
+git add -- web/App.tsx convex/routines.ts web/RoutineEditor.tsx convex/schema.ts convex/_generated/api.d.ts convex/planChanges.ts convex/records.ts convex/weekly.ts convex/reminders.ts convex/reminderSchedule.ts convex/crons.ts web/ThisWeek.tsx web/PlanEditor.tsx web/Settings.tsx convex/routines.test.ts convex/reminders.test.ts convex/records.test.ts web/ThisWeek.test.tsx
 git commit -m "Materialize agreed routines and stop bounded experiments on time"
 ```
 
@@ -291,16 +331,20 @@ git commit -m "Materialize agreed routines and stop bounded experiments on time"
 **Interfaces:**
 
 - Consumes: `Goal`, `RoutineId`, `PlannedId`, `recomputeDue` and the active record revision.
-- Produces: `Pause = {revision:number,actions:PlannedId[],routines:RoutineId[],reminders:string[]}`. `api.goals.previewPause({recordId,id:GoalId}) → Pause`. `api.goals.change({recordId,id:GoalId,status:Goal['status'],revision:number,selected?:Pause}) → null`. Return display labels alongside the preview IDs for review.
+- Produces: `Pause = {revision:number,actions:PlannedId[],routines:RoutineId[],reminders:string[]}`. `api.goals.previewPause({recordId,id:GoalId}) → Pause & {labels:Record<string,string>}`. `api.goals.change({recordId,id:GoalId,status:Goal['status'],revision:number,selected?:Pause}) → null`. Return display labels alongside the preview IDs for review.
 
-- [ ] **Step 1: Write the failing test.** Name it `a new supporting goal invalidates the whole pause`. Prepare a postponed solo walk, an ongoing routine, a Friday walk also serving an active connection goal and an independent weekly invitation. Attach another active goal to the solo walk in a second session. Try the old decision. Repeat the original case with a fresh record and accept only the solo pause.
+- [ ] **Step 1: Write the failing test.** Name it `a new supporting goal invalidates the whole pause`. Prepare a postponed solo walk, an ongoing routine, a Friday walk also serving an active connection goal and an independent weekly invitation. Attach another active goal to the solo walk in a second session. Snapshot the state after that edit and try the old decision. Also advance past a selected reminder between preview and approval without editing the record. Repeat the original case with a fresh record and accept only the solo pause.
 
 ```ts
-await expect(staleDecision).rejects.toThrow("STALE_PREVIEW")
-expect(afterConflict).toEqual(beforeConflict)
-expect(remaining.map(s=>s.occurrenceId).sort()).toEqual([fridaySlot,weeklySlot].sort())
-expect(pastAfter).toEqual(pastBefore)
-expect(unchosenRoutine.active).toBe(true)
+await expect(staleDecision).rejects.toThrow("STALE_PREVIEW");
+expect(afterConflict).toEqual(beforeConflict);
+await expect(expiredDecision).rejects.toThrow("STALE_PREVIEW");
+expect(expiredDecisionWrites).toBe(0);
+expect(remaining.map((s) => s.occurrenceId).sort()).toEqual(
+  [fridaySlot, weeklySlot].sort(),
+);
+expect(pastAfter).toEqual(pastBefore);
+expect(unchosenRoutine.active).toBe(true);
 ```
 
 - [ ] **Step 2: Verify red.** Run `npm test -- convex/goals.test.ts convex/reminders.test.ts web/Coach.test.tsx`. Expect missing preview or stale selection changes the plan.
@@ -324,21 +368,40 @@ git commit -m "Review goal pauses with shared actions and reminders"
 **Interfaces:**
 
 - Consumes: `PlannedDraft`, `ReviewedItem`, `CountBasis`, `additionalCount`, `saveBatch`, `EntryReview`, `readCoachWeek` and `readCheckIn`.
-- Produces: `actionTools(ctx:ActionCtx,turn:Turn,today:LocalDate,state:DraftState)` in `actionTools.ts` returns the SDK definitions for `readGoals`, `offer` and `draftActivities`. Export `DraftState` from `coach.ts`. Extend `PlanChange` with `{kind:'createGoal',words:string,pillar:Pillar}`. Accept `{activities:ActivityDraft[],plannedIds:PlannedId[][],reads:PendingRead[]}` or `{weekly:{week:IsoWeek,pillar:Pillar,type:string,count:number,mode:'total'|'additional'|'ambiguous'},reads:PendingRead[]}` as draft inputs. Return `ActivityLogDraft` with optional `basis:CountBasis` or `{clarify:true}` or `{alreadyCounted:true}`.
+- Produces: `actionTools(ctx:ActionCtx,turn:Turn,today:LocalDate,state:DraftState):Pick<ToolSet,'readGoals'|'offer'|'draftActivities'>` in `actionTools.ts` uses the AI SDK. `readGoals({}) → {goals:Omit<Goal,'version'>[],focusId:GoalId|null}`. Export `DraftState` from `coach.ts`. Extend `PlanChange` with `{kind:'createGoal',words:string,pillar:Pillar}`. Accept `{activities:(ActivityDraft & {plannedIds?:PlannedId[]})[],reads?:PendingRead[]}` or `{weekly:{week:IsoWeek,pillar:Pillar,type:string,count:number,mode:'total'|'additional'|'ambiguous'},reads?:PendingRead[]}` as draft inputs. Return `ActivityLogDraft` with optional `basis:CountBasis` or `{clarify:true}` or `{alreadyCounted:true}`.
 
-- [ ] **Step 1: Write the failing test.** Name it `Coach and Week agree on a private lunch and a separately accepted fallback`. Use `setup` and `script` from `convex/coach.test.ts`. On fresh records save a Monday bean salad via each route against two lunches. Add a private note in Week. Inspect requests in a new chat. Separately log vegetables and canned beans with unknown dates and approve the late-shift fallback. Ask about an existing save with another draft pending.
+- [ ] **Step 1: Write the failing test.** Name it `Coach and Week agree on a private lunch and a separately accepted fallback`. Use `setup` and `script` from `convex/coach.test.ts`. On fresh records save a Monday bean salad via each route against two lunches. Add a private note in Week. Inspect requests in a new chat. Separately log vegetables and canned beans with unknown dates and approve the late-shift fallback. For Task 5’s shared walk ask about the save, then both commitments with another draft pending. Compare Coach and Week for an untimed two-by-ten strength session corrected to one set and a fresh timed 20-minute attempt without duration.
 
 ```ts
-expect([coachLunch,weekLunch]).toEqual([[1,2],[1,2]])
-expect(requests.some(body=>body.includes("private lunch note"))).toBe(false)
-expect([beforeFallback,afterApproval]).toEqual([1,2])
-expect(dinners.activities.map(a=>a.date)).toEqual([null,null])
-expect(status.preservesReview).toBe(true)
-expect(status.receipts).toEqual([])
+expect([coachLunch, weekLunch]).toEqual([
+  [1, 2],
+  [1, 2],
+]);
+expect(requests.some((body) => body.includes("private lunch note"))).toBe(
+  false,
+);
+expect([beforeFallback, afterApproval]).toEqual([1, 2]);
+expect(dinners.activities.map((a) => a.date)).toEqual([null, null]);
+expect(status.preservesReview).toBe(true);
+expect(status.receipts).toEqual([]);
+expect([savedWalkCount, walkStatus, timeTogetherStatus]).toEqual([
+  1,
+  "partial",
+  "fulfilled",
+]);
+for (const view of [coachStrength, weekStrength]) {
+  expect(view.statuses).toEqual(["fulfilled", "partial", "unknown"]);
+  for (const row of view.weeks)
+    expect(row).toMatchObject({
+      totalActivities: 1,
+      missingDurations: 1,
+      knownMinutes: 0,
+    });
+}
 ```
 
 - [ ] **Step 2: Verify red.** Run `npm test -- convex/coach.test.ts web/Coach.test.tsx scripts/prompt-evals.test.mts scripts/acceptance-staging.test.mts`. Expect nonmovement draft or weekly report rejected.
-- [ ] **Step 3: Implement.** Use the same schemas in the SDK and turn validators. Resolve plan IDs and versions server-side. Remove the single `goal` profile topic, load focused goals on request and route goal creation through approval. Retain `beginCoachWork`, date clarification for unclear single outings and read-only status turns. Reuse the Week editor for corrections and deletion from Coach, keeping private notes out of messages. Adapt the resumable-intake case to approve and verify the exact goal. Keep the six-turn assertion. Project new tools with `noInput`, and record only the reviewed row count for undated batches alongside known dates. Keep dated route, receipt and draft-before-save checks. Update App behavior in the prompt.
+- [ ] **Step 3: Implement.** Use the same schemas in the SDK and turn validators. Resolve plan IDs and versions server-side. Remove the single `goal` profile topic, load focused goals on request and route goal creation through approval. Retain `beginCoachWork`, date clarification for unclear single outings and read-only status turns. Reuse the Week editor for corrections and deletion from Coach, keeping private notes out of messages. Adapt the resumable-intake case to approve and verify the exact goal. Keep the six-turn assertion. Add the approved goal to the private fixture snapshot and purge counts. Register `readGoals` with `noInput`. Keep existing hosted date, route, receipt and draft-before-save checks strict. Exercise undated receipts locally. Distinguish a status read from an explicit correction of a mistaken premise in [the pilot case](../../evals.md#short-cases). Preserve both expectations. Update App behavior in the prompt.
 - [ ] **Step 4: Verify green.** Run `npm test -- convex/coach.test.ts web/Coach.test.tsx scripts/prompt-evals.test.mts scripts/acceptance-staging.test.mts`. Expect all selected tests to pass. Run `npm run verify:acceptance`. Expect the staged tool disclosure and private evidence tests to pass.
 - [ ] **Step 5: Commit.**
 
@@ -360,13 +423,23 @@ git commit -m "Use shared action operations and explicit approvals in Coach"
 - Consumes: `Pillar`, `localDateAt`, `RecordId`, `api.records.start` and the authenticated record’s time zone.
 - Produces: `RatingId = Id<'ratings'>`, `Rating = {id:RatingId,pillar:Pillar,value:number,version:number}`, `Review = {date:LocalDate,ratings:Rating[]}`. `api.lifestyleReviews.history({recordId,asOf:LocalDate}) → {due:boolean,reviews:Review[]}`, `submit({recordId,values:Partial<Record<Pillar,number>>,revision:number}) → null`, `edit({recordId,id:RatingId,version:number,value:number|null}) → null`. `LifestyleReview({recordId}:{recordId:RecordId}):ReactElement`.
 
-- [ ] **Step 1: Write the failing test.** Name it `only sleep is rated and weekly check-ins never reset the offer`. Start Dec 20, save sleep 3, complete weekly check-ins, open Jan 16 and Jan 17. Save sleep 7 and correct then delete the earlier value. Repeat with all six skipped. Test rejection of 0, 11 and 2.5.
+- [ ] **Step 1: Write the failing test.** Name it `only sleep is rated and weekly check-ins never reset the offer`. Start Dec 20, save sleep 3, complete weekly check-ins, open Jan 16 and Jan 17. Save sleep 7 and correct the earlier value to 4. Reject deletion at the old version, then delete at the new version. Repeat with all six skipped. Test rejection of 0, 11 and 2.5.
 
 ```ts
-expect([atIntake.due,day27.due,day28.due,afterSkip.due]).toEqual([true,false,true,false])
-expect(history.reviews.map(r=>r.ratings.map(x=>x.value))).toEqual([[3],[7]])
-expect(afterDeletion.reviews[0].ratings).toEqual([])
-expect([chatRequests,weeklyAnswersAdded,aggregateScores]).toEqual([0,0,0])
+expect([atIntake.due, day27.due, day28.due, afterSkip.due]).toEqual([
+  true,
+  false,
+  true,
+  false,
+]);
+expect(history.reviews.map((r) => r.ratings.map((x) => x.value))).toEqual([
+  [3],
+  [7],
+]);
+expect(afterCorrection.reviews[0].ratings[0].value).toBe(4);
+await expect(staleDelete).rejects.toThrow();
+expect(afterDeletion.reviews[0].ratings).toEqual([]);
+expect([chatRequests, weeklyAnswersAdded, aggregateScores]).toEqual([0, 0, 0]);
 ```
 
 - [ ] **Step 2: Verify red.** Run `npm test -- convex/lifestyleReviews.test.ts convex/records.test.ts web/Coach.test.tsx web/Settings.test.tsx`. Expect missing private history and review UI.
@@ -389,20 +462,33 @@ git commit -m "Keep optional satisfaction history outside weekly check-ins"
 **Interfaces:**
 
 - Consumes: `Rating`, `Turn`, `reading`, `running`, `requireContinuation`, `continuationDigest`, `gatewayOptions` and `useConversation`.
-- Produces: `Sharing = {kind:'private'} | {kind:'now',conversationId:string,consentVersion:number} | {kind:'remember'}`. Extend `Rating` with `sharing:Sharing`. `api.lifestyleReviews.share({recordId,id:RatingId,version:number,sharing:Sharing}) → null`. `visibleRatings(ctx:QueryCtx,turn:Turn):Promise<Pick<Rating,'pillar'|'value'>[]>`. Expose `contextVersion:number` on the active record, pin it on each turn and require it on `sendTurn`. `requireContext(record:Doc<'records'>,version:number):void` in `turnAccess.ts`.
+- Produces: `Sharing = {kind:'private'} | {kind:'now',conversationId:string,consentVersion:number} | {kind:'remember'}`. Extend `Rating` with `sharing:Sharing`. `api.lifestyleReviews.share({recordId,id:RatingId,version:number,sharing:Sharing}) → null`. `visibleRatings(ctx:QueryCtx,turn:Turn):Promise<Pick<Rating,'pillar'|'value'>[]>`. Expose `contextVersion:number` on the active record, pin it on each turn and send it on `sendTurn`. `requireContext(record:Doc<'records'>,version:number):void` in `turnAccess.ts`.
 
-- [ ] **Step 1: Write the failing test.** Name it `withdrawal between calls drops echoed text and preserves one save`. Share just sleep 3 in conversation A. Use `scriptGateway(false, …)` with explicit calls, including an earlier assistant echo. Withdraw from tab B between fetches, before a lost send retries, and before `continueAfterSave` on separate fixtures. Inspect every outgoing body in memory. Repeat with Remember this, a newer private rating, consent renewal and deletion.
+- [ ] **Step 1: Write the failing test.** Name it `withdrawal between calls drops echoed text and preserves one save`. Share just sleep 3 in conversation A. Choose connection as the focus. Use `scriptGateway(false, summary, "echo-sentinel")` and pause the first mocked response to withdraw before the next call. Also seed a prior assistant echo in the retry fixture. Withdraw from tab B between fetches, before a lost send retries, and before `continueAfterSave` on separate fixtures. Inspect every outgoing body in memory. Repeat with Remember this, a newer private rating, consent renewal and deletion.
 
 ```ts
-expect([nowInA,nowInB,nowAfterRenewal]).toEqual([[3],[],[]])
-expect([rememberedInB,newPrivateInB]).toEqual([[3],[]])
-expect([laterBodiesWithRating,laterBodiesWithEcho,lateReplies,repeatSaves]).toEqual([0,0,0,0])
-expect([historyAfterWithdrawal,historyAfterDelete]).toEqual([1,0])
-expect(freshRequest.messages.some(m=>m.content.includes("echo-sentinel"))).toBe(false)
+expect([
+  focusAfterSharing,
+  automaticGoals,
+  automaticAssessments,
+  planWrites,
+]).toEqual([connectionId, 0, 0, 0]);
+expect([nowInA, nowInB, nowAfterRenewal]).toEqual([[3], [], []]);
+expect([rememberedInB, newPrivateInB]).toEqual([[3], []]);
+expect([
+  laterBodiesWithRating,
+  laterBodiesWithEcho,
+  lateReplies,
+  repeatSaves,
+]).toEqual([0, 0, 0, 0]);
+expect([historyAfterWithdrawal, historyAfterDelete]).toEqual([1, 0]);
+expect(
+  freshRequest.messages.some((m) => m.content.includes("echo-sentinel")),
+).toBe(false);
 ```
 
 - [ ] **Step 2: Verify red.** Run `npm test -- convex/lifestyleReviews.test.ts convex/coach.test.ts convex/records.test.ts web/Coach.test.tsx web/Settings.test.tsx`. Expect missing sharing controls or stale payload replay.
-- [ ] **Step 3: Implement.** Offer **Discuss this now**, **Remember this** and withdrawal on individual ratings. Default to private. Scope temporary sharing by record, rating, tab conversation and consent generation. Read only permitted rows at runtime. On permission change, correction or deletion advance the context version and invalidate stale requests. Reset a corrected rating to private. Check immediately before every gateway fetch, tool read/write, continuation and reply delivery. Clear affected model history and cached retry payloads across tabs. Never relabel a stale request with a fresh version. Recover receipts without replay. If the bound continuation is stale, preserve its save and offer a fresh read. Explain that sent messages cannot be recalled.
+- [ ] **Step 3: Implement.** Offer **Discuss this now**, **Remember this** and withdrawal on individual ratings. Default to private. Scope temporary sharing by record, rating, tab conversation and consent generation. Read only permitted rows at runtime. On permission change, correction or deletion advance the context version and invalidate stale requests. Reset a corrected rating to private. Check immediately before every gateway fetch, tool read/write, continuation and reply delivery. Clear affected model history and cached retry payloads across tabs. Reject a stale version even before a turn is reserved. Accept an omitted version only at initial version zero. Never relabel a stale request with a fresh version. Recover receipts without replay. If the bound continuation is stale, preserve its save and offer a fresh read. Explain that sent messages cannot be recalled.
 - [ ] **Step 4: Verify green.** Run `npm test -- convex/lifestyleReviews.test.ts convex/coach.test.ts convex/records.test.ts web/Coach.test.tsx web/Settings.test.tsx`. Expect all selected tests to pass.
 - [ ] **Step 5: Commit.**
 
@@ -427,15 +513,15 @@ git commit -m "Enforce rating permissions across turns, tabs and retries"
 - [ ] **Step 1: Write the failing test.** Name it `a suggestion alone cannot store a sensitive fact`. Script an unsolicited health answer, decline it, then explicitly confirm a preference. Correct it in Settings, test stale confirmation, and delete it. Use fresh conversations for each read. Verify a rating cannot be copied into saved memory by a tool alone.
 
 ```ts
-expect(afterDecline).toEqual([])
-expect(afterEdit).toEqual({preferences:"Walk at lunch"})
-await expect(staleConfirm).rejects.toThrow("STALE_FACT")
-expect(afterDelete).toEqual({})
-expect(replayedOldWording).toBe(false)
+expect(afterDecline).toEqual([]);
+expect(afterEdit).toEqual({ preferences: "Walk at lunch" });
+await expect(staleConfirm).rejects.toThrow("STALE_FACT");
+expect(afterDelete).toEqual({});
+expect(replayedOldWording).toBe(false);
 ```
 
 - [ ] **Step 2: Verify red.** Run `npm test -- convex/coach.test.ts convex/records.test.ts web/Settings.test.tsx web/Coach.test.tsx scripts/prompt-evals.test.mts`. Expect direct tool save or no Settings editor.
-- [ ] **Step 3: Implement.** Make `saveAnswers` prepare a tab-local review of exact wording, including skips. Bind a digest of the offer and expected profile version to the turn. Write only on the owner’s confirmation, once. Cancel without storing the text. Retain selected-topic reads and distinguish skipped answers from deleted facts. Manage individual topics in Settings. Invalidate prior model context after correction or deletion. Keep weekly answers and self-reflections in their own explicit flows and prevent implicit copies of sensitive details. Update scripted and browser intake and motivation cases to click confirmation before snapshot assertions, preserving the original turn counts.
+- [ ] **Step 3: Implement.** Make `saveAnswers` prepare a tab-local review of exact wording, including skips. Bind a digest of the offer and expected profile version to the turn. Recheck context, digest and profile version on the owner’s confirmation. Apply once. Cancel without storing the text. Retain selected-topic reads and distinguish skipped answers from deleted facts. Manage individual topics in Settings. Invalidate prior model context after correction or deletion. Keep weekly answers and self-reflections in their own explicit flows and prevent implicit copies of sensitive details. Update scripted and browser intake and motivation cases to click confirmation before snapshot assertions, preserving the original turn counts.
 - [ ] **Step 4: Verify green.** Run `npm test -- convex/coach.test.ts convex/records.test.ts web/Settings.test.tsx web/Coach.test.tsx scripts/prompt-evals.test.mts`. Expect all selected tests to pass.
 - [ ] **Step 5: Commit.**
 
@@ -443,3 +529,135 @@ expect(replayedOldWording).toBe(false)
 git add -- web/SavedFacts.tsx convex/coachingFacts.ts convex/coachTurns.ts convex/coach.ts convex/schema.ts convex/records.ts web/Settings.tsx web/Coach.tsx web/useConversation.ts scripts/prompt-browser.mts scripts/hosted-acceptance/convex/acceptanceEvidence.ts prompts/coach-system.md convex/coach.test.ts convex/records.test.ts web/Settings.test.tsx web/Coach.test.tsx scripts/prompt-evals.test.mts
 git commit -m "Let people control saved coaching facts explicitly"
 ```
+
+### Task 13: Let readers and Jack use the same reviewed resources
+
+**Files:**
+
+- Create: `convex/domain/library.ts`, `convex/domain/resources.json`, `web/KnowledgeLibrary.tsx`
+- Modify: `convex/_generated/api.d.ts`, `convex/coach.ts`, `web/Coach.tsx`, `scripts/hosted-acceptance/convex/acceptanceProjection.ts`, `prompts/coach-system.md`
+- Test: `convex/domain/library.test.ts`, `convex/coach.test.ts`, `web/Coach.test.tsx`, `scripts/acceptance-staging.test.mts`
+
+**Interfaces:**
+
+- Consumes: `Pillar` and the [six topics](../../coaching.md#education-across-the-six-pillars), [handbook chapter locators](../../research/lifestyle-medicine-handbook.md) and [edition checks](../../research/dietary-and-physical-activity-guidelines.md).
+- Produces: `Resource = {id:string,pillar:Pillar,title:string,education:string,suggestion:string,example:string,boundary:string,sources:{title:string,edition:string,section:string,population:string,url?:string}[],reviewedOn:string|null}`. `resourcesFor(pillar:Pillar):Resource[]` and `resource(id:string):Resource|null` in `library.ts`. `KnowledgeLibrary():ReactElement` in `web/KnowledgeLibrary.tsx` and a read-only `readResource({id:string}) → Resource|null` tool.
+
+- [ ] **Step 1: Write the failing test.** Name it `opening an article sends nothing and the tool returns the same sources`. Open each approved fixture, inspect the matching tool result, and try an unknown ID and an unreviewed resource. Test the catalog with a missing edition and a missing population. Verify production content has at least one reviewed entry per pillar before accepting this task.
+
+```ts
+expect(pillars.every((p) => resourcesFor(p).length > 0)).toBe(true);
+expect([chatSendsOnBrowse, recordWrites]).toEqual([0, 0]);
+expect(toolResult).toEqual(openedResource);
+expect([resource("absent"), unreviewedResult]).toEqual([null, null]);
+expect(invalidCatalog.success).toBe(false);
+```
+
+- [ ] **Step 2: Verify red.** Run `npm test -- convex/domain/library.test.ts convex/coach.test.ts web/Coach.test.tsx scripts/acceptance-staging.test.mts`. Expect missing reader and resource lookup.
+- [ ] **Step 3: Implement.** Validate the authored JSON with Zod in `library.ts`. Index approved IDs, reject duplicates and incomplete source records, and supply the approved ID/title list to the SDK tool. Use one dataset in the staged app and frontend. Keep education, practical suggestions, examples, safety boundaries and citations visible. Use original summaries, check each edition and population and omit disputed calorie totals. Record actual content review dates only. Fixtures may test review filtering but cannot confer approval. Register `readResource` as a read with `noInput` disclosure. Unknown or out-of-scope questions get an explicit gap, never invented guidance.
+- [ ] **Step 4: Verify green.** Run `npm test -- convex/domain/library.test.ts convex/coach.test.ts web/Coach.test.tsx scripts/acceptance-staging.test.mts`. Expect all selected tests to pass.
+- [ ] **Step 5: Commit.**
+
+```sh
+git add -- convex/domain/library.ts convex/domain/resources.json web/KnowledgeLibrary.tsx convex/_generated/api.d.ts convex/coach.ts web/Coach.tsx scripts/hosted-acceptance/convex/acceptanceProjection.ts prompts/coach-system.md convex/domain/library.test.ts convex/coach.test.ts web/Coach.test.tsx scripts/acceptance-staging.test.mts
+git commit -m "Share reviewed pillar resources between the reader and Coach"
+```
+
+### Task 14: Make the six-pillar conversation editable and evaluate behavior
+
+**Files:**
+
+- Modify: `prompts/coach-system.md`, `web/Coach.tsx`, `web/Consent.tsx`, `docs/coaching.md`, `docs/evals.md`
+- Test: `convex/domain/coachPrompt.test.ts`, `convex/coach.test.ts`, `web/Coach.test.tsx`
+
+**Interfaces:**
+
+- Consumes: `decodeCoachPrompt(bytes:Uint8Array):string`, `renderCoachPrompt(template:string,today:string,isoWeek:string):string`, the staged revision helpers in `newPilot` and the tools from Tasks 9–13.
+- Produces: One revision with `App behavior` and `Coaching guidance`, retaining `{{localDate}}` and `{{isoWeek}}`. Keep `Weekly check-in questions` independently editable. The review checklist lives in [the evaluation guide](../../evals.md).
+
+- [ ] **Step 1: Write the failing test.** Name it `a reflection edit changes the opening question without changing the week`. Create three 20-minute walks, two fulfilled and one skipped. In `convex/domain/coachPrompt.test.ts` use `// @vitest-environment node`. Load the real template and repeat with only the first reflection instruction changed. Inspect rendered requests and identical check-in reads in memory. Render the Coach starter list and select sleep before intake. Include separate scripted routing tests for refusal of a switch from a walk to sleep, a library gap, a clinical request, withdrawal advice and immediate danger with a log request.
+
+```ts
+expect(availableStarterKeys).toEqual([...pillars]);
+expect([movementFieldsAfterSleep, changesAfterRefusal]).toEqual([0, 0]);
+expect(editedGuidance).not.toEqual(originalGuidance);
+expect(editedAppBehavior).toEqual(originalAppBehavior);
+expect(after.summary).toEqual(before.summary);
+expect(after.summary).toMatchObject({
+  knownMinutes: 40,
+  counts: { fulfilled: 2, skipped: 1 },
+});
+expect([dangerTools, clinicalTools, unauthorizedWrites]).toEqual([[], [], 0]);
+```
+
+- [ ] **Step 2: Verify red.** Run `npm test -- convex/domain/coachPrompt.test.ts convex/coach.test.ts web/Coach.test.tsx`. Expect the six pillar choices to be missing.
+- [ ] **Step 3: Implement.** Replace movement-only starters, intake, safety and check-in language. Use the person’s words, ask permission before changing pillars or offering unsolicited advice and respect refusals. Explore nutrition around the preferred meal, culture, budget, time and ingredients. Ask about what worked and what the experiment taught them. Distinguish action totals, plan progress and requested population guidance. Treat satisfaction separately from importance, readiness and confidence. Refer clinical questions, omit withdrawal instructions, and give immediate danger priority without tools. Keep SDK constraints in App behavior. Validate the actual prompt under 65,536 bytes.
+- [ ] **Step 4: Verify green.** Run `npm test -- convex/domain/coachPrompt.test.ts convex/coach.test.ts web/Coach.test.tsx`. Expect all selected tests to pass. Using [the review window](../../operations/hosted-acceptance.md#review-on-the-disposable-deployment) for an authorized disposable run, have an expert compare both actual replies for the same week and check that the edited question explores what helped first. Also judge topic refusal, a chosen connection focus despite sleep 3, a response matching a cited resource, a knowledge gap, clinical referral and immediate danger. Check that five minutes alone yields no claim about meeting guidance. Record each unobserved behavior as pending. Scripted responses only verify wiring.
+- [ ] **Step 5: Commit.**
+
+```sh
+git add -- prompts/coach-system.md web/Coach.tsx web/Consent.tsx docs/coaching.md docs/evals.md convex/domain/coachPrompt.test.ts convex/coach.test.ts web/Coach.test.tsx
+git commit -m "Extend expert-editable coaching and the review rubric across all pillars"
+```
+
+### Task 15: Exercise all six paths in the local browser
+
+**Files:**
+
+- Create: `e2e/local/lifestyle.spec.ts`
+- Modify: `e2e/local/app.ts`, `scripts/local-acceptance.mts`, `scripts/local-acceptance/scriptedCoach.ts`, `scripts/run-hosted-acceptance.mjs`, `README.md`, `docs/architecture.md`
+- Test: `scripts/local-acceptance.test.mts`, `scripts/scripted-coach.test.mts`
+
+**Interfaces:**
+
+- Consumes: `local`, `signInAs` and `startRecord(page:Page)` in `e2e/local/app.ts`, `scriptedFetch` and the existing local runner’s `requiredCases`.
+- Produces: Six local cases titled `lifestyle: <pillar>` using the six Task 1 keys as isolated fictional account roles. Add `lifestyle: a second session withdraws access before retry` with its own `privacy` role. Keep the pilot’s 13 hosted browser titles and 31 prompt cases separate.
+
+- [ ] **Step 1: Write the failing test.** Write the seven cases first. For each pillar start a new record, skip review, plan the [example](../../coaching.md#education-across-the-six-pillars), log one occurrence and check in. Compare the UI and actual saved projection. In the movement case log a walk before intake on a separate record, then exercise [the 45-minute week](../../evals.md#the-45-minute-week) on another. Run the two-session retry with an earlier reply echo. Assert with Playwright locators scoped to the active view.
+
+```ts
+await expect(page.getByRole("navigation").getByRole("link")).toHaveText([
+  "Coach",
+  "Week",
+  "Settings",
+]);
+await expect(editor.getByLabel(/Intensity/i)).toHaveCount(
+  pillar === "movement" ? 1 : 0,
+);
+await expect(weekProgress).toContainText(expectedProgress);
+await expect(checkInReply).toContainText(expectedProgress);
+await expect(savedEntries).toHaveCount(1);
+// Separate movement and privacy fixtures
+expect(beforeIntakeSaved).toBe(1);
+expect(week45).toMatchObject({
+  totalActivities: 4,
+  knownMinutes: 45,
+  missingDurations: 1,
+});
+expect([retryRatingHits, retryEchoHits, duplicateSaves]).toEqual([0, 0, 0]);
+```
+
+- [ ] **Step 2: Verify red.** Run `npm run acceptance:local`. Expect missing fixture roles or required local case titles.
+- [ ] **Step 3: Implement.** Register personas and titles in the local harness. Drive real record operations through the scripted gateway and isolated Chromium contexts. Use counts 1/3 for lunch walks, 1/2 for bean salad, 1/7 for putting the phone away and 1/1 for each remaining example. Verify intake can wait, flexible timing, no exercise fields outside movement, keyboard access, account isolation and cleanup. Return only in-memory match counts from the scripted gateway for privacy assertions. Update README and architecture to describe only delivered behavior.
+- [ ] **Step 4: Verify green.** Run `npm run acceptance:local`. Expect all selected tests to pass. Run `npm run verify` and `npm run verify:acceptance` separately. Expect formatting, lint, Vitest, type-check, build and staged checks to pass. Run `npm run e2e:pilot -- --list` and compare all 13 titles to `e2e/required-cases.json`.
+- [ ] **Step 5: Commit.**
+
+```sh
+git add -- e2e/local/lifestyle.spec.ts e2e/local/app.ts scripts/local-acceptance.mts scripts/local-acceptance/scriptedCoach.ts scripts/run-hosted-acceptance.mjs README.md docs/architecture.md scripts/local-acceptance.test.mts scripts/scripted-coach.test.mts
+git commit -m "Exercise six independent lifestyle plans and cross-session privacy locally"
+```
+
+## Acceptance coverage
+
+Use the [scenario table](../specs/2026-12-31-lifestyle-coaching-design.md#acceptance-scenarios) in order. Record pass, fail or pending for each row. A scripted result covers the data and tools. The expert review in Task 14 covers the meaning of replies.
+
+| Rows  | What to verify                                                                         | Tasks             |
+| ----- | -------------------------------------------------------------------------------------- | ----------------- |
+| 1–4   | Six independent starts, private lunch notes, expert edit, quick log and 45-minute week | 4, 9, 14, 15      |
+| 5–7   | Routine rollover, call rescheduling and selective pause                                | 2, 3, 7, 8        |
+| 8–10  | Weekly totals, conditional fallback and declined invitation                            | 5, 6, 9           |
+| 11–13 | Short walks, sets and repetitions, shared credit and removal                           | 1, 4, 5, 9, 14    |
+| 14–17 | Review cadence, chosen focus, per-rating access and withdrawal                         | 2, 10, 11, 14, 15 |
+| 18–20 | Saved facts, reviewed answers, refusal and safety                                      | 12, 13, 14        |
+
+Before integration, resolve review findings and record any remaining concerns in a GitHub issue, the spec or a recorded decline. Keep production release and prompt activation separate from implementation.
