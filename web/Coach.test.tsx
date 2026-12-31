@@ -16,6 +16,8 @@ const send = vi.fn(),
   respond = vi.fn(),
   confirm = vi.fn(),
   resume = vi.fn();
+const confirmFacts = vi.fn(),
+  cancelFacts = vi.fn();
 const countReview = vi.fn();
 const createGoal = vi.fn();
 const focusGoal = vi.fn();
@@ -86,17 +88,21 @@ vi.mock("convex/react", () => ({
     }
   },
   useMutation: (fn: Parameters<typeof getFunctionName>[0]) =>
-    getFunctionName(fn) === "coachTurns:confirmActivities"
-      ? confirm
-      : getFunctionName(fn) === "proposals:respond"
-        ? respond
-        : getFunctionName(fn) === "goals:create"
-          ? createGoal
-          : getFunctionName(fn) === "goals:focus"
-            ? focusGoal
-            : getFunctionName(fn) === "goals:change"
-              ? changeGoal
-              : vi.fn(),
+    getFunctionName(fn) === "coachingFacts:confirm"
+      ? confirmFacts
+      : getFunctionName(fn) === "coachingFacts:cancel"
+        ? cancelFacts
+        : getFunctionName(fn) === "coachTurns:confirmActivities"
+          ? confirm
+          : getFunctionName(fn) === "proposals:respond"
+            ? respond
+            : getFunctionName(fn) === "goals:create"
+              ? createGoal
+              : getFunctionName(fn) === "goals:focus"
+                ? focusGoal
+                : getFunctionName(fn) === "goals:change"
+                  ? changeGoal
+                  : vi.fn(),
   usePaginatedQuery: () => ({
     results: [],
     status: "Exhausted",
@@ -2258,6 +2264,7 @@ test("Coach shows the exact goal and names a replacement supporting goal before 
     },
   });
   await submit("Link that goal");
+  expect(container.textContent).toContain("Goal saved.");
   expect(container.querySelector(".proposal")?.textContent).toContain(
     `Supports ${words}`,
   );
@@ -2553,3 +2560,50 @@ test.each(
     }
   },
 );
+
+test("Coach shows exact facts and skips and binds the choice to the reviewed turn", async () => {
+  const factReview = {
+    answers: { health: null, preferences: "Walk outside" },
+    version: 3,
+  };
+  const reply = { text: "Review", receipts: [], factReview };
+  send.mockResolvedValueOnce(reply).mockResolvedValueOnce(reply);
+  await render();
+  await submit();
+  expect(container.textContent).toContain("Skip this topic");
+  expect(container.textContent).toContain("Walk outside");
+  expect(confirmFacts).not.toHaveBeenCalled();
+  await click("Don’t save");
+  expect(cancelFacts).toHaveBeenCalledOnce();
+  expect(container.textContent).not.toContain("Walk outside");
+  await submit("Revisit");
+  const { recordId, conversationId, turnId } = send.mock.calls[1][0];
+  await click("Save coaching facts");
+  expect(confirmFacts).toHaveBeenCalledExactlyOnceWith({
+    recordId,
+    conversationId,
+    turnId,
+    ...factReview,
+  });
+  expect(container.textContent).toContain("Coaching facts saved.");
+});
+
+test("a correction in another tab withdraws the old review and resets the next message", async () => {
+  send
+    .mockResolvedValueOnce({
+      text: "review-sentinel",
+      receipts: [],
+      factReview: { version: 1, answers: { preferences: "previous-sentinel" } },
+    })
+    .mockResolvedValueOnce({ text: "Fresh", receipts: [] });
+  await render();
+  await submit("old-sentinel");
+  expect(container.textContent).toContain("previous-sentinel");
+  await render(1, "r", true, 1);
+  expect(container.textContent).not.toContain("previous-sentinel");
+  expect(container.textContent).not.toContain("Save coaching facts");
+  await submit("Fresh");
+  expect(send.mock.calls[1][0].messages).toEqual([
+    { role: "user", content: "Fresh" },
+  ]);
+});

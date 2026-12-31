@@ -152,6 +152,7 @@ export const snapshot = internalQuery({
       goals: (await recordGoals(ctx, record)).map(
         ({ words, pillar, status }) => ({ words, pillar, status }),
       ),
+      profileVersion: record.profileVersion ?? 0,
       answers: profile?.answers ?? {},
       review: review && { answers: review.answers, complete: review.complete },
       reflections: reflections.map(({ _id: id, date, text, activityId }) => ({

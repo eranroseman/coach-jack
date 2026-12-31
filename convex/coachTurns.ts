@@ -295,6 +295,7 @@ async function retireReview(
 ) {
   await ctx.db.patch("coachTurns", previous._id, {
     current: false,
+    factOffer: undefined,
     reviewSnapshot: undefined,
     continuationDigest: undefined,
     declineReceipts: undefined,
@@ -327,7 +328,8 @@ async function result(ctx: QueryCtx, turn: Doc<"coachTurns">) {
   return {
     receipts: await recover(ctx, turn),
     ...(proposal ? { proposal } : {}),
-    ...(existing && (existing.draftOffered || existing.proposalId)
+    ...(existing &&
+    (existing.draftOffered || existing.proposalId || existing.factOffer)
       ? { preservesReview: true as const }
       : {}),
   };
@@ -372,6 +374,7 @@ export const reserve = internalMutation({
   returns: v.union(
     v.object({
       today: v.string(),
+      profileVersion: v.number(),
       selection: modelSelection,
       reviewVersions: v.optional(reviewVersions),
       answersActivityDate: v.optional(v.literal(true)),
@@ -457,6 +460,7 @@ export const reserve = internalMutation({
     });
     return {
       today,
+      profileVersion: record.profileVersion ?? 0,
       selection,
       prompt,
       ...(previous?.consentVersion === consentVersion &&
@@ -542,6 +546,9 @@ export const finish = internalMutation({
   args: {
     ...turnFields,
     failed: v.boolean(),
+    factOffer: v.optional(
+      v.object({ digest: v.string(), version: v.number() }),
+    ),
     asksActivityDate: v.optional(v.literal(true)),
     reviewVersions: v.optional(reviewVersions),
     continuation: v.optional(v.object(scope)),
@@ -556,6 +563,7 @@ export const finish = internalMutation({
     ctx,
     {
       failed,
+      factOffer,
       asksActivityDate,
       draftOffered,
       continuation,
@@ -586,6 +594,13 @@ export const finish = internalMutation({
       asksActivityDate:
         state === "complete" && current.readOnly ? asksActivityDate : undefined,
       ...(updated ? { reviewSnapshot: updated } : {}),
+      factOffer:
+        state === "complete" &&
+        current.current &&
+        !current.proposalId &&
+        !offered
+          ? factOffer
+          : undefined,
       draftOffered: offered,
       continuationDigest:
         offered && continuation

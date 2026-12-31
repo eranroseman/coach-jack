@@ -1,3 +1,4 @@
+import { SavedFacts } from "./SavedFacts";
 import { LifestyleReview } from "./LifestyleReview";
 import { useConvex, useMutation, useQuery } from "convex/react";
 import { ConvexError } from "convex/values";
@@ -56,6 +57,12 @@ export function Settings({
           consentVersion={consentVersion}
           key={`${record.recordId}-review`}
           {...record}
+        />
+      )}
+      {active && (
+        <SavedFacts
+          key={`${record.recordId}-facts`}
+          recordId={record.recordId}
         />
       )}
       <RecordDeletion

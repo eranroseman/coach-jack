@@ -25,7 +25,11 @@ type DecisionArgs = FunctionArgs<typeof api.proposals.respond>;
 export type DecisionView =
   | { state: "saving" | "failed" | ProposalReceipt["state"] }
   | { state: "uncertain"; retry(): void };
-type Decision = { args: DecisionArgs; state: DecisionView["state"] };
+type Decision = {
+  goal: boolean;
+  args: DecisionArgs;
+  state: DecisionView["state"];
+};
 
 type Request = FunctionArgs<typeof api.coach.sendTurn>;
 type Reply = FunctionReturnType<typeof api.coach.sendTurn>;
@@ -98,6 +102,8 @@ function receiptDetail({
   return { type: type.trim(), date, week, minutes };
 }
 type Conversation = {
+  factReview?: FunctionArgs<typeof api.coachingFacts.confirm>;
+  factStatus?: "saving" | "saved" | "cancelled" | "failed";
   decisions: ReadonlyMap<string, Decision>;
   transcript: TranscriptTurn[];
   context: ContextMessage[];
@@ -249,6 +255,12 @@ function mergeResult(
     chat.read.request.turnId !== source.turnId
   )
     chat = { ...chat, read: undefined };
+  if (
+    !result.preservesReview &&
+    chat.factReview &&
+    chat.factReview.turnId !== source.turnId
+  )
+    chat = { ...chat, factReview: undefined };
   if (turn.reservation === "finished") {
     // Refresh only the matching card so an older snapshot cannot reopen it.
     if (subscription)
@@ -287,6 +299,7 @@ function clearHistory(state: Conversation): Conversation {
   const { review, save, turn } = state;
   return {
     ...state,
+    factReview: undefined,
     context: [],
     reviewSnapshotId: undefined,
     read: undefined,
@@ -317,6 +330,9 @@ export function useConversation(
   conversationId: string,
 ) {
   const convex = useConvex();
+  const confirmFacts = useMutation(api.coachingFacts.confirm);
+  const cancelFacts = useMutation(api.coachingFacts.cancel);
+  const factAttempts = useRef(new WeakSet<object>());
   const respond = useMutation(api.proposals.respond);
   const submittedDecisions = useRef(new WeakSet<object>());
   const confirm = useMutation(api.coachTurns.confirmActivities);
@@ -511,6 +527,10 @@ export function useConversation(
         };
         return {
           ...updated,
+          ...(reply.factReview && {
+            factReview: { ...turnFields(next), ...reply.factReview },
+            factStatus: undefined,
+          }),
           reviewSnapshotId: reply.failed
             ? state.reviewSnapshotId
             : reply.reviewSnapshotId,
@@ -563,7 +583,9 @@ export function useConversation(
     )
       return;
     submittedDecisions.current.add(control);
-    const attempt: Decision = { args, state: "saving" };
+    const goal =
+      previous?.goal ?? chat.proposal?.card.change.kind === "createGoal";
+    const attempt: Decision = { args, goal, state: "saving" };
     setChat((state) => ({
       ...state,
       decisions: new Map(state.decisions).set(turnId, attempt),
@@ -590,6 +612,7 @@ export function useConversation(
             ...state,
             decisions: new Map(state.decisions).set(turnId, {
               args,
+              goal,
               state: outcome,
             }),
           }
@@ -816,7 +839,10 @@ export function useConversation(
     turn?.reservation === "running" || turn?.delivery === "sending";
   const blocked = consentVersion === null || chat.revoked;
   const busy =
-    checkingAccess || savingDraft || (waiting && !stopped && currentContext);
+    checkingAccess ||
+    chat.factStatus === "saving" ||
+    savingDraft ||
+    (waiting && !stopped && currentContext);
   const canRetry =
     !blocked &&
     !savingDraft &&
@@ -867,6 +893,7 @@ export function useConversation(
     };
     setChat((state) => ({
       ...state,
+      factStatus: undefined,
       read: undefined,
       readInterrupted: false,
       transcript: [
@@ -903,7 +930,43 @@ export function useConversation(
     );
   }
 
+  async function decideFacts(save: boolean) {
+    const review = chat.factReview;
+    if (
+      !review ||
+      busy ||
+      blocked ||
+      !currentContext ||
+      factAttempts.current.has(review)
+    )
+      return;
+    factAttempts.current.add(review);
+    setChat((state) => ({ ...state, factStatus: "saving" }));
+    let status: Conversation["factStatus"] = save ? "saved" : "cancelled";
+    try {
+      if (save) await confirmFacts(review);
+      else {
+        const { recordId, conversationId, turnId } = review;
+        await cancelFacts({ recordId, conversationId, turnId });
+      }
+    } catch (error) {
+      if (error instanceof ConvexError && revoked(error.data)) {
+        setChat({ ...empty, revoked: true });
+        return;
+      }
+      status = "failed";
+    }
+    setChat((state) =>
+      state.factStatus === "saving"
+        ? { ...state, factReview: undefined, factStatus: status }
+        : state,
+    );
+  }
   return {
+    factReview: currentContext ? chat.factReview : undefined,
+    factStatus: chat.factStatus,
+    decideFacts,
+    goalDecision: (turnId: string) => chat.decisions.get(turnId)?.goal,
     draft: review?.draft,
     draftTurnId: savingRequest?.turnId ?? review?.request.turnId,
     draftLocked,

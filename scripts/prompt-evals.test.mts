@@ -1707,3 +1707,27 @@ test("goal lookups and weekly drafts disclose only approved calendar fields", ()
   expect(matchesRoute([grant, end], { required: [] })).toBe(false);
   expect(matchesRoute([grant, offer, end], correction)).toBe(false);
 });
+
+test("profile turns need one approved save and a matching tool call", () => {
+  const call = {
+    ordinal: 1,
+    responseId: "offer",
+    finish: "tool-calls" as const,
+    tools: [{ name: "saveAnswers" as const, code: "ok" as const, dates: [] }],
+  };
+  const turn: PromptObservation = {
+    ...danger(1),
+    caseId: "corrected-motivation",
+    steps: [call, { ...projectStep(step), ordinal: 2 }],
+    assertions: [true],
+    facts: { route: { required: ["saveAnswers"] }, factsReviewed: true },
+  };
+  expect(evaluateDeterministic(turn)).toBe("passed");
+  expect(evaluateDeterministic({ ...turn, writes: 0 })).toBe("failed");
+  expect(
+    evaluateDeterministic({
+      ...turn,
+      facts: { ...turn.facts, factsReviewed: false },
+    }),
+  ).toBe("failed");
+});

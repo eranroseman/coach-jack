@@ -15,6 +15,7 @@ const saved = {
 const preferences = vi.fn((args: Record<string, never> | "skip") =>
   args === "skip" ? undefined : saved,
 );
+const editFact = vi.fn();
 const update = vi.fn();
 let sharing = { kind: "remember" };
 const query = vi.fn();
@@ -24,31 +25,35 @@ vi.mock("convex/react", () => ({
     query: Parameters<typeof getFunctionName>[0],
     args: Parameters<typeof preferences>[0],
   ) =>
-    getFunctionName(query) === "reminders:preferences"
-      ? preferences(args)
-      : getFunctionName(query) === "lifestyleReviews:history"
-        ? {
-            due: false,
-            reviews: [
-              {
-                date: "2026-12-20",
-                ratings: [
-                  {
-                    id: "rating",
-                    pillar: "sleep",
-                    version: 1,
-                    value: 3,
-                    sharing,
-                  },
-                ],
-              },
-            ],
-          }
-        : null,
+    getFunctionName(query) === "coachingFacts:list"
+      ? [{ topic: "preferences", words: "Morning", version: 3 }]
+      : getFunctionName(query) === "reminders:preferences"
+        ? preferences(args)
+        : getFunctionName(query) === "lifestyleReviews:history"
+          ? {
+              due: false,
+              reviews: [
+                {
+                  date: "2026-12-20",
+                  ratings: [
+                    {
+                      id: "rating",
+                      pillar: "sleep",
+                      version: 1,
+                      value: 3,
+                      sharing,
+                    },
+                  ],
+                },
+              ],
+            }
+          : null,
   useMutation: (mutation: Parameters<typeof getFunctionName>[0]) =>
-    getFunctionName(mutation) === "records:confirmDeletion"
-      ? confirmDeletion
-      : update,
+    getFunctionName(mutation) === "coachingFacts:edit"
+      ? editFact
+      : getFunctionName(mutation) === "records:confirmDeletion"
+        ? confirmDeletion
+        : update,
   useConvex: () => ({ query }),
 }));
 
@@ -334,6 +339,47 @@ test("Settings shows dated sparse ratings and sends versioned corrections and de
   } finally {
     sharing = { kind: "remember" };
     await act(async () => root.unmount());
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});
+
+test("Settings corrects and deletes one saved fact at its displayed version", async () => {
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const click = (text: string) =>
+    act(async () =>
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent === text)!
+        .click(),
+    );
+  try {
+    await act(async () => root.render(<Settings record={record} />));
+    await click("Edit preferences");
+    const input = container.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )!.set!.call(input, "Walk at lunch");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("Save changes");
+    const args = {
+      recordId: record.recordId,
+      topic: "preferences",
+      version: 3,
+    };
+    expect(editFact).toHaveBeenCalledExactlyOnceWith({
+      ...args,
+      words: "Walk at lunch",
+    });
+    await click("Delete preferences");
+    expect(editFact).toHaveBeenLastCalledWith({ ...args, words: null });
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
   }
 });

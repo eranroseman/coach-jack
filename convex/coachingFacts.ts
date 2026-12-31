@@ -4,13 +4,27 @@ import { reflectionsForWeek } from "./reflections";
 import { ConvexError, v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import {
+  mutation,
+  query,
+  type MutationCtx,
   internalMutation,
   internalQuery,
   type QueryCtx,
 } from "./_generated/server";
-import { reading, running } from "./turnAccess";
+import {
+  reading,
+  running,
+  findTurn,
+  requireContext,
+  type Turn,
+} from "./turnAccess";
 import { validateLocalDate, weekBounds } from "./domain/calendar";
-import { recordChanged, type RecordId } from "./records";
+import {
+  requireActiveRecord,
+  requireConsent,
+  recordChanged,
+  type RecordId,
+} from "./records";
 import { recordGoals } from "./goals";
 import { goalFields, answers, turnFields } from "./schema";
 import { checkInValidator, readCheckIn } from "./weekly";
@@ -116,23 +130,139 @@ export const readAnswers = internalQuery({
   },
 });
 
-export const saveAnswers = internalMutation({
-  args: { ...turnFields, answers },
-  returns: v.literal("saved"),
-  handler: async (ctx, { answers, ...turn }) => {
-    const { record } = await running(ctx, turn);
+export const factReview = v.object({ answers, version: v.number() });
+export type FactReview = Infer<typeof factReview>;
+const fact = v.object({
+  topic: v.string(),
+  words: v.string(),
+  version: v.number(),
+});
+export type Fact = Infer<typeof fact>;
+
+export async function factDigest(
+  { recordId, conversationId, turnId }: Turn,
+  { version, answers }: FactReview,
+) {
+  const entries = Object.keys(answers)
+    .sort()
+    .map((key) => [key, answers[key]]);
+  const bytes = new TextEncoder().encode(
+    JSON.stringify([recordId, conversationId, turnId, version, entries]),
+  );
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+export const list = query({
+  args: { recordId: v.id("records") },
+  returns: v.array(fact),
+  handler: async (ctx, { recordId }) => {
+    const record = await requireActiveRecord(ctx, recordId);
+    const saved = await profile(ctx, recordId);
+    return profileTopics.flatMap((topic) => {
+      const words = saved?.answers[topic];
+      return typeof words === "string"
+        ? [{ topic, words, version: record.profileVersion ?? 0 }]
+        : [];
+    });
+  },
+});
+
+// Keep the version on the record so deleting the last answer cannot reset it.
+async function writeProfile(
+  ctx: MutationCtx,
+  record: Doc<"records">,
+  saved: Doc<"profiles"> | null,
+  answers: FactReview["answers"],
+  correction: boolean,
+) {
+  const empty = !Object.keys(answers).length;
+  if (saved && empty) await ctx.db.delete("profiles", saved._id);
+  else if (saved) await ctx.db.patch("profiles", saved._id, { answers });
+  else await ctx.db.insert("profiles", { recordId: record._id, answers });
+  await recordChanged(ctx, record, {
+    kind: "profile",
+    delta: empty ? -1 : saved ? 0 : 1,
+    correction,
+  });
+}
+
+export const edit = mutation({
+  args: {
+    recordId: v.id("records"),
+    topic: v.string(),
+    words: v.nullable(v.string()),
+    version: v.number(),
+  },
+  returns: v.null(),
+  handler: async (ctx, { recordId, topic, words, version }) => {
+    const record = await requireActiveRecord(ctx, recordId);
+    validate({ [topic]: words }, profileTopics);
+    const saved = await profile(ctx, recordId);
+    if (
+      version !== record.profileVersion ||
+      !saved ||
+      typeof saved.answers[topic] !== "string"
+    )
+      throw new ConvexError("STALE_FACT");
+    if (saved.answers[topic] === words) return null;
+    const answers = { ...saved.answers };
+    if (words === null) delete answers[topic];
+    else answers[topic] = words;
+    await writeProfile(ctx, record, saved, answers, true);
+    return null;
+  },
+});
+
+export const cancel = mutation({
+  args: turnFields,
+  returns: v.null(),
+  handler: async (ctx, turn) => {
+    await requireActiveRecord(ctx, turn.recordId);
+    const current = await findTurn(ctx, turn);
+    if (current?.factOffer)
+      await ctx.db.patch("coachTurns", current._id, { factOffer: undefined });
+    return null;
+  },
+});
+
+export const confirm = mutation({
+  args: { ...turnFields, ...factReview.fields },
+  returns: v.null(),
+  handler: async (ctx, { answers, version, ...turn }) => {
+    const record = await requireActiveRecord(ctx, turn.recordId);
+    const current = await findTurn(ctx, turn);
+    if (
+      !current?.current ||
+      current.state !== "complete" ||
+      current.factOffer?.version !== version ||
+      version !== (record.profileVersion ?? 0) ||
+      current.factOffer.digest !==
+        (await factDigest(turn, { answers, version }))
+    )
+      throw new ConvexError("STALE_FACT");
+    requireContext(record, current.contextVersion);
+    requireConsent(record, current.consentVersion);
     validate(answers, profileTopics);
     if (!Object.keys(answers).length) throw new ConvexError("EMPTY_ANSWERS");
-    const saved = await profile(ctx, record._id);
-    if (saved && answersUnchanged(saved.answers, answers))
-      return "saved" as const;
-    if (saved)
-      await ctx.db.patch("profiles", saved._id, {
-        answers: { ...saved.answers, ...answers },
-      });
-    else await ctx.db.insert("profiles", { recordId: record._id, answers });
-    await recordChanged(ctx, record, { kind: "coachingFact", added: !saved });
-    return "saved" as const;
+    const saved = await profile(ctx, turn.recordId);
+    await ctx.db.patch("coachTurns", current._id, { factOffer: undefined });
+    if (saved && answersUnchanged(saved.answers, answers)) return null;
+    const correction = Object.entries(answers).some(
+      ([topic, value]) =>
+        typeof saved?.answers[topic] === "string" &&
+        saved.answers[topic] !== value,
+    );
+    await writeProfile(
+      ctx,
+      record,
+      saved,
+      { ...saved?.answers, ...answers },
+      correction,
+    );
+    return null;
   },
 });
 

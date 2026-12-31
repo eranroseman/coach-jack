@@ -344,6 +344,9 @@ export default defineSchema({
     reviewSnapshot: v.optional(
       v.object({ id: v.string(), versions: reviewVersions }),
     ),
+    factOffer: v.optional(
+      v.object({ digest: v.string(), version: v.number() }),
+    ),
     continuationDigest: v.optional(v.string()),
     draftOffered: v.optional(v.literal(true)),
     activityIds: v.optional(v.array(v.id("activities"))),
@@ -389,6 +392,7 @@ export default defineSchema({
     reminders: v.optional(v.object(reminderFields)),
     firstWeeklyWeek: v.optional(v.string()),
     nextDue: v.optional(v.number()),
+    profileVersion: v.optional(v.number()),
     coachingFactCount: v.optional(v.number()),
     proposalCount: v.optional(v.number()),
     weeklyPlanCount: v.optional(v.number()),

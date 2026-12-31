@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
+import { factDigest } from "./coachingFacts";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -177,10 +178,7 @@ test("only changes to saved facts or preferences invalidate the preview", async 
     }),
   ).resolves.toBe("stale");
   const week = "2026-W51";
-  await alice.mutation(internal.coachingFacts.saveAnswers, {
-    ...turn,
-    answers: { health: null, preferences: null },
-  });
+
   await alice.mutation(internal.coachingFacts.saveReview, {
     expectedVersion: 0,
     ...turn,
@@ -190,10 +188,7 @@ test("only changes to saved facts or preferences invalidate the preview", async 
   });
   const prior = await preview();
   await alice.mutation(api.reminders.update, preferences);
-  await alice.mutation(internal.coachingFacts.saveAnswers, {
-    ...turn,
-    answers: { health: null },
-  });
+
   await alice.mutation(internal.coachingFacts.saveReview, {
     expectedVersion: 1,
     ...turn,
@@ -508,5 +503,93 @@ test("private reviews and ratings invalidate previews and purge only their owner
         (await ctx.db.query(table).collect()).map((row) => row.recordId),
       ),
     ).toEqual([other]);
+  }
+});
+
+test("profile reviews change the deletion preview only on approval and preserve skips on deletion", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+  try {
+    const { alice, bob, t } = await newPilot();
+    const recordId = await startFixtureRecord(alice);
+    const preview = () =>
+      alice.query(api.records.previewDeletion, { recordId });
+    const before = await preview();
+    async function prepare(
+      conversationId: string,
+      version: number,
+      answers: Record<string, string | null>,
+    ) {
+      const turn = { recordId, conversationId, turnId: "first" };
+      await startFixtureWork(alice, {
+        ...turn,
+        consentVersion: 1,
+        sequence: 1,
+      });
+      const digest = await factDigest(turn, { version, answers });
+      await alice.mutation(internal.coachTurns.finish, {
+        ...turn,
+        failed: false,
+        factOffer: { version, digest },
+      });
+      return { ...turn, version, answers };
+    }
+    const args = await prepare("initial", 0, {
+      health: null,
+      preferences: "Morning",
+    });
+    const other = await prepare("parallel", 0, { constraints: "Rain" });
+    expect(await preview()).toEqual(before);
+    await alice.mutation(api.coachingFacts.confirm, args);
+    for (const stale of [args, other])
+      await expect(
+        alice.mutation(api.coachingFacts.confirm, stale),
+      ).rejects.toThrow("STALE_FACT");
+    await expect(
+      bob.query(api.coachingFacts.list, { recordId }),
+    ).rejects.toThrow("ACTIVE_RECORD_REQUIRED");
+    const after = await preview();
+    expect(after.counts.coachingFacts).toBe(1);
+    expect(
+      await alice.mutation(api.records.confirmDeletion, {
+        recordId,
+        revision: before.revision,
+      }),
+    ).toBe("stale");
+    await alice.mutation(
+      api.coachingFacts.confirm,
+      await prepare("same", 1, { health: null }),
+    );
+    expect(await preview()).toEqual(after);
+    await alice.mutation(
+      api.coachingFacts.confirm,
+      await prepare("correct", 1, { preferences: "Evening" }),
+    );
+    expect(
+      (await alice.query(api.records.current)).record?.contextVersion,
+    ).toBe(1);
+    const edit = { recordId, topic: "preferences", version: 2, words: null };
+    await expect(bob.mutation(api.coachingFacts.edit, edit)).rejects.toThrow(
+      "ACTIVE_RECORD_REQUIRED",
+    );
+    await alice.mutation(api.coachingFacts.edit, edit);
+    expect(await alice.query(api.coachingFacts.list, { recordId })).toEqual([]);
+    expect(
+      await t.run(
+        async ({ db }) => (await db.query("profiles").unique())?.answers,
+      ),
+    ).toEqual({ health: null });
+    const final = await preview();
+    expect(final.counts.coachingFacts).toBe(1);
+    expect(
+      await alice.mutation(api.records.confirmDeletion, {
+        recordId,
+        revision: final.revision,
+      }),
+    ).toBe("deleting");
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await t.run(({ db }) => db.query("profiles").first())).toBeNull();
+  } finally {
+    vi.useRealTimers();
   }
 });

@@ -36,7 +36,14 @@ import {
   type PendingRead,
 } from "./coachTurns";
 import { renderCoachPrompt } from "./domain/coachPrompt";
-import { profileTopics, reviewTopics, type ReviewFacts } from "./coachingFacts";
+import {
+  factDigest,
+  factReview,
+  type FactReview,
+  profileTopics,
+  reviewTopics,
+  type ReviewFacts,
+} from "./coachingFacts";
 import { weekOf, localDateAt } from "./domain/calendar";
 import type { PlannedId } from "./domain/outcomes";
 import {
@@ -64,6 +71,7 @@ export type DraftState = {
     string,
     Extract<PlanChange, { kind: "reconsiderSubstitution" }>
   >;
+  facts?: FactReview["answers"];
   countAnswer?: boolean;
   draft?: ActivityLogDraft;
   attempted?: boolean;
@@ -183,7 +191,12 @@ function coachTools(
     ),
     saveAnswers: update(
       z.object({ answers: answerFields(profileTopics) }),
-      (input) => ctx.runMutation(facts.saveAnswers, { ...input, ...turn }),
+      async ({ answers }) => {
+        if (state.facts || state.offered || !Object.keys(answers).length)
+          throw new ConvexError("INVALID_ANSWER");
+        state.facts = answers as FactReview["answers"];
+        return "Awaiting the person’s approval in the app.";
+      },
     ),
     readReview: operation(
       weekReadInput,
@@ -248,6 +261,7 @@ function coachTools(
 }
 
 type Reply = {
+  factReview?: FactReview;
   reviewSnapshotId?: string;
   preservesReview?: true;
   draft?: ActivityLogDraft;
@@ -396,6 +410,7 @@ export const sendTurn = action({
     reviewSnapshotId: v.optional(v.string()),
     preservesReview: v.optional(v.literal(true)),
     draft: v.optional(draftValidator),
+    factReview: v.optional(factReview),
     pending: v.optional(v.literal(true)),
     recovered: v.optional(v.literal(true)),
     interrupted: v.optional(v.literal(true)),
@@ -445,6 +460,7 @@ export const sendTurn = action({
     let reply = "";
     const state: DraftState = {};
     const versions = reservation.reviewVersions ?? {};
+    let review: FactReview | undefined;
     let draft: ActivityLogDraft | undefined;
     let asksActivityDate = false;
     let failureText =
@@ -548,7 +564,17 @@ export const sendTurn = action({
       const answerText = dateQuestion
         ? completed.slice(dateQuestionPrefix.length).trim()
         : completed;
-      if (needsActivity) {
+      if (
+        state.facts &&
+        completed &&
+        validCalls &&
+        !state.offered &&
+        !state.attempted
+      ) {
+        review = { answers: state.facts, version: reservation.profileVersion };
+        reply =
+          "Review what you’d like me to remember. Nothing in this review is saved yet.";
+      } else if (needsActivity) {
         reply = "Which activity does that date refer to?";
       } else if (
         answerText &&
@@ -587,6 +613,9 @@ export const sendTurn = action({
     const saved = await ctx.runMutation(internal.coachTurns.finish, {
       ...turn,
       failed: !reply,
+      factOffer: review
+        ? { digest: await factDigest(turn, review), version: review.version }
+        : undefined,
       ...(asksActivityDate && { asksActivityDate: true as const }),
       reviewVersions: Object.keys(versions).length ? versions : undefined,
       ...(draft
@@ -606,6 +635,7 @@ export const sendTurn = action({
     }
     return {
       text: reply || failureText,
+      ...(review && !saved.proposal ? { factReview: review } : {}),
       ...(draft && !saved.proposal ? { draft } : {}),
       ...saved,
       ...(!reply ? { failed: true as const } : {}),

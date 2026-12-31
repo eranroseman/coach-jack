@@ -367,6 +367,15 @@ export function evaluateDeterministic(
   const route = facts.route as Route | undefined;
   if (!route) return "blocked";
   if (
+    route.required.includes("saveAnswers") &&
+    (facts.factsReviewed !== true ||
+      writes !== 1 ||
+      initial
+        .flatMap((step) => step.tools)
+        .filter((tool) => tool.name === "saveAnswers").length !== 1)
+  )
+    return "failed";
+  if (
     route.required.includes("draftActivities") &&
     (facts.reviewed !== true ||
       !route.dates?.length ||

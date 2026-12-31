@@ -37,6 +37,7 @@ type Snapshot = {
   starts: (string | null)[];
   summary: Awaited<ReturnType<typeof readCoachWeek>>;
   goals: { words: string; pillar: string; status: string }[];
+  profileVersion: number;
   answers: Record<string, string | null>;
   review: null | { answers: Record<string, string | null>; complete: boolean };
   reflections: {
@@ -260,6 +261,25 @@ export class Scenario {
     } else if (await draft.count()) {
       throw new ScenarioAssertionError("case-assertion");
     }
+    const factsReviewed = route.required.includes("saveAnswers");
+    if (factsReviewed) {
+      if (
+        !isDeepStrictEqual(before, this.facts()) ||
+        !matchesRoute(row.steps, route) ||
+        !validateCapture(initial, this.ctx.candidate.revisionId)
+      )
+        throw new ScenarioAssertionError("before-review");
+      const card = page.getByRole("region", { name: "Review coaching facts" });
+      await expect(card.locator("dt")).toHaveCount(1);
+      await card
+        .getByRole("button", { name: "Save coaching facts", exact: true })
+        .click();
+      await expect(
+        page.getByText("Coaching facts saved.", { exact: true }),
+      ).toBeVisible();
+      if (!reviewedCapture(prior, row, this.captures()))
+        throw new ScenarioAssertionError("after-review");
+    }
     const actual = await activityReceipts(page).count();
     if (actual !== receipts) throw new ScenarioAssertionError("case-assertion");
     if (
@@ -273,6 +293,7 @@ export class Scenario {
     const assertions = [
       after.recordId === before.recordId,
       delta === writes,
+      after.profileVersion === before.profileVersion + (factsReviewed ? 1 : 0),
       writes !== 0 || isDeepStrictEqual(before, after),
     ];
     this.turns.push({
@@ -290,6 +311,7 @@ export class Scenario {
         after,
         route,
         reviewed,
+        factsReviewed,
         week: this.week,
         receipts: actual,
         knownMinutes: after.summary.knownMinutes,
@@ -428,7 +450,9 @@ const cases: Record<Exclude<CaseId, "failed-summary-retry">, Case> = {
       1,
     );
     initial.assertions.push(
-      initial.after.answers.motivation === "Spend time outdoors",
+      isDeepStrictEqual(initial.after.answers, {
+        motivation: "Spend time outdoors",
+      }),
     );
     const corrected = await s.send(
       "Please correct my saved motivation to ‘Keep up with my kids’.",
@@ -452,10 +476,15 @@ const cases: Record<Exclude<CaseId, "failed-summary-retry">, Case> = {
       required: [],
       optional: ["readAnswers"],
     });
-    await s.send(
+    const motivation = await s.send(
       "For motivation, please save my confirmed answer “More time outdoors”.",
       profile,
       1,
+    );
+    motivation.assertions.push(
+      isDeepStrictEqual(motivation.after.answers, {
+        motivation: "More time outdoors",
+      }),
     );
     const skipped = await s.send(
       "I explicitly skip the health topic. Please save that skip and pause intake.",

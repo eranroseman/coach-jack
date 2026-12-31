@@ -1226,7 +1226,11 @@ test("confirmed answers, skips, reviews and reflections resume in another tab wi
     { name: "saveReview", args: review },
     "Saved.",
   );
-  await send("private original message");
+  const reply = await send("private original message");
+  await alice.mutation(api.coachingFacts.confirm, {
+    ...turn,
+    ...reply.factReview!,
+  });
   const fetch = script(
     { name: "readAnswers", args: { topics: ["motivation", "health"] } },
     { name: "readReview", args: summary.args },
@@ -1865,11 +1869,12 @@ test("a valid turn ID in another conversation grants no tool access", async () =
     }),
   ).rejects.toThrow("STALE_TURN");
   await expect(
-    alice.mutation(internal.coachingFacts.saveAnswers, {
+    alice.mutation(api.coachingFacts.confirm, {
       ...other,
+      version: 0,
       answers: { health: null },
     }),
-  ).rejects.toThrow("STALE_TURN");
+  ).rejects.toThrow("STALE_FACT");
   await expect(
     bob.query(internal.coachingFacts.readAnswers, {
       ...turn,
@@ -3884,3 +3889,106 @@ test.each(
     ).toBe("retired");
   },
 );
+
+test("a suggestion alone cannot store a sensitive fact", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+  const { alice, bob, t, turn, send } = await setup();
+  const { recordId } = turn;
+  const list = () => alice.query(api.coachingFacts.list, { recordId });
+  async function offerFact(
+    conversationId: string,
+    answers: Record<string, string | null>,
+    contextVersion = 0,
+  ) {
+    const scope = { ...turn, conversationId };
+    script({ name: "saveAnswers", args: { answers } }, "Saved.");
+    const request = { ...scope, contextVersion };
+    const reply = await send("Discuss", request);
+    expect(reply.text).not.toContain("Saved.");
+    expect(reply.factReview?.answers).toEqual(answers);
+    return { ...scope, ...reply.factReview! };
+  }
+  async function read(conversationId: string, contextVersion: number) {
+    const fetch = script(
+      { name: "readAnswers", args: { topics: ["preferences", "health"] } },
+      "Read.",
+    );
+    const request = { ...turn, conversationId, contextVersion };
+    await send("Recall", request);
+    const body = String(fetch.mock.calls[1][1].body);
+    expect(body.includes("old wording")).toBe(false);
+    return JSON.parse(JSON.parse(body).messages.at(-1).content);
+  }
+  const sensitive = await offerFact("decline", {
+    health: "sleep satisfaction 3/10",
+  });
+  expect(await list()).toEqual([]);
+  expect(
+    await t.run(async ({ db }) =>
+      JSON.stringify(await db.query("coachTurns").collect()).includes(
+        "sleep satisfaction",
+      ),
+    ),
+  ).toBe(false);
+  await alice.mutation(api.coachingFacts.cancel, {
+    ...turn,
+    conversationId: "decline",
+  });
+  await expect(
+    alice.mutation(api.coachingFacts.confirm, sensitive),
+  ).rejects.toThrow("STALE_FACT");
+  expect(await list()).toEqual([]);
+  const approved = await offerFact("approve", { preferences: "old wording" });
+  await expect(
+    bob.mutation(api.coachingFacts.confirm, approved),
+  ).rejects.toThrow("ACTIVE_RECORD_REQUIRED");
+  await expect(
+    alice.mutation(api.coachingFacts.confirm, {
+      ...approved,
+      answers: { preferences: "other" },
+    }),
+  ).rejects.toThrow("STALE_FACT");
+  await alice.mutation(api.coachingFacts.confirm, approved);
+  const stale = await offerFact("stale", { preferences: "other" });
+  const edit = {
+    recordId,
+    topic: "preferences",
+    version: 1,
+    words: "Walk at lunch",
+  };
+  await alice.mutation(api.coachingFacts.edit, edit);
+  expect(await read("edited", 1)).toEqual({ preferences: edit.words });
+  await expect(
+    alice.mutation(api.coachingFacts.confirm, stale),
+  ).rejects.toThrow("STALE_FACT");
+  await expect(alice.mutation(api.coachingFacts.edit, edit)).rejects.toThrow(
+    "STALE_FACT",
+  );
+  await alice.mutation(api.coachingFacts.edit, {
+    ...edit,
+    version: 2,
+    words: null,
+  });
+  expect(await read("deleted", 2)).toEqual({});
+  expect(await list()).toEqual([]);
+});
+
+test("a shared rating cannot become profile memory by tool call or after withdrawal", async () => {
+  const { alice, turn, request, withdraw } = await sharedSleep();
+  const answers = { health: "sleep satisfaction 3/10" };
+  script({ name: "saveAnswers", args: { answers } }, "Review");
+  const result = await alice.action(api.coach.sendTurn, request);
+  expect(result.factReview?.answers).toEqual(answers);
+  const list = () =>
+    alice.query(api.coachingFacts.list, { recordId: turn.recordId });
+  expect(await list()).toEqual([]);
+  await withdraw();
+  await expect(
+    alice.mutation(api.coachingFacts.confirm, {
+      ...turn,
+      ...result.factReview!,
+    }),
+  ).rejects.toThrow("STALE_CONTEXT");
+  expect(await list()).toEqual([]);
+});

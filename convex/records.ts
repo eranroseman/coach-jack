@@ -65,6 +65,7 @@ type RecordChange =
   | { kind: "goalCreated" }
   | { kind: "focusChanged" | "goalChanged"; focusId: Id<"goals"> | null }
   | { kind: "activityLogged" | "activityCorrected" | "activityRemoved" }
+  | { kind: "profile"; delta: number; correction: boolean }
   | { kind: "coachingFact"; added: boolean }
   | { kind: "reflectionRemoved" }
   | { kind: "proposalOffered" | "substitutionDecision" }
@@ -109,6 +110,11 @@ export async function recordChanged(
         (record.completedActivityCount ?? 0) +
           (change.kind === "activityLogged" ? 1 : -1),
       );
+      break;
+    case "profile":
+      patch.profileVersion = (record.profileVersion ?? 0) + 1;
+      patch.coachingFactCount = (record.coachingFactCount ?? 0) + change.delta;
+      if (change.correction) patch.contextVersion = record.contextVersion + 1;
       break;
     case "coachingFact":
       if (change.added)

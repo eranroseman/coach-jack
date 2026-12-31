@@ -335,7 +335,12 @@ function Conversation({
                 {entry.reply !== undefined && (
                   <CoachReply reply={entry.reply} continued={entry.continued} />
                 )}
-                {decision && <ProposalDecisionStatus decision={decision} />}
+                {decision && (
+                  <ProposalDecisionStatus
+                    decision={decision}
+                    goal={chat.goalDecision(entry.id)}
+                  />
+                )}
                 {receiptsByTurn
                   .get(entry.id)
                   ?.map(({ activityId, status, detail }) => (
@@ -446,6 +451,52 @@ function Conversation({
           corrected={chat.corrected}
           close={() => setEditing(undefined)}
         />
+      )}
+      {chat.factReview && (
+        <section className="chat-proposal" aria-label="Review coaching facts">
+          <h3>Remember for future conversations?</h3>
+          <p>
+            These answers replace any saved answers for the same topics. A skip
+            records only that you skipped that topic.
+          </p>
+          <dl>
+            {Object.entries(chat.factReview.answers).map(([topic, words]) => (
+              <Fragment key={topic}>
+                <dt>{topic.replaceAll("_", " ")}</dt>
+                <dd
+                  style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+                >
+                  {words ?? "Skip this topic"}
+                </dd>
+              </Fragment>
+            ))}
+          </dl>
+          <button
+            type="button"
+            disabled={chat.busy}
+            onClick={() => void chat.decideFacts(true)}
+          >
+            Save coaching facts
+          </button>
+          <button
+            type="button"
+            disabled={chat.busy}
+            onClick={() => void chat.decideFacts(false)}
+          >
+            Don’t save
+          </button>
+        </section>
+      )}
+      {chat.factStatus === "saved" && (
+        <p role="status">Coaching facts saved.</p>
+      )}
+      {chat.factStatus === "cancelled" && (
+        <p role="status">Coaching facts declined.</p>
+      )}
+      {chat.factStatus === "failed" && (
+        <p role="alert">
+          Couldn’t confirm your choice. Check Saved coaching facts in Settings.
+        </p>
       )}
       {chat.proposal && (
         <div ref={proposalPosition} tabIndex={-1} className="chat-proposal">
@@ -630,8 +681,11 @@ function Conversation({
 function ConversationBoundary({ renewed }: { renewed: boolean }) {
   return (
     <p className="conversation-boundary">
-      {renewed ? "New conversation." : "Rating settings changed."} Earlier
-      messages stay visible here. Coach Jack starts with a fresh chat history.
+      {renewed
+        ? "New conversation."
+        : "Saved facts or rating settings changed."}{" "}
+      Earlier messages stay visible here. Coach Jack starts with a fresh chat
+      history.
     </p>
   );
 }
