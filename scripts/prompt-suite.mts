@@ -5,6 +5,7 @@ import {
   loadPromptBrowser,
   retryOutcome,
   type CaseId,
+  type CaseFailure,
   type ScenarioResult,
   requiredCaseIds,
   validateCapture,
@@ -34,21 +35,28 @@ async function caseEvidence(
   ctx: EvalContext,
   { caseId, turns, failures }: ScenarioResult,
 ) {
-  if (failures.some((f) => f.stage !== "cleanup")) return;
   const account = ctx.fixtures.get(caseId);
   const accounts = [...ctx.fixtures.values()];
-  if (
-    !account ||
-    accounts.indexOf(account) !== accounts.lastIndexOf(account) ||
-    turns.some((t) => t.caseId !== caseId)
-  ) {
-    return;
+  if (!account || accounts.indexOf(account) !== accounts.lastIndexOf(account)) {
+    const setup: CaseFailure = {
+      caseId,
+      outcome: "blocked",
+      stage: "setup",
+      reason: "capture-incomplete",
+    };
+    return { failures: [setup, ...failures] };
   }
-  return collectPromptEvidence(
+  if (
+    failures.some((f) => f.stage !== "cleanup") ||
+    turns.some((t) => t.caseId !== caseId)
+  )
+    return { failures };
+  const evidence = await collectPromptEvidence(
     { ...ctx, fixtures: new Map([[caseId, account]]) },
     turns,
     { includePilot: false },
   ).catch(() => undefined);
+  return { failures, evidence };
 }
 
 export async function runPromptSuite(
@@ -76,9 +84,10 @@ export async function runPromptSuite(
         runScenarios(ctx, browser, signal, async (scenario) => {
           if (scenario.failures.some((f) => f.stage === "cleanup"))
             cleanupConfirmed = false;
-          const evidence = await caseEvidence(ctx, scenario);
+          const { evidence, failures } = await caseEvidence(ctx, scenario);
           const outcome = caseVerdict({
             ...scenario,
+            failures,
             rows: evidence?.observations,
           });
           outcomes.set(scenario.caseId, outcome);

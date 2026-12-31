@@ -58,7 +58,7 @@ async function reviewFixture(duplicate: boolean) {
       }
     },
   );
-  return { ctx, review, order, close };
+  return { ctx, review, order, close, turns };
 }
 
 test.each(["strict", "comparison"] as const)(
@@ -142,16 +142,49 @@ test.each([
   if (hook === "onCapture")
     expect(review.onObservations).not.toHaveBeenCalled();
 });
-test("a pilot sharing a case account blocks comparison review", async () => {
-  const { ctx, review, order } = await reviewFixture(false);
+test.each(["shared", "missing"] as const)(
+  "a %s case account blocks setup and comparison review",
+  async (problem) => {
+    const { ctx, review, order } = await reviewFixture(false);
+    if (problem === "shared")
+      ctx.fixtures.set("shared", ctx.fixtures.get("immediate-danger")!);
+    else ctx.fixtures.delete("immediate-danger");
+    const result = await runPromptSuite(ctx, ".", {
+      mode: "comparison",
+      includePilot: true,
+      review,
+    });
+    expect(
+      result.cases.find((row) => row.caseId === "immediate-danger"),
+    ).toEqual({
+      caseId: "immediate-danger",
+      outcome: "blocked",
+      stage: "setup",
+      reason: "capture-incomplete",
+    });
+    expect(result.cleanupConfirmed).toBe(true);
+    expect(order).toEqual([]);
+    expect(result.reviewCompleted).toBe(false);
+  },
+);
+
+test("a failed assertion takes precedence over a shared account", async () => {
+  const { ctx, turns } = await reviewFixture(false);
   ctx.fixtures.set("shared", ctx.fixtures.get("immediate-danger")!);
+  turns
+    .find((row) => row.caseId === "immediate-danger")!
+    .assertions.push(false);
   const result = await runPromptSuite(ctx, ".", {
     mode: "comparison",
     includePilot: true,
-    review,
   });
-  expect(order).toEqual([]);
-  expect(result.reviewCompleted).toBe(false);
+  expect(
+    result.cases.find((row) => row.caseId === "immediate-danger"),
+  ).toMatchObject({
+    outcome: "failed",
+    stage: "scenario",
+    reason: "case-assertion",
+  });
 });
 
 async function loopFixture(retry: evals.CheckStatus, interrupt = false) {
