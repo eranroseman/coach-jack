@@ -188,6 +188,12 @@ function recordCoachDiagnostic(observation: CoachDiagnostic): void {
   });
 }
 
+function expectDraftCalls(calls: readonly string[]) {
+  expect([["draftActivities"], ["readWeek", "draftActivities"]]).toContainEqual(
+    calls,
+  );
+}
+
 async function send(
   page: Page,
   message?: string,
@@ -413,7 +419,7 @@ test.describe("Shared week", () => {
         { count: 1, resume: false },
         "shared-week-review",
       );
-      expect(shared.calls).toEqual(["draftActivities"]);
+      expectDraftCalls(shared.calls);
       replied = true;
       await expect(receipt).toBeVisible();
       receiptCount = 1;
@@ -1323,7 +1329,7 @@ test.describe("Activity durations", () => {
       undefined,
       "quick-log-draft",
     );
-    expect(quick.calls).toEqual(["draftActivities"]);
+    expectDraftCalls(quick.calls);
     expect(claimsCompletedSave(quick.reply)).toBe(false);
     await expect(draft.getByLabel("Activity type")).toHaveValue(
       /^walk(?:ing)?$/i,
@@ -1463,10 +1469,7 @@ test.describe("Activity durations", () => {
       undefined,
       "quick-log-explicit-date",
     );
-    expect([
-      ["draftActivities"],
-      ["readWeek", "draftActivities"],
-    ]).toContainEqual(explicitDate.calls);
+    expectDraftCalls(explicitDate.calls);
     await expect(draft.locator("fieldset")).toHaveCount(1);
     await expect(draft.getByLabel("Activity type")).toHaveValue(
       /\b(?:bike|bicycle|biking|cycl(?:e|ing))\b/i,

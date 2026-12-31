@@ -4313,3 +4313,73 @@ test("a post-save readReview separates bedtime progress from the newly saved lun
     planned: [{ ...bedtime, times: 3, fulfilledCount: 2 }],
   });
 });
+
+const timedWalk = {
+  type: "Walk",
+  date: "2026-12-15",
+  schedule: "Tuesday",
+  criteria: { kind: "minutes", minutes: 15, intensity: "easy" },
+};
+const shorterWalk = {
+  condition: "If it rains",
+  type: "Indoor walk",
+  criteria: { kind: "minutes", minutes: 5 },
+};
+
+async function offerWalk(activity: object) {
+  const { send } = await setup();
+  const change = { ...offer.args.change, activities: [activity] };
+  scriptGateway(
+    false,
+    summary,
+    { name: "beginCoachWork", args: { kind: "recordUpdate" } },
+    { name: "offer", args: { change, reason: "Tuesday walk" } },
+    "Review.",
+  );
+  return (await send("Plan an easy walk on Tuesday.")).proposal;
+}
+
+test.each([
+  { criteria: { kind: "minutes", minutes: 15 }, intensity: "easy" },
+  { minutes: 15, intensity: "easy" },
+  { fallback: { ...shorterWalk, minutes: 5 } },
+])("a timed offer combines compatible fields %#", async (fields) => {
+  const proposal = await offerWalk({
+    ...timedWalk,
+    fallback: shorterWalk,
+    ...fields,
+  });
+  expect(proposal?.state).toBe("pending");
+  expect(proposal?.change).toEqual({
+    ...offer.args.change,
+    activities: [{ ...timedWalk, fallback: shorterWalk }],
+  });
+});
+
+test.each([
+  { minutes: 20 },
+  { intensity: "hard" },
+  { criteria: { kind: "done" }, minutes: 15 },
+  { criteria: { kind: "strength", sets: 2, reps: 10 }, intensity: "easy" },
+  { fallback: { ...shorterWalk, minutes: 10 } },
+])("a timed offer rejects incompatible fields %#", async (fields) => {
+  expect(await offerWalk({ ...timedWalk, ...fields })).toBeUndefined();
+});
+
+test("a timed offer also combines split intensity in a revision", async () => {
+  const { send, turn, t } = await setup();
+  const { fridayId } = await seedWeek45(t, turn.recordId);
+  const change = {
+    kind: "reviseActivity",
+    plannedId: fridayId,
+    patch: { criteria: { kind: "minutes", minutes: 15 }, intensity: "easy" },
+  };
+  script(
+    { name: "offer", args: { reason: "Shorter walk", change } },
+    "Review.",
+  );
+  expect((await send()).proposal?.change).toEqual({
+    ...change,
+    patch: { criteria: timedWalk.criteria },
+  });
+});

@@ -21,6 +21,26 @@ const criteria = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("minutes"), minutes, intensity: text.optional() }),
   z.object({ kind: z.literal("strength"), sets: minutes, reps: minutes }),
 ]);
+// Leave legacy-only inputs and conflicts to the domain's normal validation.
+function combineTimedFields<
+  T extends {
+    criteria?: z.infer<typeof criteria>;
+    minutes?: number;
+    intensity?: string;
+  },
+>(input: T) {
+  const { criteria: measure, minutes, intensity, ...rest } = input;
+  if (
+    measure?.kind !== "minutes" ||
+    (minutes !== undefined && minutes !== measure.minutes) ||
+    (intensity !== undefined &&
+      measure.intensity !== undefined &&
+      intensity !== measure.intensity)
+  )
+    return input;
+  return { ...rest, criteria: intensity ? { ...measure, intensity } : measure };
+}
+
 const planned = z.object({
   type: text,
   date: text.nullable(),
@@ -28,11 +48,19 @@ const planned = z.object({
   localTime: text.optional(),
   pillar: pillar.optional(),
   goalIds: z.array(text).optional(),
-  times: minutes.optional(),
+  times: minutes
+    .optional()
+    .describe(
+      "Weekly count for flexible actions. For a dated action omit times or use 1.",
+    ),
   hopedFor: text.optional(),
   criteria: criteria.optional(),
-  minutes: minutes.optional(),
-  intensity: text.optional(),
+  minutes: minutes
+    .optional()
+    .describe("Legacy duration. Use criteria.minutes instead."),
+  intensity: text
+    .optional()
+    .describe("Legacy intensity. Use criteria.intensity for timed movement."),
   repeat: z
     .discriminatedUnion("kind", [
       z.object({
@@ -48,27 +76,38 @@ const planned = z.object({
       condition: text,
       type: text,
       criteria: criteria.optional(),
-      minutes: minutes.optional(),
+      minutes: minutes
+        .optional()
+        .describe("Legacy duration. Use criteria.minutes instead."),
     })
+    .transform(combineTimedFields)
     .optional(),
 });
+const plannedAction = planned.transform(combineTimedFields);
 const plannedId = text;
 const change = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("createGoal"), words: text, pillar }),
   z.object({
     kind: z.literal("createWeek"),
     week: text,
-    activities: z.array(planned).min(1),
+    activities: z.array(plannedAction).min(1),
   }),
-  z.object({ kind: z.literal("addActivity"), week: text, activity: planned }),
+  z.object({
+    kind: z.literal("addActivity"),
+    week: text,
+    activity: plannedAction,
+  }),
   z.object({
     kind: z.literal("reviseActivity"),
     plannedId,
-    patch: planned.partial().extend({
-      localTime: text.nullable().optional(),
-      hopedFor: text.nullable().optional(),
-      fallback: planned.shape.fallback.unwrap().nullable().optional(),
-    }),
+    patch: planned
+      .partial()
+      .extend({
+        localTime: text.nullable().optional(),
+        hopedFor: text.nullable().optional(),
+        fallback: planned.shape.fallback.unwrap().nullable().optional(),
+      })
+      .transform(combineTimedFields),
   }),
   z.object({ kind: z.literal("skipActivity"), plannedId }),
   z.object({ kind: z.literal("unskipActivity"), plannedId }),
