@@ -1,14 +1,15 @@
 import { useLayoutEffect, useRef } from "react";
 import type { DecisionView } from "./useConversation";
 
+const failureMessage = "Couldn’t confirm the decision.";
 const messages = {
   applied: "Plan updated.",
   declined: "Proposal declined.",
   stale: "The facts changed. Ask Coach Jack for a fresh review.",
   retired: "A newer message closed this proposal.",
   saving: "Saving proposal decision…",
-  failed: null,
-  uncertain: null,
+  failed: failureMessage,
+  uncertain: failureMessage,
 };
 
 export function ProposalDecisionStatus({
@@ -40,14 +41,11 @@ export function ProposalDecisionStatus({
           if (statusRef) statusRef.current = element;
         }}
         className="action-status"
-        role="status"
+        role={state === "failed" || state === "uncertain" ? "alert" : "status"}
         tabIndex={-1}
       >
         {state && messages[state]}
       </p>
-      {(state === "failed" || state === "uncertain") && (
-        <p role="alert">Couldn’t confirm the decision.</p>
-      )}
       {decision?.state === "uncertain" && (
         <button
           type="button"

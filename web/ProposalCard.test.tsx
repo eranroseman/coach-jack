@@ -100,6 +100,64 @@ test.each(["accept", "decline"] as const)(
   },
 );
 
+test.each(["uncertain", "failed"] as const)(
+  "a focused choice moves to the visible %s failure",
+  async (state) => {
+    const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const proposal: ProposalView = {
+      id: "proposal" as Id<"proposals">,
+      state: "pending",
+      reason: "A schedule change",
+      change: {
+        kind: "skipActivity",
+        plannedId: "planned" as Id<"plannedActivities">,
+      },
+    };
+    const onDecide = vi.fn();
+    const retry = vi.fn();
+    const show = (decision?: DecisionView) =>
+      act(async () =>
+        root.render(
+          <ProposalCard
+            proposal={proposal}
+            onDecide={onDecide}
+            decision={decision}
+          />,
+        ),
+      );
+    try {
+      await show();
+      const status = container.querySelector('[role="status"]');
+      const accept =
+        container.querySelector<HTMLButtonElement>("article button")!;
+      expect(accept.textContent).toBe("Accept");
+      accept.focus();
+      await act(async () => accept.click());
+      await show({ state: "saving" });
+      await show(state === "uncertain" ? { state, retry } : { state });
+      expect(document.activeElement).toBe(status);
+      expect(status?.textContent).toBe("Couldn’t confirm the decision.");
+      expect(container.querySelector('[role="alert"]')).toBe(status);
+      if (state === "uncertain") {
+        const button =
+          container.querySelector<HTMLButtonElement>("article button")!;
+        button.focus();
+        await act(async () => button.click());
+        await show({ state: "saving" });
+        expect(document.activeElement).toBe(status);
+        expect(status?.textContent).toBe("Saving proposal decision…");
+      }
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+    }
+  },
+);
+
 test("uncertainty offers one explicit retry without stealing focus", async () => {
   const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
