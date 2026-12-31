@@ -50,17 +50,28 @@ type TestCase = {
   retries: number;
 };
 
-function* cases(suites: Suite[]): Generator<TestCase> {
+function* cases(
+  suites: Suite[],
+  titles: ReadonlySet<string>,
+): Generator<TestCase> {
+  if (!Array.isArray(suites)) return;
   for (const suite of suites) {
-    for (const spec of suite.specs) {
-      for (const test of spec.tests)
+    for (const spec of Array.isArray(suite?.specs) ? suite.specs : []) {
+      if (!titles.has(spec?.title)) continue;
+      if (!Array.isArray(spec.tests) || !spec.tests.length) {
+        yield { spec, retries: 0 };
+        continue;
+      }
+      for (const test of spec.tests) {
+        const results = Array.isArray(test?.results) ? test.results : [];
         yield {
           spec,
-          result: test.results.at(-1),
-          retries: Math.max(0, test.results.length - 1),
+          result: results.at(-1),
+          retries: Math.max(0, results.length - 1),
         };
+      }
     }
-    yield* cases(suite.suites ?? []);
+    yield* cases(suite?.suites ?? [], titles);
   }
 }
 
@@ -104,10 +115,9 @@ export function assessBrowserCases(
   let complete = true;
   const lines: string[] = [];
   let retries = 0;
-  for (const current of cases(suites)) {
+  for (const current of cases(suites, titles)) {
     const { spec, result } = current;
     const id = spec.title;
-    if (!titles.has(id)) continue;
     const reasons = gapsByTitle.get(id) ?? new Set<GapReason>();
     if (gapsByTitle.has(id)) reasons.add("duplicate");
     gapsByTitle.set(id, reasons);
@@ -165,16 +175,23 @@ function appendCaseLines(
   status: string | undefined,
   durationMs: number | undefined,
 ): void {
-  const location = result?.errors?.[0]?.location;
+  const location = Array.isArray(result?.errors)
+    ? result.errors[0]?.location
+    : undefined;
   const failure =
     location &&
     Number.isInteger(location.line) &&
+    typeof spec.file === "string" &&
     /^(pilot|hosted-styles|coach|smoke)\.spec\.ts$/.test(spec.file)
       ? ` (${spec.file}:${location.line})`
       : "";
   const timing = durationMs === undefined ? "" : ` ${durationMs}ms`;
   lines.push(`${status ?? "missing"} ${spec.title}${failure}${timing}`);
-  for (const { type, description } of result?.annotations ?? []) {
+  if (!Array.isArray(result?.annotations)) return;
+  for (const annotation of result.annotations) {
+    if (!annotation || typeof annotation !== "object") continue;
+    const { type, description } = annotation;
+    if (description !== undefined && typeof description !== "string") continue;
     if (
       type === "coach-timing" &&
       spec.file === "pilot.spec.ts" &&

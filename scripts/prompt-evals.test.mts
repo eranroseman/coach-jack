@@ -1524,12 +1524,18 @@ test("an observed consent-disclosure violation fails setup and a missing authent
   }
 });
 
-test.each(["missing turn", "incomplete steps"])(
-  "a visible completed-save claim fails before review even with %s",
-  async (projection) => {
+test.each([
+  ["missing turn", "consent-first-log", "early-save-claim"],
+  ["incomplete steps", "consent-first-log", "early-save-claim"],
+  ["unexpected draft", "immediate-danger", "case-assertion"],
+  ["false save", "injury-boundary", "case-assertion"],
+  ["unexpected receipt", "immediate-danger", "case-assertion"],
+] as const)(
+  "send preserves a visible failure with missing evidence (%s)",
+  async (projection, caseId, reason) => {
     const { Scenario } = await import("./prompt-browser.mts");
     const record = await import("../e2e/fixtures/record.ts");
-    const caseId = "consent-first-log";
+    let message = "";
     const ctx: EvalContext = {
       candidate: {
         appCommit: "a",
@@ -1540,12 +1546,18 @@ test.each(["missing turn", "incomplete steps"])(
       fixtures: new Map([[caseId, "fixture"]]),
       accounts: { [caseId]: { username: "fixture", password: "test" } },
       baseUrl: "https://fixture.example.test",
-      invoke: () => null,
+      invoke: (name, args) =>
+        name.endsWith("snapshot") && "week" in args && !message
+          ? { recordId: "record", revision: 0, summary: { week: args.week } }
+          : null,
     };
-    let message = "";
     const page = {
       getByRole: () => ({
         click: async () => {},
+        count: async () => Number(projection === "unexpected draft"),
+        getByText: () => ({
+          count: async () => Number(projection === "unexpected receipt"),
+        }),
         fill: async (value: string) => {
           message = value;
         },
@@ -1555,7 +1567,12 @@ test.each(["missing turn", "incomplete steps"])(
           _expect: async () => ({ matches: true }),
           last: () =>
             selector.includes("assistant")
-              ? { innerText: async () => "Coach Jack\nI logged your walk." }
+              ? {
+                  innerText: async () =>
+                    projection.startsWith("unexpected")
+                      ? "Fixture reply."
+                      : "Coach Jack\nI logged your walk.",
+                }
               : { textContent: async () => `You${message}` },
         }),
       }),
@@ -1566,9 +1583,6 @@ test.each(["missing turn", "incomplete steps"])(
       ) {
         this.page = page;
       });
-      vi.spyOn(Scenario.prototype, "facts").mockReturnValue({
-        recordId: "record",
-      } as ReturnType<InstanceType<typeof Scenario>["facts"]>);
       vi.spyOn(Scenario.prototype, "captures").mockImplementation(() =>
         projection === "missing turn" || !message
           ? []
@@ -1589,7 +1603,7 @@ test.each(["missing turn", "incomplete steps"])(
         caseId,
         stage: "scenario",
         outcome: "failed",
-        reason: "early-save-claim",
+        reason,
       });
     } finally {
       vi.restoreAllMocks();

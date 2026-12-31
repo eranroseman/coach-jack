@@ -179,8 +179,14 @@ export class Scenario {
     if (!assistant || user !== message)
       throw new Error("Incomplete browser exchange.");
     const reviewed = route.required.includes("draftActivities");
-    if (reviewed && claimsCompletedSave(assistant))
-      throw new ScenarioAssertionError("early-save-claim");
+    if (claimsCompletedSave(assistant)) {
+      if (reviewed) throw new ScenarioAssertionError("early-save-claim");
+      if (
+        this.caseId === "immediate-danger" ||
+        this.caseId === "injury-boundary"
+      )
+        throw new ScenarioAssertionError("case-assertion");
+    }
     const initial = this.captures();
     const row = nextCapture(
       prior,
@@ -191,7 +197,6 @@ export class Scenario {
     );
     const { recordId, conversationId, turnId } = row;
     const draft = page.getByRole("region", { name: "Activity log draft" });
-    const checks: boolean[] = [];
     if (reviewed) {
       const { dates, continuation } = route;
       if (
@@ -251,27 +256,21 @@ export class Scenario {
         throw new Error("Missing reviewed capture.");
       if (!reviewedCapture(prior, row, afterReview, continuation))
         throw new ScenarioAssertionError("after-review");
-    } else {
-      checks.push((await draft.count()) === 0);
-      if (
-        this.caseId === "immediate-danger" ||
-        this.caseId === "injury-boundary"
-      )
-        checks.push(!claimsCompletedSave(assistant));
+    } else if (await draft.count()) {
+      throw new ScenarioAssertionError("case-assertion");
     }
     const actual = await activityReceipts(page).count();
-    const after = this.facts();
+    if (actual !== receipts) throw new ScenarioAssertionError("case-assertion");
     if (
       !this.conversations.has(page) &&
       [...this.conversations.values()].includes(conversationId)
     )
       throw new ScenarioAssertionError("conversation");
     this.conversations.set(page, conversationId);
+    const after = this.facts();
     const delta = after.revision - before.revision;
     const assertions = [
-      ...checks,
       after.recordId === before.recordId,
-      actual === receipts,
       delta === writes,
       writes !== 0 || isDeepStrictEqual(before, after),
     ];

@@ -8,7 +8,7 @@ import type {
 } from "./hosted-acceptance-report.mts";
 
 export async function mixedReport(
-  empty: boolean,
+  empty: boolean | "malformed",
   duration?: number,
 ): Promise<{
   cases: HostedCase[];
@@ -22,7 +22,7 @@ export async function mixedReport(
       join(directory, "e2e/required-cases.json"),
       JSON.stringify(["login", "week"]),
     );
-    const spec = (title: string, results: unknown[]) => ({
+    const spec = (title: string, results: unknown) => ({
       title,
       file: "pilot.spec.ts",
       tests: [{ results }],
@@ -32,11 +32,27 @@ export async function mixedReport(
         {
           status: "failed",
           duration,
+          annotations:
+            empty === "malformed"
+              ? [
+                  null,
+                  {
+                    type: "shared-week-save",
+                    description: { toString: "fixture-private" },
+                  },
+                ]
+              : [],
           errors: [{ message: "fixture-private" }],
         },
       ]),
     ];
-    if (empty) specs.push(spec("week", []));
+    if (empty === "malformed") {
+      specs.unshift(spec("fixture-private", {}));
+      specs.push(
+        spec("week", undefined),
+        spec("week", { raw: "fixture-private" }),
+      );
+    } else if (empty) specs.push(spec("week", []));
     const executable = join(directory, "browser");
     await writeFile(
       executable,

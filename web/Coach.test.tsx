@@ -1731,14 +1731,15 @@ test.each(["together", "mutation", "retry"])(
 );
 
 test.each([
-  ["accept", "unskipActivity"],
-  ["accept", "unlinkActivity"],
-  ["accept", "reconsiderSubstitution"],
-  ["accept", "skipActivity"],
-  ["decline", "unlinkActivity"],
+  ["accept", "unskipActivity", "transport error"],
+  ["accept", "unlinkActivity", "transport error"],
+  ["accept", "reconsiderSubstitution", "transport error"],
+  ["accept", "skipActivity", "transport error"],
+  ["decline", "unlinkActivity", "transport error"],
+  ["accept", "unlinkActivity", "mismatched receipt"],
 ] as const)(
-  "retries only the original decision %s %s",
-  async (decision, kind) => {
+  "retries only the original decision %s %s after %s",
+  async (decision, kind, failure) => {
     const expected = {
       recordId: "r",
       proposalId: proposal.id,
@@ -1759,12 +1760,16 @@ test.each([
         },
       },
     });
-    respond
-      .mockRejectedValueOnce(new Error("Transport interrupted"))
-      .mockResolvedValueOnce({
-        proposalId: proposal.id,
-        state: decision === "accept" ? "applied" : "declined",
+    if (failure === "mismatched receipt")
+      respond.mockResolvedValueOnce({
+        proposalId: "another",
+        state: "applied",
       });
+    else respond.mockRejectedValueOnce(new Error("Transport interrupted"));
+    respond.mockResolvedValueOnce({
+      proposalId: proposal.id,
+      state: decision === "accept" ? "applied" : "declined",
+    });
     await render();
     await submit();
     const label =
@@ -1794,6 +1799,7 @@ test.each([
       retry.click();
     });
     expect(respond.mock.calls).toEqual([[expected], [expected]]);
+    expect(respond.mock.calls[1][0]).toBe(respond.mock.calls[0][0]);
     expect(
       container.querySelector(".proposal [role=status]")?.textContent,
     ).toBe(decision === "accept" ? "Plan updated." : "Proposal declined.");

@@ -647,6 +647,20 @@ test("comparison keeps a failure beside a gap", async () => {
     }
   }
 });
+test("malformed results and annotations preserve a required failure", async () => {
+  const report = await mixedReport("malformed", 10);
+  expect(report).toEqual({
+    published: false,
+    cases: [{ id: "login", status: "failed", durationMs: 10 }],
+    diagnostic: {
+      failures: [{ id: "login", status: "failed" }],
+      gaps: [
+        { id: "week", reason: "missing" },
+        { id: "week", reason: "duplicate" },
+      ],
+    },
+  });
+});
 test("a timed failure survives an empty neighboring result", async () => {
   const { cases, diagnostic, published } = await mixedReport(true, 10);
   expect(cases).toEqual([{ id: "login", status: "failed", durationMs: 10 }]);
