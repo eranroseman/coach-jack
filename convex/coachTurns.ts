@@ -488,16 +488,40 @@ export const grantWork = internalMutation({
   },
 });
 
+// A running turn has not disclosed its offer yet. Close it before a terminal
+// receipt can publish obsolete model text. A provider pause alone leaves the
+// consent generation unchanged and keeps the existing approval available.
+async function retireStaleOffer(
+  ctx: MutationCtx,
+  record: Doc<"records">,
+  turn: Doc<"coachTurns">,
+) {
+  if (
+    !turn.proposalId ||
+    (record.contextVersion === turn.contextVersion &&
+      record.consent?.version === turn.consentVersion)
+  )
+    return;
+  await retire(ctx, record, turn);
+  await ctx.db.patch("coachTurns", turn._id, { proposalId: undefined });
+}
+
 export const expire = internalMutation({
   args: { id: v.id("coachTurns") },
   returns: v.null(),
   handler: async (ctx, { id }) => {
     const turn = await ctx.db.get("coachTurns", id);
-    if (turn?.state === "running")
+    if (turn?.state === "running") {
+      if (turn.proposalId) {
+        const record = await ctx.db.get("records", turn.recordId);
+        if (record?.state === "active")
+          await retireStaleOffer(ctx, record, turn);
+      }
       await ctx.db.patch("coachTurns", id, {
         state: "failed",
         declineReceipts: undefined,
       });
+    }
     return null;
   },
 });
@@ -543,6 +567,7 @@ export const finish = internalMutation({
     const interrupted =
       acceptedVersion(record) !== current.consentVersion ||
       record.contextVersion !== current.contextVersion;
+    if (interrupted) await retireStaleOffer(ctx, record, current);
     const state = failed || interrupted ? "failed" : "complete";
     const offered =
       state === "complete" &&

@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { api } from "../convex/_generated/api";
+import { newPilot, startFixtureRecord } from "../convex/test.setup";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -2361,5 +2363,134 @@ test.each(["subscription", "mutation", "late answer"])(
     expect(container.textContent).toContain("Activity saved.");
     expect(container.textContent).toContain("Ask again");
     expect(confirm.mock.calls.length).toBe(1);
+  },
+);
+
+test.each(["withdrawal", "correction", "renewal"])(
+  "a concurrent %s clears the actual next SDK request after a shared reply",
+  async (change) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+    vi.stubEnv("COACH_MODEL", "fixture");
+    vi.stubEnv("KILO_API_KEY", "fictional-key");
+    try {
+      const { alice, t, aliceId, initialRevision, activatePrompt } =
+        await newPilot();
+      const other = t.withIdentity({ subject: aliceId });
+      const recordId = await startFixtureRecord(alice);
+      const conversationId = "tab";
+      await alice.mutation(api.lifestyleReviews.submit, {
+        recordId,
+        revision: 0,
+        values: { sleep: 3 },
+      });
+      const { id } = (
+        await alice.query(api.lifestyleReviews.history, {
+          recordId,
+          asOf: "2026-12-20",
+        })
+      ).reviews[0].ratings[0];
+      await alice.mutation(api.lifestyleReviews.share, {
+        recordId,
+        id,
+        version: 1,
+        sharing: { kind: "now", conversationId, consentVersion: 1 },
+      });
+      const observations: { rating: boolean; echo: boolean; fresh: boolean }[] =
+        [];
+      vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+        const { messages, model } = JSON.parse(String(init.body));
+        const content = messages
+          .map((m: { content: string }) => m.content)
+          .join("");
+        observations.push({
+          rating: content.includes('"pillar":"sleep"'),
+          echo: content.includes("echo-sentinel"),
+          fresh: messages.at(-1).content === "Fresh",
+        });
+        if (observations.length === 2) {
+          if (change === "withdrawal")
+            await other.mutation(api.lifestyleReviews.share, {
+              recordId,
+              id,
+              version: 2,
+              sharing: { kind: "private" },
+            });
+          else if (change === "correction")
+            await other.mutation(api.lifestyleReviews.edit, {
+              recordId,
+              id,
+              version: 2,
+              value: 4,
+            });
+          else {
+            vi.stubEnv("COACH_MODEL", "fixture-renewed");
+            const { selection } = await other.query(api.records.current);
+            await other.mutation(api.records.renewConsent, {
+              recordId,
+              selection,
+            });
+            await activatePrompt(initialRevision!);
+          }
+        }
+        return Response.json({
+          id: "test",
+          model,
+          created: 0,
+          object: "chat.completion",
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content:
+                  observations.length === 1
+                    ? "echo-sentinel"
+                    : observations.length === 2
+                      ? "late-sentinel"
+                      : "OK",
+              },
+              finish_reason: "stop",
+            },
+          ],
+        });
+      });
+      const show = async () => {
+        const { record, consentVersion } = await alice.query(
+          api.records.current,
+        );
+        await updateView(() =>
+          root.render(
+            <Coach
+              recordId={recordId}
+              conversationId={conversationId}
+              contextVersion={record!.contextVersion}
+              consentVersion={consentVersion}
+            />,
+          ),
+        );
+      };
+      send.mockImplementation((args) => alice.action(api.coach.sendTurn, args));
+      const ask = async (message: string) => {
+        await submit(message);
+        await act(async () => {
+          await send.mock.results.at(-1)!.value;
+        });
+      };
+      await show();
+      await ask("Start");
+      await ask("Follow up");
+      await show();
+      await ask("Fresh");
+      expect(container.textContent?.includes("late-sentinel")).toBe(false);
+      expect(observations).toEqual([
+        { rating: true, echo: false, fresh: false },
+        { rating: true, echo: true, fresh: false },
+        { rating: false, echo: false, fresh: true },
+      ]);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
   },
 );

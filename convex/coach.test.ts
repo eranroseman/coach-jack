@@ -3599,7 +3599,7 @@ async function sharedSleep() {
         /echo-sentinel|shared satisfaction ratings/i.test(String(init.body)),
       ).toBe(false);
   }
-  return { alice, turn, withdraw, request, fresh, history, id };
+  return { alice, turn, withdraw, request, fresh, history, id, t, other };
 }
 
 test("withdrawal between calls drops echoed text and preserves one save", async () => {
@@ -3804,3 +3804,83 @@ test("omission is accepted only for the initial context", async () => {
   });
   expect(result.text === "Fresh").toBe(true);
 });
+
+test.each(
+  ["withdrawal", "correction", "renewal"].flatMap((change) =>
+    ["finish", "expiry"].map((how) => ({ change, how })),
+  ),
+)(
+  "$change after an offer retires its echo at $how across action, receipt and recovery",
+  async ({ change, how }) => {
+    const { alice, t, turn, withdraw, request, other, id } =
+      await sharedSleep();
+    const fetch = scriptGateway(
+      false,
+      { name: "beginCoachWork", args: { kind: "recordUpdate" } },
+      {
+        name: "offer",
+        args: {
+          reason: "echo-sentinel",
+          change: { kind: "createGoal", pillar: "sleep", words: "Rest" },
+        },
+      },
+      "echo-sentinel",
+    );
+    const next = fetch.getMockImplementation()!;
+    fetch
+      .mockImplementationOnce(next)
+      .mockImplementationOnce(next)
+      .mockImplementationOnce(async (...args) => {
+        const { recordId } = turn;
+        if (change === "withdrawal") await withdraw();
+        else if (change === "correction")
+          await other.mutation(api.lifestyleReviews.edit, {
+            recordId,
+            id,
+            version: 2,
+            value: 4,
+          });
+        else {
+          vi.stubEnv("COACH_MODEL", "fixture-renewed");
+          const { selection } = await other.query(api.records.current);
+          await other.mutation(api.records.renewConsent, {
+            recordId,
+            selection,
+          });
+        }
+        if (how === "expiry") {
+          const row = await t.run(({ db }) => db.query("coachTurns").unique());
+          await t.mutation(internal.coachTurns.expire, { id: row!._id });
+        }
+        return next(...args);
+      });
+    const send = () => alice.action(api.coach.sendTurn, request);
+    const reply = how === "finish" ? await send() : null;
+    if (how === "expiry") await expect(send()).rejects.toThrow("TURN_CLOSED");
+    else expect(reply?.interrupted).toBe(true);
+    const receipt = await alice.query(api.coachTurns.receipt, turn);
+    const recovered = await send();
+    expect(fetch.mock.calls.length).toBe(3);
+    expect(receipt?.state).toBe("failed");
+    expect(recovered.recovered).toBe(true);
+    const stored = await t.run(({ db }) => db.query("proposals").unique());
+    expect([reply, receipt, recovered].map((r) => !!r?.proposal)).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    expect(
+      JSON.stringify([reply, receipt, recovered]).includes("echo-sentinel"),
+    ).toBe(false);
+    expect(stored?.state).toBe("retired");
+    expect(
+      (
+        await alice.mutation(api.proposals.respond, {
+          recordId: turn.recordId,
+          proposalId: stored!._id,
+          decision: "accept",
+        })
+      ).state,
+    ).toBe("retired");
+  },
+);
