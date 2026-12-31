@@ -708,3 +708,20 @@ test("private and optional observations cannot establish browser failure", async
   expect(pair.revised?.browser).toBe("blocked");
   expect(JSON.stringify(pair)).not.toContain("fixture-private");
 });
+
+test.each(["activationId", "revisionId", "deployment", "selection"] as const)(
+  "a malformed %s blocks qualification and remains out of evidence",
+  async (field) => {
+    const { diagnostic } = await mixedReport(true, 10);
+    const result = await compareHostedPrompts(input, async (request) => ({
+      ...arm(request),
+      [field]:
+        field === "selection" ? { model: "fixture", providers: [] } : 123,
+      browserDiagnostic: diagnostic,
+    }));
+    expect(result.baseline?.browser).toBe("failed");
+    expect(result.baseline?.status).toBe("blocked");
+    expect(result.baseline).not.toHaveProperty(field);
+    expect(result.status).toBe("blocked");
+  },
+);

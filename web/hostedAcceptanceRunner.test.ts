@@ -592,6 +592,17 @@ test("stages and activates the committed candidate before the browser suite", as
   closing.selection = selection;
   closing.active = { ...active, activationId: "changed" };
   await expect(evaluateCandidate(options)).rejects.toThrow(/incomplete/);
+  closing.active = active;
+  for (const providers of [[], ["fixture", "fixture"]]) {
+    selection.providers = providers;
+    const browser = vi.fn(() => {
+      throw Error("fixture browser failure");
+    });
+    await expect(evaluateCandidate({ ...options, browser })).rejects.toThrow(
+      /candidate activation/,
+    );
+    expect(browser).not.toHaveBeenCalled();
+  }
 });
 
 test("a successful browser process must pass every required case in the candidate", async () => {

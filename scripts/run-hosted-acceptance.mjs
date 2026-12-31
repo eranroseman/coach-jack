@@ -586,6 +586,13 @@ async function openCandidate({
   deploy,
   operator,
 }) {
+  const {
+    validCommit,
+    validFingerprint,
+    validId,
+    validDeployment,
+    validSelection,
+  } = await import("./hosted-candidate-identity.mts");
   const startedAt = new Date().toISOString();
   await deploy();
   const staged = await operator.stage(source ?? appCommit);
@@ -600,9 +607,13 @@ async function openCandidate({
   );
   if (
     !isDeepStrictEqual(staged, revision) ||
-    !/^[a-zA-Z0-9_-]+$/.test(activationId ?? "") ||
-    !/^[a-zA-Z0-9._/-]+$/.test(selection.model ?? "") ||
-    !selection.providers.every((provider) => /^[a-zA-Z0-9._-]+$/.test(provider))
+    !validId(activationId) ||
+    !validId(staged?.revisionId) ||
+    !validFingerprint(staged?.fingerprint) ||
+    !validCommit(staged?.sourceCommit) ||
+    !validDeployment(deployment) ||
+    !validCommit(appCommit) ||
+    !validSelection(selection)
   )
     throw new Error("Unexpected candidate activation.");
   const metadata = {
@@ -620,6 +631,8 @@ async function openCandidate({
 }
 
 export async function evaluateCandidate({ browser, onClosing, ...setup }) {
+  const { validCommit, validFingerprint, validId, validSelection } =
+    await import("./hosted-candidate-identity.mts");
   const metadata = await openCandidate(setup);
   const { activationId, model, providers } = metadata;
   const selection = { model, providers };
@@ -632,12 +645,11 @@ export async function evaluateCandidate({ browser, onClosing, ...setup }) {
         (!closing ||
           !("active" in closing) ||
           (closing.active !== null &&
-            (!closing.active?.activationId ||
-              !closing.active.revision?.revisionId ||
-              !closing.active.revision?.sourceCommit ||
-              !closing.active.revision?.fingerprint)) ||
-          typeof closing.selection?.model !== "string" ||
-          !Array.isArray(closing.selection.providers))
+            (!validId(closing.active?.activationId) ||
+              !validId(closing.active.revision?.revisionId) ||
+              !validCommit(closing.active.revision?.sourceCommit) ||
+              !validFingerprint(closing.active.revision?.fingerprint))) ||
+          !validSelection(closing.selection))
       )
         throw new Error("Closing verification unavailable.");
       if (
@@ -1596,18 +1608,13 @@ async function runHosted(values, comparison) {
       browser: async (candidate) => {
         revisionId = candidate.revisionId;
         if (rehearsal) {
-          const identityAvailable =
-            !!candidate.deployment &&
-            /^[a-f0-9]{40}$/.test(candidate.appCommit) &&
-            /^[a-f0-9]{40}$/.test(candidate.sourceCommit);
           const identityVerified =
-            identityAvailable &&
             candidate.deployment === deployment &&
             candidate.appCommit === revision.appCommit &&
             candidate.sourceCommit === (revision.source ?? revision.appCommit);
           Object.assign(rehearsal, {
             identityVerified,
-            identityMismatch: identityAvailable && !identityVerified,
+            identityMismatch: !identityVerified,
             revisionId,
             activationId: candidate.activationId,
             fingerprint: candidate.fingerprint,

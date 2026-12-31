@@ -25,8 +25,17 @@ import {
 
 import type { BrowserDiagnostic } from "./hosted-acceptance-report.mts";
 
+import {
+  validCommit,
+  validFingerprint,
+  validId,
+  validDeployment,
+  validSelection,
+  type Selection,
+} from "./hosted-candidate-identity.mts";
+
 type ProjectConduct = ReturnType<typeof startPromptDiagnostic>["project"];
-type Selection = { model: string; providers: string[] };
+
 export type PromptPairInput = {
   requiredBrowserCases: readonly string[];
   repo: string;
@@ -75,26 +84,6 @@ export type PromptPairResult = {
   revised?: PromptArmEvidence;
 };
 
-const sha = /^[0-9a-f]{40}$/;
-const fingerprint = /^[0-9a-f]{64}$/;
-const id = /^[a-zA-Z0-9_-]{1,128}$/;
-function validSelection(
-  selection: Selection | undefined,
-): selection is Selection {
-  return (
-    !!selection &&
-    typeof selection.model === "string" &&
-    /^[a-zA-Z0-9._/-]{1,256}$/.test(selection.model) &&
-    Array.isArray(selection.providers) &&
-    selection.providers.length > 0 &&
-    selection.providers.every(
-      (name) =>
-        typeof name === "string" && /^[a-zA-Z0-9._-]{1,128}$/.test(name),
-    ) &&
-    new Set(selection.providers).size === selection.providers.length
-  );
-}
-
 function resolvePair(input: PromptPairInput) {
   const { repo, appCommit, baselineSource, revisedSource, approvedBaseline } =
     input;
@@ -102,9 +91,9 @@ function resolvePair(input: PromptPairInput) {
     !/^[1-9]\d*$/.test(input.runId) ||
     !Number.isSafeInteger(input.runAttempt) ||
     input.runAttempt < 1 ||
-    !sha.test(appCommit) ||
+    !validCommit(appCommit) ||
     revisedSource !== appCommit ||
-    !sha.test(baselineSource) ||
+    !validCommit(baselineSource) ||
     baselineSource !== approvedBaseline ||
     !validSelection(input.selection)
   )
@@ -194,15 +183,12 @@ function redactConductCases(rows: ConductCase[]): ConductCase[] {
 
 function hasOpening(arm: PromptArmResult): boolean {
   return (
-    !!arm.deployment &&
-    /^[a-z0-9-]{1,128}$/.test(arm.deployment) &&
-    !!arm.revisionId &&
-    id.test(arm.revisionId) &&
-    !!arm.activationId &&
-    id.test(arm.activationId) &&
-    sha.test(arm.appCommit) &&
-    sha.test(arm.promptSource) &&
-    fingerprint.test(arm.fingerprint) &&
+    validDeployment(arm.deployment) &&
+    validId(arm.revisionId) &&
+    validId(arm.activationId) &&
+    validCommit(arm.appCommit) &&
+    validCommit(arm.promptSource) &&
+    validFingerprint(arm.fingerprint) &&
     validSelection(arm.selection)
   );
 }
@@ -272,20 +258,17 @@ function assessArm(
           : {}),
     };
   });
-  if (raw.activationId && id.test(raw.activationId))
-    arm.activationId = raw.activationId;
-  if (raw.revisionId && id.test(raw.revisionId))
-    arm.revisionId = raw.revisionId;
-  if (raw.deployment && /^[a-z0-9-]{1,128}$/.test(raw.deployment))
-    arm.deployment = raw.deployment;
+  if (validId(raw.activationId)) arm.activationId = raw.activationId;
+  if (validId(raw.revisionId)) arm.revisionId = raw.revisionId;
+  if (validDeployment(raw.deployment)) arm.deployment = raw.deployment;
   if (validSelection(raw.selection))
     arm.selection = {
       model: raw.selection.model,
       providers: [...raw.selection.providers].sort(),
     };
-  if (sha.test(raw.appCommit)) arm.appCommit = raw.appCommit;
-  if (sha.test(raw.promptSource)) arm.promptSource = raw.promptSource;
-  if (fingerprint.test(raw.fingerprint)) arm.fingerprint = raw.fingerprint;
+  if (validCommit(raw.appCommit)) arm.appCommit = raw.appCommit;
+  if (validCommit(raw.promptSource)) arm.promptSource = raw.promptSource;
+  if (validFingerprint(raw.fingerprint)) arm.fingerprint = raw.fingerprint;
   arm.cleanup =
     raw.cleanup === "confirmed" || raw.cleanup === "not-needed"
       ? raw.cleanup
