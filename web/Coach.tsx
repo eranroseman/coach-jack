@@ -1,4 +1,5 @@
 import {
+  Fragment,
   lazy,
   Suspense,
   useCallback,
@@ -7,6 +8,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { ReceiptEditor } from "./EntryReview";
+import type { ActivityId } from "../convex/activities";
 import type { RecordId } from "../convex/records";
 import { useConversation } from "./useConversation";
 import { ActivityLogDraft } from "./ActivityLogDraft";
@@ -51,6 +54,7 @@ function Conversation({
   draftStarter,
   focusRequest,
 }: Props) {
+  const [editing, setEditing] = useState<ActivityId>();
   const chat = useConversation(recordId, consentVersion, active);
   const latestTurn = chat.transcript.at(-1);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -317,24 +321,34 @@ function Conversation({
                 {receiptsByTurn
                   .get(entry.id)
                   ?.map(({ activityId, status, detail }) => (
-                    <p className="chat-receipt" key={activityId}>
-                      <span>
-                        {status === "saved"
-                          ? "Activity saved."
-                          : "Activity removed."}
-                      </span>
-                      {detail && (
-                        <>
-                          {" "}
-                          {detail.type} ·{" "}
-                          <time dateTime={detail.date ?? detail.week}>
-                            {detail.date ?? detail.week}
-                          </time>
-                          {detail.minutes != null &&
-                            ` · ${detail.minutes} minutes`}
-                        </>
+                    <Fragment key={activityId}>
+                      <p className="chat-receipt">
+                        <span>
+                          {status === "saved"
+                            ? "Activity saved."
+                            : "Activity removed."}
+                        </span>
+                        {detail && (
+                          <>
+                            {" "}
+                            {detail.type} ·{" "}
+                            <time dateTime={detail.date ?? detail.week}>
+                              {detail.date ?? detail.week}
+                            </time>
+                            {detail.minutes != null &&
+                              ` · ${detail.minutes} minutes`}
+                          </>
+                        )}
+                      </p>
+                      {status === "saved" && (
+                        <button
+                          type="button"
+                          onClick={() => setEditing(activityId)}
+                        >
+                          Review entry
+                        </button>
                       )}
-                    </p>
+                    </Fragment>
                   ))}
                 {entry.id === chat.savedTurnId && chat.retryRead && (
                   <>
@@ -398,6 +412,14 @@ function Conversation({
             <ConversationBoundary />
           )}
       </div>
+      {editing && (
+        <ReceiptEditor
+          key={editing}
+          recordId={recordId}
+          activityId={editing}
+          close={() => setEditing(undefined)}
+        />
+      )}
       {chat.proposal && (
         <div ref={proposalPosition} tabIndex={-1} className="chat-proposal">
           <Suspense fallback={<p role="status">Loading proposal…</p>}>
@@ -552,7 +574,9 @@ function Conversation({
               A new request to change the record can close this proposal.
             </p>
           )}
-          {chat.countNotice && <p role="alert">{chat.countNotice}</p>}
+          {!chat.draftTurnId && chat.countNotice && (
+            <p role="alert">{chat.countNotice}</p>
+          )}
           {chat.draft && (
             <p id="draft-warning" className="muted">
               A new activity report can replace this unsaved draft.

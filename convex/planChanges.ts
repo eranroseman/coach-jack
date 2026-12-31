@@ -3,6 +3,7 @@ import { forPlan, forPair } from "./actionMatches";
 import { ConvexError, v, type Infer } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { insertGoal } from "./goals";
 import { actionWeek } from "./activities";
 import { weekBounds, weekOf } from "./domain/calendar";
 import {
@@ -100,9 +101,11 @@ export type Prepared = {
   change: PlanChange;
   review: ProposalReviewLine[];
   weeks: Set<string>;
-  sourceWeek: string;
+  sourceWeek?: string;
+  goalNames?: Record<string, string>;
   moved?: boolean;
   apply: (write: MutationCtx) => Promise<{
+    goals?: number;
     routines?: number;
     weeklyPlans?: number;
     plannedActivities?: number;
@@ -118,6 +121,19 @@ export async function prepare(
 ): Promise<Prepared> {
   const review: ProposalReviewLine[] = [];
   const weeks = new Set<string>();
+  if (change.kind === "createGoal") {
+    if (!change.words.trim()) throw new ConvexError("GOAL_WORDS_REQUIRED");
+    return {
+      change,
+      review,
+      weeks,
+      apply: async (write) => {
+        await insertGoal(write, recordId, change);
+        return { goals: 1 };
+      },
+    };
+  }
+  const goalNames: Record<string, string> = {};
   if (change.kind === "createWeek" || change.kind === "addActivity") {
     const { week } = change;
     weekBounds(week);
@@ -137,7 +153,7 @@ export async function prepare(
     ).map((item) => normalize(item));
     for (const activity of activities) {
       validateRepeat(activity, week);
-      await validateGoals(ctx, recordId, activity);
+      await validateGoals(ctx, recordId, activity, goalNames);
       if (activity.date !== null && weekOf(activity.date) !== week)
         throw new ConvexError("WRONG_WEEK");
     }
@@ -145,6 +161,7 @@ export async function prepare(
       change,
       review,
       weeks,
+      goalNames,
       sourceWeek: week,
       apply: async (write) => {
         const planId =
@@ -183,7 +200,15 @@ export async function prepare(
   }
   weeks.add(planned.originalWeek).add(planned.effectiveWeek);
   const { fallback } = planned.effective;
-  review.push(plannedReview(planned));
+  const current = plannedReview(planned);
+  if (change.kind === "reviseActivity" && change.patch.goalIds) {
+    for (const id of planned.effective.goalIds) {
+      const goal = await ctx.db.get("goals", id);
+      if (goal?.recordId === recordId)
+        current.details.push(`Supports ${goal.words}`);
+    }
+  }
+  review.push(current);
   const priorId =
     change.kind === "linkActivity"
       ? change.replaceActivityId
@@ -312,7 +337,7 @@ export async function prepare(
         )
       : planned.effective;
   if (change.kind === "reviseActivity")
-    await validateGoals(ctx, recordId, effective);
+    await validateGoals(ctx, recordId, effective, goalNames);
   const effectiveWeek =
     change.kind === "unskipActivity" || effective.date === null
       ? planned.effectiveWeek
@@ -339,6 +364,7 @@ export async function prepare(
     review,
     weeks,
     sourceWeek: planned.effectiveWeek,
+    goalNames,
     moved: effectiveWeek !== planned.effectiveWeek,
     apply: async (write) => {
       if (state !== "active" || change.kind === "unskipActivity")
@@ -445,6 +471,7 @@ export async function validateGoals(
   ctx: QueryCtx,
   recordId: RecordId,
   { goalIds }: PlannedDraft,
+  names?: Record<string, string>,
 ) {
   if (new Set(goalIds).size !== goalIds.length)
     throw new ConvexError("GOAL_UNAVAILABLE");
@@ -452,6 +479,7 @@ export async function validateGoals(
     const goal = await ctx.db.get("goals", id);
     if (goal?.recordId !== recordId || goal.status !== "active")
       throw new ConvexError("GOAL_UNAVAILABLE");
+    if (names) names[id] = goal.words;
   }
 }
 
@@ -463,9 +491,11 @@ export async function applyPrepared(
   const counts = await prepared.apply(ctx);
   // A moved action carries its old editor's revision across weeks. Advance
   // the destination past it even when the destination was previously empty.
-  const previous = prepared.moved
-    ? (await weekVersion(ctx, recordId, prepared.sourceWeek))?.version
-    : undefined;
+  if (prepared.change.kind === "createGoal") return counts;
+  const previous =
+    prepared.moved && prepared.sourceWeek
+      ? (await weekVersion(ctx, recordId, prepared.sourceWeek))?.version
+      : undefined;
   await bumpWeeks(ctx, recordId, prepared.weeks, previous);
   await recomputeDue(ctx, recordId, Date.now());
   return counts;
@@ -477,12 +507,14 @@ export const apply = mutation({
   handler: async (ctx, { recordId, change, revision }) => {
     const record = await requireActiveRecord(ctx, recordId);
     if (
+      change.kind === "createGoal" ||
       change.kind === "linkActivity" ||
       change.kind === "unlinkActivity" ||
       change.kind === "reconsiderSubstitution"
     )
       throw new ConvexError("PROPOSAL_REVIEW_REQUIRED");
     const prepared = await prepare(ctx, recordId, change);
+    if (!prepared.sourceWeek) throw new ConvexError("PLAN_REQUIRED");
     const source = await weekVersion(ctx, recordId, prepared.sourceWeek);
     if ((source?.version ?? 0) !== revision)
       throw new ConvexError("STALE_PLAN");

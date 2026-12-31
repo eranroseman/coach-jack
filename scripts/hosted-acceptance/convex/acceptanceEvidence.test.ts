@@ -143,6 +143,7 @@ test("real SDK preserves replies and privately projects registered progress read
   const snapshot = { accountId: aliceId, week: "2026-W51", asOf: "2026-12-20" };
   expect(await t.query(evidence.snapshot, snapshot)).toMatchObject({
     recordId: aliceRecord,
+    goals: [],
     summary: { totalActivities: 0 },
   });
   await expect(
@@ -167,11 +168,63 @@ test("real SDK preserves replies and privately projects registered progress read
     starts: ["12:00"],
     revision: 2,
   });
+  const goal = { words: "Fixture goal", pillar: "movement" as const };
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(completion(5, { name: "readGoals", input: {} }))
+      .mockResolvedValueOnce(
+        completion(6, {
+          name: "beginCoachWork",
+          input: { kind: "recordUpdate" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        completion(7, {
+          name: "offer",
+          input: { reason: "Fixture", change: { kind: "createGoal", ...goal } },
+        }),
+      )
+      .mockResolvedValueOnce(completion(8)),
+  );
+  const { proposal } = await alice.action(api.coach.sendTurn, {
+    ...args,
+    recordId: aliceRecord,
+    turnId: "goal",
+    sequence: 2,
+  });
+  expect(proposal?.change).toEqual({ kind: "createGoal", ...goal });
+  expect((await t.query(evidence.snapshot, snapshot))?.goals).toEqual([]);
+  await alice.mutation(api.proposals.respond, {
+    recordId: aliceRecord,
+    proposalId: proposal!.id,
+    decision: "accept",
+  });
+  const captured = await t.query(evidence.read, { accountId: aliceId });
+  expect(
+    captured
+      .find((row) => row.turnId === "goal")
+      ?.steps.flatMap((step) => step.tools),
+  ).toEqual(
+    ["readGoals", "beginCoachWork", "offer"].map((name) => ({
+      name,
+      code: "ok",
+      dates: [],
+    })),
+  );
+  expect(JSON.stringify(captured)).not.toContain(goal.words);
+  expect((await t.query(evidence.snapshot, snapshot))?.goals).toEqual([
+    { ...goal, status: "active" },
+  ]);
+  expect(
+    await alice.query(api.records.previewDeletion, { recordId: aliceRecord }),
+  ).toMatchObject({ counts: { goals: 1 } });
   vi.useFakeTimers();
   try {
     await alice.mutation(api.records.confirmDeletion, {
       recordId: aliceRecord,
-      revision: 2,
+      revision: 4,
     });
     expect(await t.query(evidence.removed, target)).toBe(false);
     await t.finishAllScheduledFunctions(vi.runAllTimers);

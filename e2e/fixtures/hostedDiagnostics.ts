@@ -7,6 +7,7 @@ const callSchema = z.object({
     "offer",
     "readProgress",
     "draftActivities",
+    "readGoals",
     "readAnswers",
     "readReview",
     "readReflections",

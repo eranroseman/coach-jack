@@ -70,6 +70,7 @@ function step({ messages, tools }: z.infer<typeof request>) {
   )
     return "Consent check complete.";
 
+  const weekly = /^Draft lunch (\d{4}-W\d{2})$/.exec(user.content);
   const draft = draftRequest.exec(user.content);
   const range = draft?.[2]
     ? draft.slice(2)
@@ -82,7 +83,7 @@ function step({ messages, tools }: z.infer<typeof request>) {
   if (last.role === "tool") {
     const result = JSON.parse(last.content);
     if (
-      draft &&
+      (draft || weekly) &&
       last.tool_call_id === "draftActivities" &&
       result.reviewPending === true
     )
@@ -91,8 +92,21 @@ function step({ messages, tools }: z.infer<typeof request>) {
       return table(progress.parse(result));
     if (last.tool_call_id !== "beginCoachWork" || result.ready !== true) return;
   }
-  if (draft && names.includes("beginCoachWork"))
+  if ((draft || weekly) && names.includes("beginCoachWork"))
     return { name: "beginCoachWork", args: { kind: "activityReport" } };
+  if (weekly && names.includes("draftActivities"))
+    return {
+      name: "draftActivities",
+      args: {
+        weekly: {
+          week: weekly[1],
+          pillar: "nutrition",
+          type: "Bean salad",
+          mode: "total",
+          count: 1,
+        },
+      },
+    };
   if (draft && names.includes("draftActivities")) {
     return {
       name: "draftActivities",

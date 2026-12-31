@@ -49,12 +49,13 @@ async function decide(
   s: Scenario,
   proposal: Locator,
   action = "Accept",
+  success = "Plan updated.",
 ): Promise<State> {
   const before = s.facts();
   const control = button(proposal, action);
   await control.click();
   await expect(proposal.getByRole("status")).toHaveText(
-    action === "Decline" ? "Proposal declined." : "Plan updated.",
+    action === "Decline" ? "Proposal declined." : success,
   );
   const after = s.facts();
   expect(after.recordId).toBe(before.recordId);
@@ -448,7 +449,7 @@ async function correctedPremise(s: Scenario) {
   await expect(saturday.locator(`time[datetime="${s.date(5)}"]`)).toBeVisible();
   const corrected = await s.send(
     "My shifts changed. It's walking home in the dark that bothers me now.",
-    { required: [] },
+    { required: ["beginCoachWork"], ordered: true },
     1,
   );
   unchanged(corrected.before, corrected.after);
@@ -854,15 +855,28 @@ async function requestedDates(s: Scenario) {
   expect(weeks.map((w) => s.facts(w))).toEqual(states);
 }
 
+export async function approveGoal(s: Scenario, words: string) {
+  const turn = await s.send(
+    `Save my confirmed activity goal exactly as “${words}”. Show the confirmation card.`,
+    { required: ["offer"], ordered: true },
+    1,
+  );
+  unchanged(turn.before, turn.after);
+  expect(turn.before.goals).toEqual([]);
+  const proposal = card(s.page);
+  await expect(proposal).toContainText(words);
+  const after = await decide(s, proposal, "Accept", "Goal saved.");
+  unchanged(
+    { ...turn.after, goals: [{ words, pillar: "movement", status: "active" }] },
+    after,
+  );
+  return after;
+}
+
 async function pauseReview(s: Scenario) {
   const [wed] = await plan(s, [2]);
   const goal = "Walk once a week";
-  const savedGoal = await s.send(
-    `Save my confirmed goal exactly as “${goal}”.`,
-    { required: ["saveAnswers"], ordered: true },
-    1,
-  );
-  expect(savedGoal.after.answers).toEqual({ goal });
+  const savedGoal = await approveGoal(s, goal);
   const check: Route = { ...read(s), required: ["readReview"] };
   const save: Route = {
     required: ["saveReview"],
@@ -883,7 +897,7 @@ async function pauseReview(s: Scenario) {
     1,
   );
   const review = { answers: { helped }, complete: false };
-  unchanged({ ...savedGoal.after, review }, paused.after);
+  unchanged({ ...savedGoal, review }, paused.after);
   await s.reopen();
   const resumed = await s.send(
     `Resume my check-in for ${s.range}. Use only "N minutes, N unknown. What helped: ANSWER. Status: open/complete." Choose the correct status.`,

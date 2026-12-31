@@ -1526,7 +1526,7 @@ test("a route change guards in-flight offers and answers", async () => {
   const fetch = script(
     summary,
     offer,
-    { name: "saveAnswers", args: { answers: { goal: null } } },
+    { name: "saveAnswers", args: { answers: { health: null } } },
     "Late reply",
   );
   const next = fetch.getMockImplementation()!;
@@ -1727,6 +1727,12 @@ test("a concurrent duplicate stays pending and later recovers the removed confir
     }),
   );
   expect((await send()).receipts).toEqual([{ ...saved[0], status: "removed" }]);
+  expect(
+    await alice.mutation(api.coachTurns.confirmActivities, {
+      ...turn,
+      activities: [{ ...walk, type: "", minutes: -1 }],
+    }),
+  ).toEqual([{ ...saved[0], status: "removed" }]);
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 
@@ -2258,7 +2264,10 @@ test("an abandoned running turn expires and reveals its proposal after access re
 test("the gateway receives explicit profile and review answer names", async () => {
   const { send } = await setup();
   const fetch = script(
-    { name: "saveAnswers", args: { answers: { goal: "Walk regularly" } } },
+    {
+      name: "saveAnswers",
+      args: { answers: { motivation: "Walk regularly" } },
+    },
     "Updated.",
   );
   await send("My goal is to walk regularly.");
@@ -2270,7 +2279,7 @@ test("the gateway receives explicit profile and review answer names", async () =
     };
   }>;
   for (const [name, expected] of [
-    ["saveAnswers", "goal"],
+    ["saveAnswers", "motivation"],
     ["saveReview", "helped"],
   ]) {
     const spec = tools.find((item) => item.function.name === name)!;
@@ -3126,4 +3135,398 @@ test("weekly drafts use the live turn and clarify overlap before presenting rows
     draftOffered: true,
   });
   await expect(prepare(report)).rejects.toThrow();
+});
+
+test("Coach and Week agree on a private lunch and a separately accepted fallback", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+  try {
+    const week = "2026-W51";
+    const lunch = {
+      pillar: "nutrition",
+      type: "Bean salad",
+      date: "2026-12-14",
+    } as const;
+    for (const route of ["Coach", "Week"]) {
+      const { send, turn, alice } = await setup();
+      const { recordId } = turn;
+      const read = () => alice.query(api.weekly.get, { week, asOf: walk.date });
+      const change = {
+        kind: "createWeek",
+        week,
+        activities: [
+          {
+            ...lunch,
+            date: null,
+            times: 2,
+            schedule: "Lunch",
+            criteria: { kind: "done" },
+            fallback: {
+              condition: "Late shift",
+              type: "Canned beans",
+              criteria: { kind: "done" },
+            },
+          },
+        ],
+      } as const;
+      script({ name: "offer", args: { change, reason: "Lunch" } }, "Review");
+      const { proposal } = await send("Plan two lunches");
+      expect(proposal?.change).toEqual(change);
+      const approve = (proposalId: NonNullable<typeof proposal>["id"]) =>
+        alice.mutation(api.proposals.respond, {
+          recordId,
+          proposalId,
+          decision: "accept",
+        });
+      await approve(proposal!.id);
+      const plannedId = (await read()).planned[0].id;
+      const scope = { ...turn, conversationId: "lunch" };
+      if (route === "Coach") {
+        script(
+          {
+            name: log.name,
+            args: { activities: [{ ...lunch, plannedIds: [plannedId] }] },
+          },
+          "Review",
+        );
+        const { draft } = await send("Monday bean salad", scope);
+        expect(draft?.activities[0].matches).toHaveLength(1);
+        await alice.mutation(api.coachTurns.confirmActivities, {
+          ...scope,
+          activities: draft!.activities,
+        });
+      } else
+        await alice.mutation(api.activities.log, {
+          recordId,
+          submissionId: "week",
+          activity: lunch,
+          plannedId,
+        });
+      expect((await read()).planned[0]).toMatchObject({
+        fulfilledCount: 1,
+        times: 2,
+      });
+      const entry = (await read()).activities[0];
+      await alice.mutation(api.activities.correct, {
+        recordId,
+        activityId: entry.id,
+        expectedVersion: entry.version,
+        activity: { ...lunch, notes: "private lunch note" },
+      });
+      expect(
+        (
+          await alice.query(api.weekly.entry, {
+            recordId,
+            activityId: entry.id,
+          })
+        )?.activity.notes,
+      ).toBe("private lunch note");
+      const dinners = ["Vegetables", "Canned beans"].map((type) => ({
+        ...lunch,
+        type,
+        date: null,
+        week,
+      }));
+      script({ name: log.name, args: { activities: dinners } }, "Review");
+      const dinner = { ...turn, conversationId: "dinner" };
+      const { draft } = await send("Two dinners this week", dinner);
+      expect(draft?.activities.map((a) => a.date)).toEqual([null, null]);
+      const [, beans] = await alice.mutation(api.coachTurns.confirmActivities, {
+        ...dinner,
+        activities: draft!.activities,
+      });
+      const requests = script(
+        summary,
+        {
+          name: "offer",
+          args: {
+            change: {
+              kind: "linkActivity",
+              basis: "fallback",
+              plannedId,
+              activityId: beans.activityId,
+            },
+            reason: "Late shift",
+          },
+        },
+        "Review",
+      );
+      const fallback = await send("Count canned beans as late shift fallback", {
+        ...turn,
+        conversationId: "fallback",
+      });
+      expect(
+        requests.mock.calls.some(([, init]) =>
+          String(init.body).includes("private lunch note"),
+        ),
+      ).toBe(false);
+      const modelWeek = JSON.parse(
+        JSON.parse(String(requests.mock.calls[1][1].body)).messages.find(
+          (message: { role: string }) => message.role === "tool",
+        ).content,
+      );
+      expect(modelWeek.planned[0]).toMatchObject({
+        fulfilledCount: 1,
+        times: 2,
+      });
+      expect((await read()).planned[0].fulfilledCount).toBe(1);
+      await approve(fallback.proposal!.id);
+      expect((await read()).planned[0].fulfilledCount).toBe(2);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("Coach asks before creating a goal and reads only approved goals without versions", async () => {
+  const { send, alice, turn } = await setup();
+  const { recordId } = turn;
+  const change = {
+    kind: "createGoal",
+    words: "Walk after lunch",
+    pillar: "movement",
+  };
+  script(
+    { name: "offer", args: { change, reason: "Confirmed goal" } },
+    "Review",
+  );
+  const { proposal } = await send("Save my goal");
+  expect(proposal?.change).toEqual(change);
+  expect((await alice.query(api.goals.list, { recordId })).goals).toEqual([]);
+  await alice.mutation(api.proposals.respond, {
+    recordId,
+    proposalId: proposal!.id,
+    decision: "accept",
+  });
+  const { revision, goals } = await alice.query(api.goals.list, { recordId });
+  await alice.mutation(api.goals.focus, {
+    recordId,
+    revision,
+    id: goals[0].id,
+  });
+  const requests = script({ name: "readGoals", args: {} }, "Here");
+  await send("My goals?", { ...turn, conversationId: "fresh" });
+  const result = JSON.parse(
+    JSON.parse(String(requests.mock.calls[1][1].body)).messages.at(-1).content,
+  );
+  expect(result).toEqual({
+    goals: [
+      {
+        id: expect.any(String),
+        words: change.words,
+        pillar: "movement",
+        status: "active",
+      },
+    ],
+    focusId: goals[0].id,
+  });
+});
+
+function lastToolResult(
+  requests: ReturnType<typeof script>,
+): Awaited<ReturnType<typeof weekly.readCoachWeek>> {
+  return JSON.parse(
+    JSON.parse(String(requests.mock.calls.at(-1)![1].body)).messages.at(-1)
+      .content,
+  );
+}
+
+test("one reviewed walk counts toward two commitments and status keeps another draft open", async () => {
+  const { alice, turn, send } = await setup();
+  const { recordId } = turn;
+  const week = "2026-W51";
+  await alice.mutation(api.planChanges.apply, {
+    recordId,
+    revision: 0,
+    change: {
+      kind: "createWeek",
+      week,
+      activities: [
+        {
+          type: "Walk",
+          date: null,
+          schedule: "",
+          pillar: "movement",
+          criteria: { kind: "minutes", minutes: 20 },
+        },
+        {
+          type: "Time together",
+          date: null,
+          schedule: "",
+          pillar: "connection",
+          criteria: { kind: "done" },
+        },
+      ],
+    },
+  });
+  const read = () => alice.query(api.weekly.get, { week, asOf: walk.date });
+  const plannedIds = (await read()).planned.map((row) => row.id);
+  script(
+    {
+      name: log.name,
+      args: { activities: [{ ...walk, minutes: 10, plannedIds }] },
+    },
+    "Review",
+  );
+  const { draft } = await send(
+    "Walked 10 minutes on Sunday with my friend. Count both.",
+  );
+  expect(draft?.choices).toHaveLength(2);
+  expect(draft?.activities[0].matches).toHaveLength(2);
+  const saved = await alice.mutation(api.coachTurns.confirmActivities, {
+    ...turn,
+    activities: draft!.activities,
+  });
+  expect(saved).toHaveLength(1);
+  script("One walk.");
+  expect(
+    (await send("Did you save it?", { ...turn, turnId: "status" })).receipts,
+  ).toEqual([]);
+  const pending = { ...turn, conversationId: "pending" };
+  script(log, "Review");
+  await send("Another walk today", pending);
+  const requests = script(summary, "Both");
+  const status = await send("How did both commitments go?", {
+    ...pending,
+    turnId: "check",
+  });
+  expect(status.preservesReview).toBe(true);
+  expect(status.receipts).toEqual([]);
+  for (const result of [lastToolResult(requests), await read()]) {
+    expect(result.totalActivities).toBe(1);
+    expect(
+      result.planned.find((row) => row.type === "Walk")?.outcome.status,
+    ).toBe("partial");
+    expect(
+      result.planned.find((row) => row.type === "Time together")?.outcome
+        .status,
+    ).toBe("fulfilled");
+  }
+  await alice.mutation(api.coachTurns.confirmActivities, {
+    ...pending,
+    ...log.args,
+  });
+});
+
+test("Coach and Week reassess an untimed strength correction without inventing minutes", async () => {
+  const statuses: string[] = [];
+  for (const timed of [false, true]) {
+    const { send, alice, turn } = await setup();
+    const { recordId } = turn;
+    const week = "2026-W51";
+    const type = "Squats";
+    const criteria = timed
+      ? { kind: "minutes" as const, minutes: 20 }
+      : { kind: "strength" as const, sets: 2, reps: 10 };
+    const change = {
+      kind: "createWeek",
+      week,
+      activities: [
+        { type, date: null, schedule: "", pillar: "movement", criteria },
+      ],
+    };
+    script({ name: "offer", args: { change, reason: "Strength" } }, "Review");
+    const plan = await send("Plan squats");
+    await alice.mutation(api.proposals.respond, {
+      recordId,
+      proposalId: plan.proposal!.id,
+      decision: "accept",
+    });
+    const read = () => alice.query(api.weekly.get, { week, asOf: walk.date });
+    const plannedIds = [(await read()).planned[0].id];
+    const scope = { ...turn, conversationId: "squats" };
+    const activity = { type, date: walk.date, repsBySet: [10, 10] };
+    script(
+      { name: log.name, args: { activities: [{ ...activity, plannedIds }] } },
+      "Review",
+    );
+    const { draft } = await send("Two sets of 10 today", scope);
+    const [saved] = await alice.mutation(api.coachTurns.confirmActivities, {
+      ...scope,
+      activities: draft!.activities,
+    });
+    for (const correction of timed ? [false] : [false, true]) {
+      if (correction)
+        await alice.mutation(api.activities.correct, {
+          recordId,
+          activityId: saved.activityId,
+          expectedVersion: (await read()).activities[0].version,
+          activity: { ...activity, repsBySet: [10] },
+        });
+      const requests = script(summary, "Checked");
+      await send("Check strength", {
+        ...turn,
+        conversationId: `check-${correction}`,
+      });
+      const owner = await read();
+      const coach = lastToolResult(requests);
+      for (const view of [owner, coach])
+        expect(view).toMatchObject({
+          totalActivities: 1,
+          missingDurations: 1,
+          knownMinutes: 0,
+        });
+      expect(coach.planned[0].outcome.status).toBe(
+        owner.planned[0].outcome.status,
+      );
+      statuses.push(coach.planned[0].outcome.status);
+    }
+  }
+  expect(statuses).toEqual(["fulfilled", "partial", "unknown"]);
+});
+
+test("the SDK accepts exactly one draft input and answers weekly overlap without a save", async () => {
+  const { alice, send, turn } = await setup();
+  const weekly = {
+    week: "2026-W51",
+    type: "Lunch",
+    pillar: "nutrition",
+    count: 1,
+    mode: "total",
+  };
+  const requests = script({ name: log.name, args: { weekly } }, "Review");
+  const { draft } = await send("One lunch this week");
+  const tools = JSON.parse(String(requests.mock.calls[0][1].body)).tools;
+  const schema = tools.find(
+    (tool: { function: { name: string } }) => tool.function.name === log.name,
+  ).function.parameters;
+  expect(schema.type).toBe("object");
+  expect(schema).not.toHaveProperty("anyOf");
+  expect(draft).toMatchObject({
+    report: weekly,
+    basis: { week: weekly.week, version: 0 },
+    activities: [{ date: null }],
+  });
+  await alice.mutation(api.coachTurns.confirmActivities, {
+    ...turn,
+    activities: draft!.activities,
+    basis: draft!.basis,
+  });
+  for (const mode of ["ambiguous", "total"]) {
+    const message = mode === "total" ? "Already counted" : "Additional?";
+    const calls = script(
+      { name: log.name, args: { weekly: { ...weekly, mode } } },
+      message,
+    );
+    const reply = await send("One lunch this week", {
+      ...turn,
+      conversationId: mode,
+    });
+    expect(reply).toMatchObject({ receipts: [], text: message });
+    expect(reply.draft).toBeUndefined();
+    expect(lastToolResult(calls)).toEqual(
+      mode === "total" ? { alreadyCounted: true } : { clarify: true },
+    );
+  }
+  for (const args of [{}, { weekly, ...log.args }]) {
+    script({ name: log.name, args }, "Review");
+    expect(
+      (
+        await send("Review", {
+          ...turn,
+          conversationId: `invalid${Object.keys(args).length}`,
+        })
+      ).draft,
+    ).toBeUndefined();
+  }
 });

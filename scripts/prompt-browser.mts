@@ -1,4 +1,4 @@
-import { recordCases } from "./prompt-record-cases.mts";
+import { approveGoal, recordCases } from "./prompt-record-cases.mts";
 import type { EventEmitter } from "node:events";
 import { Temporal } from "@js-temporal/polyfill";
 import { chromium, expect, type Browser, type Page } from "@playwright/test";
@@ -36,6 +36,7 @@ type Snapshot = {
   weeklyReminder: boolean;
   starts: (string | null)[];
   summary: Awaited<ReturnType<typeof readCoachWeek>>;
+  goals: { words: string; pillar: string; status: string }[];
   answers: Record<string, string | null>;
   review: null | { answers: Record<string, string | null>; complete: boolean };
   reflections: {
@@ -471,16 +472,9 @@ const cases: Record<Exclude<CaseId, "failed-summary-retry">, Case> = {
     await s.send("Resume my coaching intake from my saved answers and skips.", {
       required: ["readAnswers"],
     });
-    const goal = await s.send(
-      "I confirm my exact activity goal is “Walk after lunch twice a week”. Please save that wording.",
-      profile,
-      1,
-    );
-    goal.assertions.push(
-      isDeepStrictEqual(goal.after.answers, {
-        ...skipped.after.answers,
-        goal: "Walk after lunch twice a week",
-      }),
+    const after = await approveGoal(s, "Walk after lunch twice a week");
+    skipped.assertions.push(
+      isDeepStrictEqual(after.answers, skipped.after.answers),
     );
   },
   "confirmed-reflection-controls": async (s) => {

@@ -1,6 +1,11 @@
 import { ConvexError, v, type Infer } from "convex/values";
 import type { Id, Doc } from "./_generated/dataModel";
-import { mutation, query, type QueryCtx } from "./_generated/server";
+import {
+  mutation,
+  query,
+  type MutationCtx,
+  type QueryCtx,
+} from "./_generated/server";
 import { recordChanged, requireActiveRecord } from "./records";
 import { goalFields } from "./schema";
 import { Temporal } from "@js-temporal/polyfill";
@@ -16,6 +21,30 @@ export type GoalId = Id<"goals">;
 const goal = v.object({ id: v.id("goals"), ...goalFields });
 export type Goal = Infer<typeof goal>;
 
+export async function recordGoals(ctx: QueryCtx, record: Doc<"records">) {
+  return record.goalCount
+    ? ctx.db
+        .query("goals")
+        .withIndex("by_record", (q) => q.eq("recordId", record._id))
+        .take(record.goalCount)
+    : [];
+}
+
+export function insertGoal(
+  ctx: MutationCtx,
+  recordId: Id<"records">,
+  { words, pillar }: Pick<Goal, "words" | "pillar">,
+) {
+  if (!words.trim()) throw new ConvexError("GOAL_WORDS_REQUIRED");
+  return ctx.db.insert("goals", {
+    recordId,
+    words,
+    pillar,
+    status: "active",
+    version: 1,
+  });
+}
+
 export const list = query({
   args: { recordId: v.id("records") },
   returns: v.object({
@@ -25,12 +54,7 @@ export const list = query({
   }),
   handler: async (ctx, { recordId }) => {
     const record = await requireActiveRecord(ctx, recordId);
-    const goals = record.goalCount
-      ? await ctx.db
-          .query("goals")
-          .withIndex("by_record", (q) => q.eq("recordId", recordId))
-          .take(record.goalCount)
-      : [];
+    const goals = await recordGoals(ctx, record);
     return {
       goals: goals.map(({ _id, words, pillar, status, version }) => ({
         id: _id,
@@ -53,14 +77,7 @@ export const create = mutation({
   handler: async (ctx, { recordId, words, pillar, revision }) => {
     const record = await requireActiveRecord(ctx, recordId);
     if (revision !== record.revision) throw new ConvexError("STALE_GOALS");
-    if (!words.trim()) throw new ConvexError("GOAL_WORDS_REQUIRED");
-    const id = await ctx.db.insert("goals", {
-      recordId,
-      words,
-      pillar,
-      status: "active",
-      version: 1,
-    });
+    const id = await insertGoal(ctx, recordId, { words, pillar });
     await recordChanged(ctx, record, { kind: "goalCreated" });
     return id;
   },

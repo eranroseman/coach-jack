@@ -88,9 +88,17 @@ const inputPolicy = {
   postponeReminder: noInput,
   readWeek: projectWeekRead,
   readProgress: projectProgress,
-  draftActivities: ({ activities }: InputFields) => ({
+  draftActivities: ({ activities, weekly }: InputFields) => ({
+    ...projectWeek(
+      fields(
+        weekly ??
+          (Array.isArray(activities) &&
+            activities.find((row) => fields(row).date === null)),
+      ),
+    ),
     dates: Array.isArray(activities) ? projectDates(activities) : [],
   }),
+  readGoals: noInput,
   readAnswers: noInput,
   saveAnswers: noInput,
   readReview: (input: InputFields, output: InputFields) =>

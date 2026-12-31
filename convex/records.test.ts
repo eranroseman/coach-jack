@@ -175,7 +175,7 @@ test("only changes to saved facts or preferences invalidate the preview", async 
   const week = "2026-W51";
   await alice.mutation(internal.coachingFacts.saveAnswers, {
     ...turn,
-    answers: { goal: null, preferences: null },
+    answers: { health: null, preferences: null },
   });
   await alice.mutation(internal.coachingFacts.saveReview, {
     expectedVersion: 0,
@@ -188,7 +188,7 @@ test("only changes to saved facts or preferences invalidate the preview", async 
   await alice.mutation(api.reminders.update, preferences);
   await alice.mutation(internal.coachingFacts.saveAnswers, {
     ...turn,
-    answers: { goal: null },
+    answers: { health: null },
   });
   await alice.mutation(internal.coachingFacts.saveReview, {
     expectedVersion: 1,

@@ -15,8 +15,10 @@ const messages = {
 export function ProposalDecisionStatus({
   decision,
   statusRef,
+  goal,
 }: {
   decision?: DecisionView;
+  goal?: boolean;
   statusRef?: React.Ref<HTMLParagraphElement>;
 }) {
   const status = useRef<HTMLParagraphElement>(null);
@@ -44,7 +46,7 @@ export function ProposalDecisionStatus({
         role={state === "failed" || state === "uncertain" ? "alert" : "status"}
         tabIndex={-1}
       >
-        {state && messages[state]}
+        {goal && state === "applied" ? "Goal saved." : state && messages[state]}
       </p>
       {decision?.state === "uncertain" && (
         <button

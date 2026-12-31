@@ -1,3 +1,4 @@
+import { weekOf } from "../../convex/domain/isoCalendar";
 import { Temporal } from "@js-temporal/polyfill";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { expireLocalConsent } from "../../scripts/local-consent.mts";
@@ -51,6 +52,29 @@ local(
     const week = await openWeek(page);
     await expect(completed.getByRole("listitem")).toHaveCount(1);
     await expect(completedRow(week, today, "Walk", 25)).toHaveCount(1);
+    await coach(page);
+    const isoWeek = weekOf(today);
+    await send(page, `Draft lunch ${isoWeek}`);
+    await expect(editor.getByLabel("I only know the week")).toBeChecked();
+    await saveReviewedActivities(page, 1);
+    const latest = page.getByRole("article", {
+      name: "Coach Jack’s reply and status",
+    });
+    await expect(latest.locator("time")).toHaveAttribute("datetime", isoWeek);
+    const review = latest.getByRole("button", { name: "Review entry" });
+    await review.click();
+    const entry = page.getByRole("region", { name: "Review saved entry" });
+    await entry.getByLabel("Notes (optional)").fill("private lunch note");
+    await entry.getByRole("button", { name: "Save changes" }).click();
+    await expect(entry).toHaveCount(0);
+    await review.click();
+    await expect(entry.getByLabel("Notes (optional)")).toHaveValue(
+      "private lunch note",
+    );
+    await expect(page.getByRole("log")).not.toContainText("private lunch note");
+    page.once("dialog", (dialog) => dialog.accept());
+    await entry.getByRole("button", { name: "Remove entry" }).click();
+    await expect(latest).toContainText("Activity removed.");
   },
 );
 

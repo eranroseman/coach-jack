@@ -1647,3 +1647,42 @@ test("an observed assertion survives missing capture and teardown failure", () =
     }),
   ).toMatchObject({ outcome: "blocked", stage: "cleanup" });
 });
+
+test("goal lookups and weekly drafts disclose only approved calendar fields", () => {
+  const projection = (toolName: string, input: object) =>
+    projectStep({
+      ...step,
+      finishReason: "tool-calls",
+      toolCalls: [{ toolName, input, toolCallId: "call" }],
+      toolResults: [
+        { toolName, toolCallId: "call", output: { words: "private goal" } },
+      ],
+    });
+  const goal = projection("readGoals", { words: "private goal" });
+  expect(goal.tools).toEqual([{ name: "readGoals", code: "ok", dates: [] }]);
+  const offer = projection("offer", {
+    change: { kind: "createGoal", words: "private goal" },
+  });
+  expect(offer.tools).toEqual([{ name: "offer", code: "ok", dates: [] }]);
+  for (const input of [
+    { weekly: { type: "private lunch", week: "2026-W51" } },
+    { activities: [{ type: "private lunch", date: null, week: "2026-W51" }] },
+  ]) {
+    const draft = projection("draftActivities", input);
+    expect(draft.tools).toEqual([
+      { name: "draftActivities", code: "ok", week: "2026-W51", dates: [] },
+    ]);
+    expect(
+      matchesRoute([draft], {
+        required: ["draftActivities"],
+        dates: ["2026-12-20"],
+      }),
+    ).toBe(false);
+  }
+  const grant = projection("beginCoachWork", { kind: "recordUpdate" });
+  const end = { ...projectStep(step), ordinal: 2 };
+  const correction = { required: ["beginCoachWork" as const], ordered: true };
+  expect(matchesRoute([grant, end], correction)).toBe(true);
+  expect(matchesRoute([grant, end], { required: [] })).toBe(false);
+  expect(matchesRoute([grant, offer, end], correction)).toBe(false);
+});

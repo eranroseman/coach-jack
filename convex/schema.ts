@@ -119,6 +119,7 @@ const revision = v
   })
   .partial();
 export const planChange = v.union(
+  v.object({ kind: v.literal("createGoal"), words: v.string(), pillar }),
   v.object({
     kind: v.literal("createWeek"),
     week: v.string(),

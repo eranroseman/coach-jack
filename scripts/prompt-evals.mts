@@ -396,6 +396,19 @@ const recordWork = new Set<ToolName>([
 export function matchesRoute(steps: ProjectedStep[], route: Route) {
   const calls = steps.flatMap((step) => step.tools);
   if (calls.some((tool) => tool.code !== "ok")) return false;
+  // Correcting a mistaken premise retires the pending card at the work grant itself.
+  if (
+    route.ordered &&
+    route.required.length === 1 &&
+    route.required[0] === "beginCoachWork"
+  )
+    return (
+      steps.length === 2 &&
+      calls.length === 1 &&
+      steps[0].finish === "tool-calls" &&
+      steps[0].tools[0]?.name === "beginCoachWork" &&
+      steps[1].finish === "stop"
+    );
   const gate = calls.findIndex((tool) => tool.name === "beginCoachWork");
   if (gate !== -1) {
     const work = calls.findIndex((tool) => recordWork.has(tool.name));

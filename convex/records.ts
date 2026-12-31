@@ -68,6 +68,7 @@ type RecordChange =
   | { kind: "proposalOffered" | "substitutionDecision" }
   | {
       kind: "proposalClosed" | "planChanged";
+      goals?: number;
       routines?: number;
       weeklyPlans?: number;
       plannedActivities?: number;
@@ -114,6 +115,8 @@ export async function recordChanged(
       break;
     case "planChanged":
     case "proposalClosed":
+      if (change.goals)
+        patch.goalCount = (record.goalCount ?? 0) + change.goals;
       if (change.routines)
         patch.routineCount = (record.routineCount ?? 0) + change.routines;
       if (change.weeklyPlans)

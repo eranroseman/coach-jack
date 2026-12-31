@@ -1,4 +1,5 @@
 import { getPilotForUser } from "./pilot";
+import { recordGoals } from "./goals";
 import { readCoachWeek } from "./weekly";
 
 import { v } from "convex/values";
@@ -148,6 +149,9 @@ export const snapshot = internalQuery({
           async ({ id }) => (await ctx.db.get("activities", id))?.start ?? null,
         ),
       ),
+      goals: (await recordGoals(ctx, record)).map(
+        ({ words, pillar, status }) => ({ words, pillar, status }),
+      ),
       answers: profile?.answers ?? {},
       review: review && { answers: review.answers, complete: review.complete },
       reflections: reflections.map(({ _id: id, date, text, activityId }) => ({
@@ -177,6 +181,10 @@ export const removed = internalQuery({
       throw new Error("Unknown record");
     return (
       !(await ctx.db.get("records", recordId)) &&
+      !(await ctx.db
+        .query("goals")
+        .withIndex("by_record", (q) => q.eq("recordId", recordId))
+        .first()) &&
       !(await ctx.db
         .query("reminderSlots")
         .withIndex("by_record_slot", (q) => q.eq("recordId", recordId))

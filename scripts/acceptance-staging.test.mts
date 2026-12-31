@@ -97,6 +97,7 @@ test.each([
       expect(await readFile(entry, "utf8")).toBe(formattedEntry);
       const modules = await readdir(join(directory, "convex"));
       expect(modules).toContain("acceptanceAuth.ts");
+      expect(modules).toContain("actionTools.ts");
       expect(modules.includes("acceptanceEvidence.ts")).toBe(capture);
       expect(await buildHasSignInRoute(directory)).toBe(true);
     });

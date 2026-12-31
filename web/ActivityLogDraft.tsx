@@ -1,5 +1,5 @@
 import { matchFor } from "../convex/domain/weeklyCounts";
-import { weekBounds } from "../convex/domain/isoCalendar";
+import { weekBounds, weekOf } from "../convex/domain/isoCalendar";
 import { pillarLabels } from "./formatSchedule";
 import { ActionFields } from "./ActionFields";
 import { describeCriteria } from "../convex/domain/actions";
@@ -204,7 +204,9 @@ export function ActivityLogDraft({
                 );
               })}
               {draft.choices?.map((choice) => {
-                const week = draft.basis?.week ?? row.week;
+                if (row.match) return null;
+                const week = row.date ? weekOf(row.date) : row.week;
+                if (choice.week && choice.week !== week) return null;
                 const match =
                   week &&
                   matchFor(

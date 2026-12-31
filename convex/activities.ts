@@ -292,8 +292,26 @@ export async function saveBatch(
   const existing = await Promise.all(
     ids.map((id) => lookup(ctx, recordId, id)),
   );
-  if (single && existing[0]?.status === "removed")
-    return [{ activityId: existing[0].activityId, status: "removed" }];
+  // Singular receipts were bound independently. A removed row no longer
+  // has a digest, so only validate the surviving rows on legacy replay.
+  if (legacy && existing.some(Boolean)) {
+    return Promise.all(
+      existing.map(async (receipt, i) => {
+        if (!receipt) throw new ConvexError("MISSING_RECEIPT");
+        if (receipt.status !== "removed") {
+          const { matches, ...fields } = items[i];
+          const [expected] = await submissionDigests(
+            [{ ...normalizeActivity(fields), matches }],
+            basis,
+            legacy,
+          );
+          if (receipt.digest !== expected)
+            throw new ConvexError("SUBMISSION_MISMATCH");
+        }
+        return { activityId: receipt.activityId, status: receipt.status };
+      }),
+    );
+  }
   const normalized = items.map(({ matches, ...fields }) => ({
     ...normalizeActivity(fields),
     matches,
@@ -302,10 +320,7 @@ export async function saveBatch(
   if (existing.some(Boolean)) {
     return existing.map((receipt, i) => {
       if (!receipt) throw new ConvexError("MISSING_RECEIPT");
-      if (
-        !(legacy && receipt.status === "removed") &&
-        receipt.digest !== digests[i]
-      )
+      if (receipt.digest !== digests[i])
         throw new ConvexError("SUBMISSION_MISMATCH");
       return { activityId: receipt.activityId, status: receipt.status };
     });

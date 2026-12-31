@@ -1,6 +1,6 @@
 import { RoutineEditor } from "./RoutineEditor";
 import { ConvexError } from "convex/values";
-import { EntryReview } from "./EntryReview";
+import { EntryReview, confirmEntryRemoval } from "./EntryReview";
 import { PlanEditor } from "./PlanEditor";
 import { describeCriteria } from "../convex/domain/actions";
 import {
@@ -571,15 +571,7 @@ export function ThisWeek({
         setNotice("stale");
         return;
       }
-      const impact = affected.length
-        ? `\n\nThis affects these commitments\n${affected.map((plan) => `• ${plan.type}`).join("\n")}`
-        : "";
-      if (
-        !window.confirm(
-          `Remove ${activity.entryLabel} · ${activity.type} ${activity.date ? `on ${formatDate(activity.date)}` : `in ${activity.week}`}?${impact}`,
-        )
-      )
-        return;
+      if (!confirmEntryRemoval(activity, affected)) return;
       await remove({ ...target, expectedVersion, revision });
       setDraft((value) => (value?.item.id === activity.id ? undefined : value));
       setNotice("removed");

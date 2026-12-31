@@ -1,4 +1,8 @@
-import { useQuery } from "convex/react";
+import { useState } from "react";
+import { ActivityForm } from "./ActivityForm";
+import { formatDate } from "./formatSchedule";
+import type { CompletedActivity } from "../convex/weekly";
+import { useConvex, useMutation, useQuery } from "convex/react";
 import { api } from "../convex/_generated/api";
 import type { ActivityId } from "../convex/activities";
 import type { RecordId } from "../convex/records";
@@ -24,5 +28,123 @@ export function EntryReview({
         </div>
       )}
     </>
+  );
+}
+
+export function confirmEntryRemoval(
+  activity: CompletedActivity,
+  affected: { type: string }[],
+) {
+  const impact = affected.length
+    ? `\n\nThis affects these commitments\n${affected.map((plan) => `• ${plan.type}`).join("\n")}`
+    : "";
+  return window.confirm(
+    `Remove ${activity.entryLabel} · ${activity.type} ${activity.date ? `on ${formatDate(activity.date)}` : `in ${activity.week}`}?${impact}`,
+  );
+}
+export function ReceiptEditor({
+  recordId,
+  activityId,
+  close,
+}: {
+  recordId: RecordId;
+  activityId: ActivityId;
+  close: () => void;
+}) {
+  const target = { recordId, activityId };
+  const entry = useQuery(api.weekly.entry, target);
+  if (!entry)
+    return (
+      <div>
+        {entry === undefined ? "Loading entry…" : "Entry unavailable."}
+        <button type="button" onClick={close}>
+          Close
+        </button>
+      </div>
+    );
+  return (
+    <EditReceipt
+      target={target}
+      current={entry.activity}
+      timeZone={entry.timeZone}
+      close={close}
+    />
+  );
+}
+function EditReceipt({
+  target,
+  current,
+  timeZone,
+  close,
+}: {
+  target: { recordId: RecordId; activityId: ActivityId };
+  current: CompletedActivity;
+  timeZone: string;
+  close: () => void;
+}) {
+  const [activity] = useState(current);
+  const correct = useMutation(api.activities.correct);
+  const remove = useMutation(api.activities.remove);
+  const convex = useConvex();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  async function confirm() {
+    setBusy(true);
+    setFailed(false);
+    try {
+      const { revision, expectedVersion, affected } = await convex.query(
+        api.activities.previewRemoval,
+        target,
+      );
+      if (expectedVersion !== activity.version) {
+        setFailed(true);
+        return;
+      }
+      if (!confirmEntryRemoval(activity, affected)) return;
+      await remove({ ...target, revision, expectedVersion });
+      close();
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section aria-label="Review saved entry">
+      <h3>
+        {activity.entryLabel} · {activity.type}
+      </h3>
+      <EntryReview {...target} />
+      <ActivityForm
+        initial={activity}
+        timeZone={timeZone}
+        focusOnOpen
+        disabled={busy}
+        cancel={close}
+        correct={async (updated) => {
+          setBusy(true);
+          try {
+            await correct({
+              ...target,
+              expectedVersion: activity.version,
+              activity: updated,
+            });
+            close();
+          } finally {
+            setBusy(false);
+          }
+        }}
+      />
+      <button type="button" disabled={busy} onClick={() => void confirm()}>
+        Remove entry
+      </button>
+      {failed && (
+        <p role="alert">
+          Couldn’t remove this entry. Close and reopen it to check the latest
+          details.
+        </p>
+      )}
+    </section>
   );
 }

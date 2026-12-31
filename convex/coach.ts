@@ -10,7 +10,15 @@ import {
   internalAction,
   type ActionCtx,
 } from "./_generated/server";
-import { pillars } from "./domain/actions";
+import {
+  actionTools,
+  operations,
+  pairKey,
+  text,
+  optionalDraftText,
+  resolveReadWeek,
+  weekReadInput,
+} from "./actionTools";
 import { receiptValidator, type ActivityReceipt } from "./activities";
 import {
   readCoachPromptBlob,
@@ -41,64 +49,7 @@ import { turnFields } from "./schema";
 import type { Turn } from "./turnAccess";
 import type { readCoachWeek } from "./weekly";
 
-const text = z.string().trim().min(1);
-const optionalDraftText = text
-  .nullish()
-  .transform((value) => value ?? undefined);
-const minutes = z.number().int().positive();
-const planned = z.object({
-  type: text,
-  date: text.nullable(),
-  minutes,
-  intensity: text,
-  schedule: z.string(),
-  localTime: text.optional(),
-  fallback: z.object({ condition: text, type: text, minutes }).optional(),
-});
-const plannedId = text;
-const change = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("createWeek"),
-    week: text,
-    activities: z.array(planned).min(1),
-  }),
-  z.object({ kind: z.literal("addActivity"), week: text, activity: planned }),
-  z.object({
-    kind: z.literal("reviseActivity"),
-    plannedId,
-    patch: planned.partial().extend({
-      localTime: text.nullable().optional(),
-      fallback: planned.shape.fallback.unwrap().nullable().optional(),
-    }),
-  }),
-  z.object({ kind: z.literal("skipActivity"), plannedId }),
-  z.object({ kind: z.literal("unskipActivity"), plannedId }),
-  z.object({ kind: z.literal("unlinkActivity"), plannedId, activityId: text }),
-  z.object({
-    kind: z.literal("reconsiderSubstitution"),
-    plannedId,
-    activityId: text,
-  }),
-  z.object({ kind: z.literal("removePlannedActivity"), plannedId }),
-  z.object({
-    kind: z.literal("linkActivity"),
-    plannedId,
-    activityId: text,
-    basis: z.enum(["attempt", "fallback", "substitution", "shared"]),
-    replaceActivityId: text.optional(),
-  }),
-]);
 const week = z.object({ week: text });
-const weekReadInput = z.object({
-  week: text.describe(
-    "A local YYYY-MM-DD date in the requested week, or its exact ISO week identifier.",
-  ),
-});
-
-function resolveReadWeek(week: string) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(week) ? weekOf(week) : week;
-}
-
 const answer = text.nullable();
 function answerFields<T extends readonly string[]>(topics: T) {
   return z.object(
@@ -108,7 +59,12 @@ function answerFields<T extends readonly string[]>(topics: T) {
   );
 }
 
-type DraftState = {
+export type DraftState = {
+  refusals?: Map<
+    string,
+    Extract<PlanChange, { kind: "reconsiderSubstitution" }>
+  >;
+  countAnswer?: boolean;
   draft?: ActivityLogDraft;
   attempted?: boolean;
   invalid?: boolean;
@@ -122,6 +78,7 @@ const readToolNames = [
   "eligibleReminders",
   "readWeek",
   "readProgress",
+  "readGoals",
   "readAnswers",
   "readReview",
   "readReflections",
@@ -152,7 +109,7 @@ Use beginCoachWork with kind activityReport only for a separate new activity rep
 
 When your reply asks for the missing date of a reported activity, start the reply with ${dateQuestionPrefix} followed by the question. This allows a short date answer on the next turn. Use this marker only when asking for an activity's date.
 
-If the message checks a previous save and separately reports a new outing, resolve the status first and supply that answer as statusAnswer when calling beginCoachWork. Then draft only the newly reported activity, even if its details match an earlier entry. For a plan proposal, explicit profile or check-in update, reflection, substitution decision, or reminder change, use beginCoachWork with kind recordUpdate. Read-only tools can be used before or after requesting access. After beginCoachWork succeeds, use the now available tool for the authorized operation.`;
+If the message checks a previous save and separately reports a new outing, resolve the status first and supply that answer as statusAnswer when calling beginCoachWork. Then draft only the newly reported activity, even if its details match an earlier entry. When the person explicitly corrects the rationale of a pending proposal or asks to withdraw it, call beginCoachWork with kind recordUpdate to close it and stop without another tool. For a goal or plan proposal, explicit profile or check-in update, reflection, substitution decision, or reminder change, use beginCoachWork with kind recordUpdate. Read-only tools can be used before or after requesting access. After beginCoachWork succeeds, use the now available tool for the authorized operation.`;
 
 function modelWeek(week: Awaited<ReturnType<typeof readCoachWeek>>) {
   return {
@@ -179,60 +136,11 @@ function coachTools(
   state: DraftState,
   versions: Record<string, number>,
 ) {
-  // Tool errors can contain validator inputs, record data or upstream response bodies.
-  function operation<Input, Output>(
-    inputSchema: z.ZodType<Input>,
-    run: (input: Input) => Promise<Output>,
-    description?: string,
-    requiredMode?: WorkKind,
-  ) {
-    return tool<Input, unknown, Record<string, never>>({
-      inputSchema,
-      description,
-      execute: async (input: Input) => {
-        try {
-          if (
-            state.attempted ||
-            (requiredMode && state.mode !== requiredMode)
-          ) {
-            state.invalid = true;
-            throw new Error("Operation unavailable");
-          }
-          return await run(input);
-        } catch {
-          return { error: "OPERATION_UNAVAILABLE" };
-        }
-      },
-    });
-  }
-
-  function update<Input, Output>(
-    schema: z.ZodType<Input>,
-    run: (input: Input) => Promise<Output>,
-  ) {
-    return operation(schema, run, undefined, "recordUpdate");
-  }
-
+  const { operation, update } = operations(state);
   const facts = internal.coachingFacts;
   const reflectionCursors = new Map<string, string>();
-  // A refusal identifies the decision we read, even if another tab replaces it.
-  // Keep that identity inside the turn and let the model select only the pair.
-  type Reconsideration = Extract<
-    PlanChange,
-    { kind: "reconsiderSubstitution" }
-  >;
-  const refusals = new Map<string, Reconsideration>();
-  const pairKey = (pair: { plannedId: string; activityId: string }) =>
-    JSON.stringify([pair.plannedId, pair.activityId]);
-
-  function resolveChange(input: z.infer<typeof change>): PlanChange {
-    if (input.kind !== "reconsiderSubstitution") return input as PlanChange;
-    const refusal = refusals.get(pairKey(input));
-    if (!refusal) throw new ConvexError("STALE_SUBSTITUTION_DECLINE");
-    return refusal;
-  }
-
   return {
+    ...actionTools(ctx, turn, asOf, state),
     eligibleReminders: operation(z.object({}), () =>
       ctx.runQuery(internal.reminders.eligible, turn),
     ),
@@ -250,7 +158,7 @@ function coachTools(
           ...turn,
         });
         for (const pair of result.declinedSubstitutions) {
-          refusals.set(pairKey(pair), {
+          state.refusals?.set(pairKey(pair), {
             kind: "reconsiderSubstitution",
             ...pair,
           });
@@ -268,69 +176,6 @@ function coachTools(
       (input) =>
         ctx.runQuery(internal.coachTurns.progress, { ...input, asOf, ...turn }),
       "Read current totals and weekly rows for up to 84 inclusive dates, including empty weeks. completedCount covers all pillars. Physical activity, active days and duration metrics cover movement only. Disclose excludedUndatedCount when partial weeks omit actions of unknown date. If the person asks to save first, defer this lookup in draftActivities.reads. Calling it now would omit the new activity.",
-    ),
-    draftActivities: operation(
-      z.object({
-        reads: z
-          .array(
-            z.discriminatedUnion("name", [
-              z.object({ name: z.literal("readWeek"), args: weekReadInput }),
-              z.object({ name: z.literal("readReview"), args: weekReadInput }),
-              z.object({
-                name: z.literal("readProgress"),
-                args: z.object({
-                  start: text,
-                  end: text,
-                  includePlanAdherence: z.boolean().optional(),
-                }),
-              }),
-            ]),
-          )
-          .max(COACH_STEP_LIMIT - 1)
-          .describe(
-            "Lookups to perform only after Save activity. Include one readProgress for consecutive weekly totals up to 84 days, readReview for a check-in, or readWeek for detailed outcomes. Omit when no follow-up is requested.",
-          )
-          .optional(),
-        activities: z
-          .array(
-            z.object({
-              plannedId: optionalDraftText.transform(
-                (id) => id as PlannedId | undefined,
-              ),
-              type: text,
-              pillar: z.enum(pillars).optional(),
-              date: text.nullable(),
-              week: text.optional(),
-              minutes: minutes.nullable().optional(),
-              repsBySet: z
-                .array(z.number().int().nonnegative().nullable())
-                .optional(),
-              start: optionalDraftText,
-              intensity: optionalDraftText,
-              notes: optionalDraftText,
-            }),
-          )
-          .min(1),
-      }),
-      async (input) => {
-        state.attempted = true;
-        if (state.offered) throw new Error("Draft conflicts with proposal");
-        state.draft = await ctx.runQuery(internal.coachTurns.prepareDraft, {
-          ...input,
-          reads: (input.reads ?? []).map((read) =>
-            read.name === "readProgress"
-              ? read
-              : {
-                  name: read.name,
-                  args: { week: resolveReadWeek(read.args.week) },
-                },
-          ),
-          ...turn,
-        });
-        return { reviewPending: true };
-      },
-      "Prepare a new activity report or finish its pending clarification. Use date null with ISO week and pillar only for explicitly weekly reports. Ask for a missing date for an individual outing. For a question about the status of a previous save, check the receipt or use readWeek and leave the draft closed. When asked to save first, put the follow-up lookups in reads. Use a plannedId only for an explicitly identified ordinary attempt.",
-      "activityReport",
     ),
     readAnswers: operation(
       z.object({ topics: z.array(z.enum(profileTopics)) }),
@@ -399,15 +244,6 @@ function coachTools(
       (input) =>
         ctx.runMutation(internal.planDeclines.decline, { ...input, ...turn }),
     ),
-    offer: update(z.object({ reason: text, change }), async (input) => {
-      state.offered = true;
-      const result = await ctx.runMutation(internal.proposals.offer, {
-        ...turn,
-        reason: input.reason,
-        change: resolveChange(input.change),
-      });
-      return { proposalId: result.id, state: result.state };
-    }),
   };
 }
 
@@ -694,7 +530,11 @@ export const sendTurn = action({
         : completed;
       if (needsActivity) {
         reply = "Which activity does that date refer to?";
-      } else if (answerText && !activityCall && !state.attempted) {
+      } else if (
+        answerText &&
+        ((!activityCall && !state.attempted) ||
+          (state.countAnswer && validCalls))
+      ) {
         reply = answerText;
         asksActivityDate = dateQuestion && !granted && validCalls;
       } else if (completed && validCalls && validDraft) {

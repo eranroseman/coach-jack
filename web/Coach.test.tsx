@@ -2106,6 +2106,7 @@ test("Coach recalculates a changed count without automatically confirming it", a
   expect(countReview.mock.calls[0][1].report).toEqual(report);
   expect(confirm).toHaveBeenCalledTimes(1);
   expect(container.textContent).toContain("1 already logged");
+  expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1);
   await click("Save activity");
   expect(confirm.mock.calls[1][0]).toMatchObject({ basis, activities: [item] });
 });
@@ -2204,4 +2205,37 @@ test("Coach can cancel a pause or confirm just the selected invitations", async 
     revision: 2,
     selected: { revision: 2, actions: [], routines: [], reminders: ["c"] },
   });
+});
+
+test("Coach shows the exact goal and names a replacement supporting goal before approval", async () => {
+  const words = "Spend time outdoors";
+  send.mockResolvedValueOnce({
+    text: "Review",
+    receipts: [],
+    proposal: {
+      ...proposal,
+      change: { kind: "createGoal", words, pillar: "movement" },
+    },
+  });
+  await render();
+  await submit();
+  expect(container.querySelector(".proposal")?.textContent).toContain(words);
+  expect(respond).not.toHaveBeenCalled();
+  respond.mockResolvedValueOnce({ proposalId: "p", state: "applied" });
+  await click("Accept");
+  expect(container.textContent).toContain("Goal saved.");
+  send.mockResolvedValueOnce({
+    text: "Review",
+    receipts: [],
+    proposal: {
+      ...proposal,
+      id: "new",
+      goalNames: { g: words },
+      change: { kind: "reviseActivity", patch: { goalIds: ["g"] } },
+    },
+  });
+  await submit("Link that goal");
+  expect(container.querySelector(".proposal")?.textContent).toContain(
+    `Supports ${words}`,
+  );
 });

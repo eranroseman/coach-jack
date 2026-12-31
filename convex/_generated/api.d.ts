@@ -9,6 +9,7 @@
  */
 
 import type * as actionMatches from "../actionMatches.js";
+import type * as actionTools from "../actionTools.js";
 import type * as activities from "../activities.js";
 import type * as auth from "../auth.js";
 import type * as coach from "../coach.js";
@@ -50,6 +51,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   actionMatches: typeof actionMatches;
+  actionTools: typeof actionTools;
   activities: typeof activities;
   auth: typeof auth;
   coach: typeof coach;

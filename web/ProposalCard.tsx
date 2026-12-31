@@ -11,20 +11,24 @@ import {
 } from "./formatSchedule";
 
 type DetailFields = Extract<PlanChange, { kind: "reviseActivity" }>["patch"];
-function details({
-  type,
-  pillar,
-  criteria,
-  times,
-  hopedFor,
-  goalIds,
-  minutes,
-  intensity,
-  date,
-  schedule,
-  localTime,
-  fallback,
-}: DetailFields) {
+function details(
+  {
+    type,
+    pillar,
+    criteria,
+    times,
+    repeat,
+    hopedFor,
+    goalIds,
+    minutes,
+    intensity,
+    date,
+    schedule,
+    localTime,
+    fallback,
+  }: DetailFields,
+  names?: ProposalView["goalNames"],
+) {
   const parts = {
     date:
       date === null
@@ -41,7 +45,19 @@ function details({
     criteria: criteria && describeCriteria(criteria),
     times: times === 1 ? "Once" : times && `${times} times`,
     hopedFor: hopedFor === null ? "Remove hoped-for result" : hopedFor,
-    goals: goalIds && `${goalIds.length} linked goals`,
+    repeat:
+      repeat &&
+      (repeat.kind === "routine"
+        ? [repeat.ongoing ? "Repeat weekly" : "One-week routine", repeat.cue]
+            .filter(Boolean)
+            .join(" · ")
+        : `Experiment through ${formatDate(repeat.through)} · Notice ${repeat.notice}`),
+    goals:
+      goalIds &&
+      (goalIds.length
+        ? "Supports " +
+          goalIds.map((id) => names?.[id] ?? "Unavailable goal").join(", ")
+        : "No linked goals"),
     duration: minutes && `${minutes} min`,
     intensity,
     schedule: schedule === "" ? "No schedule" : schedule,
@@ -61,8 +77,14 @@ function details({
     ));
 }
 
-function Change({ change }: { change: PlanChange }) {
+function Change({ change, goalNames }: ProposalView) {
   switch (change.kind) {
+    case "createGoal":
+      return (
+        <p>
+          Add goal · {pillarLabels[change.pillar]} · {change.words}
+        </p>
+      );
     case "createWeek":
       return (
         <>
@@ -73,7 +95,7 @@ function Change({ change }: { change: PlanChange }) {
           <ul>
             {change.activities.map((item, index) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: Proposed activities have no IDs and this list is immutable.
-              <li key={index}>{details(item)}</li>
+              <li key={index}>{details(item, goalNames)}</li>
             ))}
           </ul>
         </>
@@ -90,11 +112,11 @@ function Change({ change }: { change: PlanChange }) {
             </>
           )}
           {" · "}
-          {details(change.activity)}
+          {details(change.activity, goalNames)}
         </p>
       );
     case "reviseActivity":
-      return <p>Update · {details(change.patch)}</p>;
+      return <p>Update · {details(change.patch, goalNames)}</p>;
     case "skipActivity":
       return (
         <p>
@@ -224,7 +246,7 @@ function Card({ proposal, decision, onDecide }: Props) {
               {line}
             </p>
           ))}
-      <Change change={proposal.change} />
+      <Change {...proposal} />
       <p>{proposal.reason}</p>
       {(!state || busy) && (
         <div ref={trackActions} className="proposal-actions">
@@ -247,7 +269,11 @@ function Card({ proposal, decision, onDecide }: Props) {
           </button>
         </div>
       )}
-      <ProposalDecisionStatus decision={displayed} statusRef={status} />
+      <ProposalDecisionStatus
+        goal={proposal.change.kind === "createGoal"}
+        decision={displayed}
+        statusRef={status}
+      />
     </article>
   );
 }

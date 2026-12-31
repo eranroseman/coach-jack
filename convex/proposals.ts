@@ -16,7 +16,6 @@ import {
   applyPrepared,
   proposalReviewLine,
   type Prepared,
-  type ProposalReviewLine,
   type PlanChange,
 } from "./planChanges";
 export type { PlanChange } from "./planChanges";
@@ -25,6 +24,7 @@ export const proposalValidator = v.object({
   id: v.id("proposals"),
   reason: v.string(),
   change: planChange,
+  goalNames: v.optional(v.record(v.string(), v.string())),
   context: v.optional(v.array(v.string())),
   review: v.optional(v.array(proposalReviewLine)),
   state: v.union(v.literal("pending"), closedState),
@@ -35,7 +35,7 @@ export type ProposalReceipt = {
   state: Infer<typeof closedState>;
 };
 
-function reviewFields(review: ProposalReviewLine[]) {
+function reviewFields({ review, goalNames }: Prepared) {
   // Keep the original string context for clients that have yet to reload.
   const context = review.map(
     ({ label, day, clockTime, startDescription, details }) =>
@@ -48,7 +48,11 @@ function reviewFields(review: ProposalReviewLine[]) {
         .filter(Boolean)
         .join(" · "),
   );
-  return { context, ...(review.length > 0 && { review }) };
+  return {
+    ...(goalNames && Object.keys(goalNames).length && { goalNames }),
+    context,
+    ...(review.length > 0 && { review }),
+  };
 }
 
 const changedProposalErrors = new Set([
@@ -109,7 +113,7 @@ async function view(
   const assessment = await assess(ctx, recordId, change, versions);
   if (typeof assessment === "string")
     return { ...card, state: "stale", context: [] };
-  return { ...card, state, ...reviewFields(assessment.review) };
+  return { ...card, state, ...reviewFields(assessment) };
 }
 
 async function storedPendingProposal(ctx: QueryCtx, turn: Doc<"coachTurns">) {
@@ -138,7 +142,7 @@ async function close(
   record: Doc<"records">,
   proposalId: Proposal["_id"],
   state: ProposalReceipt["state"],
-  counts: { weeklyPlans?: number; plannedActivities?: number } = {},
+  counts: Awaited<ReturnType<Prepared["apply"]>> = {},
 ) {
   await ctx.db.patch("proposals", proposalId, { state });
   await recordChanged(ctx, record, { kind: "proposalClosed", ...counts });
@@ -187,7 +191,7 @@ export const offer = internalMutation({
       throw new ConvexError("SUBSTITUTION_DECLINED");
     if (assessment === "changed")
       throw new Error("New proposal has no saved versions");
-    const { change, review, weeks } = assessment;
+    const { change, weeks } = assessment;
     const versions = await Promise.all(
       [...weeks].map(async (week) => ({
         week,
@@ -203,7 +207,13 @@ export const offer = internalMutation({
     });
     await ctx.db.patch("coachTurns", current._id, { proposalId: id });
     await recordChanged(ctx, record, { kind: "proposalOffered" });
-    return { id, reason, ...reviewFields(review), change, state: "pending" };
+    return {
+      id,
+      reason,
+      ...reviewFields(assessment),
+      change,
+      state: "pending",
+    };
   },
 });
 

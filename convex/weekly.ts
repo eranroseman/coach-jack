@@ -644,6 +644,20 @@ export const get = query({
   },
 });
 
+export const entry = query({
+  args: { recordId: v.id("records"), activityId: v.id("activities") },
+  returns: v.nullable(
+    v.object({ activity: editableActivity, timeZone: v.string() }),
+  ),
+  handler: async (ctx, { recordId, activityId }) => {
+    const record = await requireActiveRecord(ctx, recordId);
+    const row = await ctx.db.get("activities", activityId);
+    return row?.recordId === recordId
+      ? { activity: activityDetail(row), timeZone: record.timeZone }
+      : null;
+  },
+});
+
 export const overview = query({
   args: { recordId: v.id("records"), week: v.string(), asOf: v.string() },
   returns: weekOverviewValidator,

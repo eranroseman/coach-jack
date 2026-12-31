@@ -11,13 +11,13 @@ import {
 import { reading, running } from "./turnAccess";
 import { validateLocalDate, weekBounds } from "./domain/calendar";
 import { recordChanged, type RecordId } from "./records";
-import { answers, turnFields } from "./schema";
+import { recordGoals } from "./goals";
+import { goalFields, answers, turnFields } from "./schema";
 import { checkInValidator, readCheckIn } from "./weekly";
 
 export const profileTopics = [
   "motivation",
   "background",
-  "goal",
   "current_activity",
   "past_experiences",
   "limitations",
@@ -73,6 +73,34 @@ function review(ctx: QueryCtx, recordId: RecordId, week: string) {
     .unique();
 }
 
+export const readGoals = internalQuery({
+  args: turnFields,
+  returns: v.object({
+    focusId: v.nullable(v.id("goals")),
+    goals: v.array(
+      v.object({
+        id: v.id("goals"),
+        words: goalFields.words,
+        status: goalFields.status,
+        pillar: goalFields.pillar,
+      }),
+    ),
+  }),
+  handler: async (ctx, turn) => {
+    const { record } = await reading(ctx, turn);
+    const goals = await recordGoals(ctx, record);
+    return {
+      focusId: record.focusId ?? null,
+      goals: goals.map(({ _id: id, words, status, pillar }) => ({
+        id,
+        words,
+        status,
+        pillar,
+      })),
+    };
+  },
+});
+
 export const readAnswers = internalQuery({
   args: { ...turnFields, topics: v.array(v.string()) },
   returns: answers,
@@ -80,8 +108,9 @@ export const readAnswers = internalQuery({
     await reading(ctx, turn);
     const saved = await profile(ctx, turn.recordId);
     return Object.fromEntries(
-      Object.entries(saved?.answers ?? {}).filter(([key]) =>
-        topics.includes(key),
+      Object.entries(saved?.answers ?? {}).filter(
+        ([key]) =>
+          topics.includes(key) && profileTopics.some((topic) => topic === key),
       ),
     );
   },

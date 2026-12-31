@@ -44,7 +44,11 @@ import {
   sameSelection,
   type RecordId,
 } from "./records";
-import type { MatchChoice, WeeklyReport } from "./domain/weeklyCounts";
+import {
+  matchFor,
+  type MatchChoice,
+  type WeeklyReport,
+} from "./domain/weeklyCounts";
 import {
   activityInputFields,
   modelSelection,
@@ -244,7 +248,9 @@ const reviewedFields = {
 };
 export const draftValidator = v.object({
   basis: v.optional(basisValidator),
-  choices: v.optional(v.array(choiceValidator)),
+  choices: v.optional(
+    v.array(choiceValidator.extend({ week: v.optional(v.string()) })),
+  ),
   report: v.optional(reportValidator),
   activities: v.array(
     v.object({ ...reviewedFields, planned: v.optional(plannedDraftValidator) }),
@@ -253,7 +259,7 @@ export const draftValidator = v.object({
 });
 export type ActivityLogDraft = {
   basis?: CountBasis;
-  choices?: MatchChoice[];
+  choices?: (MatchChoice & { week?: string })[];
   report?: WeeklyReport;
   activities: (DraftRow & { planned?: PlannedDraft })[];
   reads: PendingRead[];
@@ -617,6 +623,7 @@ export const prepareDraft = internalQuery({
     activities: v.array(
       v.object({
         ...activityInputFields,
+        plannedIds: v.optional(v.array(v.id("plannedActivities"))),
         plannedId: v.optional(v.id("plannedActivities")),
       }),
     ),
@@ -634,10 +641,36 @@ export const prepareDraft = internalQuery({
     if (!current.reservationDate) throw new ConvexError("TURN_CLOSED");
     const today = current.reservationDate;
     validateReads(reads);
+    const choices = new Map<PlannedId, MatchChoice>();
     const items = await Promise.all(
-      activities.map(async ({ plannedId, ...fields }, index) => {
+      activities.map(async ({ plannedId, plannedIds, ...fields }, index) => {
         const item = normalizeActivity(fields);
         checkActivityDate(item, today);
+        if (plannedIds) {
+          if (plannedId || new Set(plannedIds).size !== plannedIds.length)
+            throw new ConvexError({ code: "MATCH_CHANGED", index });
+          const matches = [];
+          for (const id of plannedIds) {
+            const plan = await ctx.db.get("plannedActivities", id);
+            if (
+              plan?.recordId !== turn.recordId ||
+              plan.state !== "active" ||
+              plan.effectiveWeek !== item.week
+            )
+              throw new ConvexError({ code: "MATCH_CHANGED", index });
+            const choice = {
+              plannedId: id,
+              week: plan.effectiveWeek,
+              planned: plan.effective,
+              version: plan.version,
+            };
+            const match = matchFor(item, choice);
+            if (!match) throw new ConvexError({ code: "MATCH_CHANGED", index });
+            choices.set(id, choice);
+            matches.push(match);
+          }
+          return { ...item, matches };
+        }
         if (!plannedId) return item;
         const planned = await ctx.db.get("plannedActivities", plannedId);
         if (planned?.recordId !== turn.recordId)
@@ -650,7 +683,11 @@ export const prepareDraft = internalQuery({
       }),
     );
     await checkMatches(ctx, turn.recordId, items);
-    return { activities: items, reads };
+    return {
+      activities: items,
+      reads,
+      ...(choices.size && { choices: [...choices.values()] }),
+    };
   },
 });
 
