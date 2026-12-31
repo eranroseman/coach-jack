@@ -9,6 +9,15 @@ export const pillars = [
 
 export type Pillar = (typeof pillars)[number];
 
+export const pillarLabels: Record<Pillar, string> = {
+  movement: "Physical activity",
+  nutrition: "Nutrition",
+  sleep: "Restorative sleep",
+  stress: "Stress management",
+  connection: "Positive social connection",
+  substances: "Avoidance of risky substances",
+};
+
 export type Criteria =
   | { kind: "done" }
   | { kind: "minutes"; minutes: number; intensity?: string }

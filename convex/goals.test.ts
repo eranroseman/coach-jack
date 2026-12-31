@@ -470,3 +470,75 @@ test("pause labels distinguish same-time routines and reminders by source and cr
     );
   }
 });
+
+test("a same-time walk can be paused by pillar and fallback independently", async () => {
+  const { alice } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  const id = await alice.mutation(api.goals.create, {
+    recordId,
+    words: "Walk",
+    pillar: "movement",
+    revision: 0,
+  });
+  const week = "2026-W52";
+  const walk = {
+    type: "Walk",
+    date: "2026-12-21",
+    localTime: "13:00",
+    minutes: 15,
+    schedule: "",
+    goalIds: [id],
+    repeat: { kind: "routine" as const, ongoing: true },
+  };
+  await alice.mutation(api.planChanges.apply, {
+    recordId,
+    revision: 0,
+    change: {
+      kind: "createWeek",
+      week,
+      activities: [
+        walk,
+        { ...walk, pillar: "connection" },
+        {
+          ...walk,
+          fallback: { condition: "rain", type: "Indoor walk", minutes: 5 },
+        },
+      ],
+    },
+  });
+  await alice.mutation(api.reminders.update, {
+    recordId,
+    daily: { enabled: true },
+  });
+  const { actions, reminders, routines, labels, revision } = await alice.query(
+    api.goals.previewPause,
+    { recordId, id },
+  );
+  for (const group of [actions, reminders, routines]) {
+    const descriptions = group.map((key) => labels[key]);
+    expect(new Set(descriptions).size).toBe(3);
+    expect(descriptions).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("Positive social connection"),
+        expect.stringMatching(/Physical activity.*rain.*Indoor walk.*5 min/),
+      ]),
+    );
+  }
+  const chosen = actions.find((key) => labels[key].includes("Indoor walk"))!;
+  await alice.mutation(api.goals.change, {
+    recordId,
+    id,
+    revision,
+    status: "paused",
+    selected: { revision, actions: [chosen], reminders: [], routines: [] },
+  });
+  const overview = await alice.query(api.weekly.overview, {
+    recordId,
+    week,
+    asOf: "2026-12-20",
+  });
+  expect(overview.planned.filter((item) => item.paused)).toMatchObject([
+    { id: chosen, fallback: { type: "Indoor walk" } },
+  ]);
+  expect(overview.planned.filter((item) => !item.paused)).toHaveLength(2);
+});

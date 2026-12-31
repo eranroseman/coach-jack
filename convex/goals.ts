@@ -5,7 +5,7 @@ import { recordChanged, requireActiveRecord } from "./records";
 import { goalFields } from "./schema";
 import { Temporal } from "@js-temporal/polyfill";
 import { localDateAt, weekOf } from "./domain/calendar";
-import { describeCriteria } from "./domain/actions";
+import { describeCriteria, pillarLabels } from "./domain/actions";
 import type { PlannedDraft } from "./domain/outcomes";
 import { pauseAction } from "./planChanges";
 import { instant, recomputeDue, schedule } from "./reminderSchedule";
@@ -103,11 +103,22 @@ const weekday = new Intl.DateTimeFormat("en-US", {
 });
 
 function actionLabel(plan: PlannedDraft, week?: string, fulfilledCount = 0) {
-  const { type, date, localTime, schedule, repeat, criteria, times, hopedFor } =
-    plan;
+  const {
+    type,
+    date,
+    localTime,
+    schedule,
+    repeat,
+    criteria,
+    times,
+    hopedFor,
+    pillar,
+    fallback,
+  } = plan;
   const day = date ? weekday.format(new Date(date)) : "Flexible";
   return [
     type,
+    pillarLabels[pillar],
     day,
     week && (date ?? week),
     localTime,
@@ -119,6 +130,8 @@ function actionLabel(plan: PlannedDraft, week?: string, fulfilledCount = 0) {
         ? `${times - fulfilledCount} remaining of ${times}`
         : `${times} times per week`),
     hopedFor,
+    fallback &&
+      `If ${fallback.condition}, ${fallback.type} · ${describeCriteria(fallback.criteria)}`,
     repeat?.kind === "experiment" && `through ${repeat.through}`,
   ]
     .filter(Boolean)
