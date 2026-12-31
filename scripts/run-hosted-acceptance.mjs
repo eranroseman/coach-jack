@@ -1787,68 +1787,34 @@ async function runHosted(values, comparison) {
           } finally {
             browserMs = Math.round(performance.now() - browserStart);
           }
-          if (comparison) {
-            const { checkDiagnosticSuite, collectPromptObservations } =
-              await import("./prompt-evals.mts");
-            const captures = [];
-            const observations = [];
-            const ctx = {
-              candidate,
-              fixtures,
-              accounts,
-              baseUrl,
-              invoke,
-              ...(hooks
-                ? {
-                    onCapture: (rows) => {
-                      captures.push(...rows);
-                    },
-                    onObservations: async (rows) => {
-                      observations.push(...rows);
-                    },
-                  }
-                : {}),
-            };
-            const outcomes = await checkDiagnosticSuite(ctx, directory);
-            comparison.result.cases = outcomes.cases;
-            scenarioCleanupConfirmed = outcomes.cleanupConfirmed;
-            if (
-              !browserFailure &&
-              hooks &&
-              outcomes.cleanupConfirmed &&
-              outcomes.cases.every((row) => row.outcome === "passed")
-            ) {
-              try {
-                const pilot = new Map(
-                  [...fixtures].filter(
-                    ([role]) => !browserCaseIds.includes(role),
-                  ),
-                );
-                await collectPromptObservations({ ...ctx, fixtures: pilot });
-                hooks.onCapture(captures);
-                await hooks.onObservations(observations);
-                comparison.result.conductCases = diagnostic.conductCases;
-                comparison.result.projectConduct = diagnostic.project;
-              } catch {
-                // Missing capture, calibration or route proof blocks conduct.
+          if (capture) {
+            try {
+              const { runPromptSuite } = await import("./prompt-suite.mts");
+              const outcomes = await runPromptSuite(
+                { candidate, fixtures, baseUrl, accounts, invoke },
+                directory,
+                {
+                  mode: comparison ? "comparison" : "strict",
+                  includePilot: !browserFailure,
+                  review: hooks,
+                },
+              );
+              if (comparison) {
+                comparison.result.cases = outcomes.cases;
+                scenarioCleanupConfirmed = outcomes.cleanupConfirmed;
+                if (outcomes.reviewCompleted) {
+                  comparison.result.conductCases = diagnostic.conductCases;
+                  comparison.result.projectConduct = diagnostic.project;
+                }
+              } else {
+                promptOutcomes = outcomes.cases;
               }
+            } catch {
+              throw (
+                browserFailure ??
+                new Error("Prompt acceptance blocked or failed.")
+              );
             }
-          } else if (capture) {
-            const { checkPromptSuite } = await import("./prompt-evals.mts");
-            promptOutcomes = await checkPromptSuite(
-              {
-                candidate,
-                ...hooks,
-                fixtures,
-                baseUrl,
-                accounts,
-                invoke,
-              },
-              directory,
-              { includePilot: !browserFailure },
-            ).catch(() => {
-              throw new Error("Prompt acceptance blocked or failed.");
-            });
           }
           if (browserFailure) throw browserFailure;
           if (minutes) await reviewWindow(Number(minutes), baseUrl, accounts);
