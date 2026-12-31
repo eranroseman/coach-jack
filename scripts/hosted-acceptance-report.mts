@@ -15,6 +15,19 @@ export type HostedCase = {
   durationMs: number;
 };
 
+export type GapReason =
+  | "missing"
+  | "duplicate"
+  | "invalid-status"
+  | "invalid-duration"
+  | "skipped"
+  | "interrupted";
+
+export type BrowserDiagnostic = {
+  failures: { id: string; status: "failed" | "timedOut" }[];
+  gaps: { id: string; reason: GapReason }[];
+};
+
 type Result = {
   status: string;
   duration?: number;
@@ -72,47 +85,77 @@ export function requiredCasesPassed(
 export function assessBrowserCases(
   suites: Suite[],
   required: readonly string[],
-  observeCases?: (rows: readonly HostedCase[]) => void,
+  observeCases?: (
+    rows: readonly HostedCase[],
+    diagnostic: BrowserDiagnostic,
+  ) => void,
 ): {
   passed: boolean;
   retries: number;
   lines: string[];
   cases: HostedCase[] | null;
+  diagnostic: BrowserDiagnostic;
 } {
   const titles = new Set(required);
   const results: { id: string; status: string | undefined }[] = [];
   const projected: HostedCase[] = [];
+  const diagnostic: BrowserDiagnostic = { failures: [], gaps: [] };
+  const gapsByTitle = new Map<string, Set<GapReason>>();
   let complete = true;
   const lines: string[] = [];
   let retries = 0;
   for (const current of cases(suites)) {
     const { spec, result } = current;
-    if (!titles.has(spec.title)) continue;
+    const id = spec.title;
+    if (!titles.has(id)) continue;
+    const reasons = gapsByTitle.get(id) ?? new Set<GapReason>();
+    if (gapsByTitle.has(id)) reasons.add("duplicate");
+    gapsByTitle.set(id, reasons);
+
     const status = hostedCaseStatuses.find(
       (status) => status === result?.status,
     );
-    const durationMs = result?.duration;
-    results.push({ id: spec.title, status });
+    results.push({ id, status });
     retries += current.retries;
-    appendCaseLines(lines, current, status);
-    if (
-      status === undefined ||
-      typeof durationMs !== "number" ||
-      !Number.isFinite(durationMs) ||
-      durationMs < 0
-    ) {
-      complete = false;
+    let durationMs: number | undefined;
+    if (!result) {
+      reasons.add("missing");
+    } else if (!status) {
+      reasons.add("invalid-status");
     } else {
-      projected.push({ id: spec.title, status, durationMs });
+      if (status === "failed" || status === "timedOut") {
+        diagnostic.failures.push({ id, status });
+      }
+      if (status === "skipped" || status === "interrupted") {
+        reasons.add(status);
+      }
+      const duration = result.duration;
+      if (
+        typeof duration === "number" &&
+        Number.isFinite(duration) &&
+        duration >= 0
+      ) {
+        durationMs = duration;
+        projected.push({ id, status, durationMs });
+      } else {
+        reasons.add("invalid-duration");
+      }
+    }
+    if (durationMs === undefined) complete = false;
+    appendCaseLines(lines, current, status, durationMs);
+  }
+  for (const id of titles) {
+    for (const reason of gapsByTitle.get(id) ?? (["missing"] as const)) {
+      diagnostic.gaps.push({ id, reason });
     }
   }
-  // An incomplete report can still contain confirmed failures.
-  observeCases?.(projected);
+  observeCases?.(projected, diagnostic);
   return {
     passed: requiredCasesPassed(required, results),
     retries,
     lines,
     cases: complete ? projected : null,
+    diagnostic,
   };
 }
 
@@ -120,6 +163,7 @@ function appendCaseLines(
   lines: string[],
   { spec, result }: TestCase,
   status: string | undefined,
+  durationMs: number | undefined,
 ): void {
   const location = result?.errors?.[0]?.location;
   const failure =
@@ -128,8 +172,7 @@ function appendCaseLines(
     /^(pilot|hosted-styles|coach|smoke)\.spec\.ts$/.test(spec.file)
       ? ` (${spec.file}:${location.line})`
       : "";
-  const timing =
-    typeof result?.duration === "number" ? ` ${result.duration}ms` : "";
+  const timing = durationMs === undefined ? "" : ` ${durationMs}ms`;
   lines.push(`${status ?? "missing"} ${spec.title}${failure}${timing}`);
   for (const { type, description } of result?.annotations ?? []) {
     if (

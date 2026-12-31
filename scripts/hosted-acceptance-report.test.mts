@@ -6,6 +6,16 @@ import {
 import { HostedTiming } from "../e2e/fixtures/hostedTiming.ts";
 import { assessBrowserCases } from "./hosted-acceptance-report.mjs";
 
+type ReportSuite = Parameters<typeof assessBrowserCases>[0][number];
+type ReportResult =
+  ReportSuite["specs"][number]["tests"][number]["results"][number];
+
+const spec = (title: string, ...results: ReportResult[]) => ({
+  title,
+  file: "pilot.spec.ts",
+  tests: [{ results }],
+});
+
 test("only the activity date trace accepts the ambiguous date refusal", () => {
   const call = {
     name: "beginCoachWork",
@@ -328,11 +338,6 @@ test("a failed pilot case reports ordered tool statuses and proposal state witho
 
 test("one final attempt qualifies, two tests with the same title do not", () => {
   const run = (status: string) => ({ status, duration: 3 });
-  const spec = (title: string, ...results: ReturnType<typeof run>[]) => ({
-    title,
-    file: "pilot.spec.ts",
-    tests: [{ results }],
-  });
   const first = spec("week", run("failed"), run("passed"));
   const report = (specs: (typeof first)[]) =>
     assessBrowserCases([{ specs }], ["week"]);
@@ -383,7 +388,111 @@ test("smoke can judge a final status without a publishable duration", () => {
   expect(report("fixture-private status", 3)).toEqual({
     passed: false,
     retries: 0,
-    lines: ["missing week 3ms"],
+    lines: ["missing week"],
     cases: null,
+    diagnostic: {
+      failures: [],
+      gaps: [{ id: "week", reason: "invalid-status" }],
+    },
   });
+});
+
+test("untimed failures survive", () => {
+  for (const duration of [undefined, -1, NaN, Infinity]) {
+    const a = assessBrowserCases(
+      [{ specs: [spec("week", { status: "timedOut", duration })] }],
+      ["week"],
+    );
+    expect(a).toMatchObject({
+      passed: false,
+      cases: null,
+      diagnostic: {
+        failures: [{ id: "week", status: "timedOut" }],
+        gaps: [{ id: "week", reason: "invalid-duration" }],
+      },
+    });
+    expect(a.lines).toEqual(["timedOut week"]);
+  }
+});
+
+test("only the final required attempt counts", () => {
+  const pass = { status: "passed", duration: 0 };
+  const retry = spec("week", { status: "failed", duration: 1 }, pass);
+  const a = assessBrowserCases(
+    [{ specs: [retry], suites: [{ specs: [spec("week", pass)] }] }],
+    ["week", "login"],
+  );
+  expect(a).toMatchObject({
+    passed: false,
+    retries: 1,
+    diagnostic: {
+      failures: [],
+      gaps: [
+        { id: "week", reason: "duplicate" },
+        { id: "login", reason: "missing" },
+      ],
+    },
+  });
+});
+
+test.each(["skipped", "interrupted"])(
+  "%s leaves a gap without a failure",
+  (status) => {
+    const a = assessBrowserCases(
+      [{ specs: [spec("week", { status, duration: 3 })] }],
+      ["week"],
+    );
+    expect(a.passed).toBe(false);
+    expect(a.diagnostic).toEqual({
+      failures: [],
+      gaps: [{ id: "week", reason: status }],
+    });
+  },
+);
+
+test("only known titles and reasons survive", () => {
+  const raw = {
+    status: "fixture-private",
+    duration: 2,
+    attachments: [{ name: "fixture-private" }],
+  };
+  const a = assessBrowserCases(
+    [{ specs: [spec("week", raw), spec("fixture-private", raw)] }],
+    ["week"],
+  );
+  expect(a.diagnostic).toEqual({
+    failures: [],
+    gaps: [{ id: "week", reason: "invalid-status" }],
+  });
+  expect(JSON.stringify(a)).not.toContain("fixture-private");
+});
+
+test("the observer receives usable rows alongside ordered, deduplicated gaps", () => {
+  const observed: unknown[] = [];
+  const report = assessBrowserCases(
+    [
+      {
+        specs: [
+          spec("week"),
+          spec("summary", { status: "failed", duration: 3 }),
+          spec("week"),
+          spec("week"),
+        ],
+      },
+    ],
+    ["login", "week", "summary"],
+    (rows, diagnostic) => observed.push(rows, diagnostic),
+  );
+  expect(report.cases).toBeNull();
+  expect(observed).toEqual([
+    [{ id: "summary", status: "failed", durationMs: 3 }],
+    {
+      failures: [{ id: "summary", status: "failed" }],
+      gaps: [
+        { id: "login", reason: "missing" },
+        { id: "week", reason: "missing" },
+        { id: "week", reason: "duplicate" },
+      ],
+    },
+  ]);
 });

@@ -145,3 +145,12 @@ test("release rejects a blank required browser title even when present", () => {
     verifyHostedEvidence({ ...valid, cases }, { ...expected, requiredCases }),
   ).toThrow(/exactly once/);
 });
+
+test("release rejects browser diagnostics", () => {
+  expect(() =>
+    verifyHostedEvidence(
+      { ...valid, browserDiagnostic: { failures: [], gaps: [] } },
+      expected,
+    ),
+  ).toThrow();
+});
