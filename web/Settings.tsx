@@ -380,7 +380,7 @@ function RecordPreferences({
           </datalist>
         </label>
         <p id="record-time-zone-help" className="muted">
-          Used for activity dates, week boundaries and reminder times.
+          Used for action dates, week boundaries and reminder times.
         </p>
         {invalidTimeZone && (
           <p id="record-time-zone-error" role="alert">

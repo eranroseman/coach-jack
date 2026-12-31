@@ -1,6 +1,6 @@
 # How progress is counted
 
-In the physical activity pilot, [Coach and Week](architecture.md#weekly-action-plan-views) show what the person logged and how each planned activity went. [ADR 0003](adr/0003-planned-and-completed-activities.md) explains why the app tracks them separately. The [glossary](../GLOSSARY.md#activity-and-progress) defines the terms.
+[Coach and Week](architecture.md#weekly-action-plan-views) show what the person logged and how each planned activity went. [ADR 0003](adr/0003-planned-and-completed-activities.md) explains why the app tracks them separately. The [glossary](../GLOSSARY.md#activity-and-progress) defines the terms.
 
 ## Planned action status
 
@@ -9,28 +9,29 @@ The [outcome rules](../convex/domain/outcomes.ts) compare each planned activity'
 | Status    | When it applies                                                                                   |
 | --------- | ------------------------------------------------------------------------------------------------- |
 | Fulfilled | The attempt, fallback or substitution meets its agreed criteria below.                            |
-| Partial   | The attempt or fallback was shorter than agreed, or the attempt's reported intensity differed.    |
+| Partial   | The attempt or fallback fell short of a target, or fewer occasions are confirmed than planned.    |
 | Skipped   | The person explicitly marked the activity skipped.                                                |
-| Unknown   | There is no link, the link no longer matches, or an attempt or fallback has no reported duration. |
+| Unknown   | There is no link, it no longer matches, or the report lacks details needed to judge the target. |
 
-- **Attempt at a planned action.** The activity type matches, the duration reaches the agreed minimum and any reported intensity matches the plan.
-- **Fallback.** The person confirms the agreed condition applied. The activity matches the fallback type and reaches its minimum duration. Intensity does not affect this match.
-- **Substitution.** The accepted entry still has the same date, type, duration, intensity and start time. A substitution can count with no reported duration. Editing a private note preserves the match.
+- **Attempt at a planned action.** The pillar and action match. For a simple action, doing it is enough. For a timed action, the duration reaches the agreed minimum and any reported intensity matches. For strength training, count sets that reach the agreed repetitions. Two sets of ten qualify for a two-by-ten target. One set of twenty falls short.
+- **Fallback.** The person confirms the agreed condition applied. The action meets the agreed fallback criteria.
+- **Substitution.** The accepted entry still has the same pillar, date or week, type, repetitions, duration, intensity and start time. A substitution can count with no reported duration. Editing a private note preserves the match.
 
 Only a missing or incompatible link calls for follow-up. Linking a walk without its duration settles the follow-up even though the status remains unknown. Correcting the date of an accepted substitution reopens the follow-up.
 
 ## Measures
 
-| Measure                 | How the pilot reports it                                                                       |
+| Measure                 | How Coach and Week report it                                                                       |
 | ----------------------- | ---------------------------------------------------------------------------------------------- |
 | Plan progress           | Count each planned activity once by status in its latest agreed week, even if the day is open. |
-| Total physical activity | Count each completed activity once on the date it happened, even without a matching plan.      |
-| Active days             | Count each date with at least one completed activity once.                                     |
-| Known minutes           | Sum reported durations. Count activities with missing durations separately.                    |
+| Completed actions       | Count every logged action once across all pillars, including actions with only a week.         |
+| Total physical activity | Count movement entries once each, including untimed and undated sessions.                     |
+| Active days             | Count each known date with at least one movement entry once.                                     |
+| Known minutes           | Sum movement minutes. Count missing movement durations separately. Never infer time from reps.                    |
 | Consistency             | Describe activity across recorded weeks and returns after gaps.                                |
 
-A [recorded week](../GLOSSARY.md#activity-and-progress) can have a plan and no logged activity, or just one unplanned walk. Moving a planned walk to another week leaves a reschedule in the original week until the walk moves back. A walk moved from week 52 to week 50 and back contributes only to week 52. Correcting the date of a completed activity moves its totals to the corrected date.
+A [recorded week](../GLOSSARY.md#activity-and-progress) has an original plan, an action assigned to it, or a logged action. Even a single unplanned lunch counts. Moving a planned walk to another week leaves a reschedule in the original week until the walk moves back. A walk moved from week 52 to week 50 and back contributes only to week 52. Correcting the date of a completed activity moves its totals to the corrected date.
 
-The [progress query](../convex/weekly.ts) covers up to 84 consecutive local dates, including empty weeks. Activity totals cover just the requested dates. When requested, `planAdherence` gives status counts for each full Monday–Sunday week that overlaps the range.
+The [progress query](../convex/weekly.ts) covers up to 84 consecutive local dates, including empty weeks. A full Monday–Sunday week includes actions with no known date. For a partial week, count only entries dated inside the range and disclose how many undated actions were excluded. The recorded flag still describes the whole week. When requested, `planAdherence` gives status counts for each full Monday–Sunday week that overlaps the range.
 
 See [the 45-minute week](evals.md#the-45-minute-week) for a worked example and [Read progress](../prompts/coach-system.md#read-progress) for how Coach reports a comparison.

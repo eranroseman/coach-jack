@@ -275,6 +275,8 @@ test("an obsolete record cannot replay a submission", async () => {
       for (let index = 0; index < 20; index++) {
         const activityId = await ctx.db.insert("activities", {
           ...activity,
+          pillar: "movement",
+          week: weekOf(activity.date),
           recordId,
           version: 1,
           notes,
@@ -304,7 +306,7 @@ test("an obsolete record cannot replay a submission", async () => {
         (
           await ctx.db
             .query("activities")
-            .withIndex("by_record_date", (q) => q.eq("recordId", recordId))
+            .withIndex("by_record_week_date", (q) => q.eq("recordId", recordId))
             .collect()
         ).length,
     );
@@ -626,4 +628,73 @@ test("reviewed replay checks surviving matches and terminal item keys", async ()
     await db.delete("activityReceipts", receipt._id);
   });
   await expect(alice.mutation(save, batch)).rejects.toThrow("MISSING_RECEIPT");
+});
+
+test("weekly entries require a valid past or current week and pillar, with exercise fields reserved for movement", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+    const { alice } = await newPilot();
+    const recordId = await startFixtureRecord(alice);
+    const lunch = {
+      type: "Lunch",
+      date: null,
+      week: "2026-W51",
+      pillar: "nutrition" as const,
+    };
+    for (const invalid of [
+      { ...lunch, week: undefined },
+      { ...lunch, pillar: undefined },
+      { ...lunch, week: "2026-W54" },
+      { ...lunch, week: "2026-W52" },
+      { ...lunch, date: "2026-12-13" },
+      { ...lunch, repsBySet: [2] },
+      { ...lunch, intensity: "light" },
+      { ...activity, repsBySet: [-1] },
+      { ...activity, repsBySet: [1.5] },
+    ]) {
+      await expect(
+        alice.mutation(api.activities.log, {
+          recordId,
+          submissionId: "invalid",
+          activity: invalid,
+        }),
+      ).rejects.toThrow();
+    }
+    const { activityId } = await alice.mutation(api.activities.log, {
+      recordId,
+      submissionId: "valid",
+      activity: lunch,
+    });
+    await alice.mutation(api.activities.correct, {
+      recordId,
+      activityId,
+      expectedVersion: 1,
+      activity: { ...lunch, week: "2026-W50" },
+    });
+    const read = (week: string) =>
+      alice.query(api.weekly.get, { week, asOf: "2026-12-20" });
+    expect(await read("2026-W51")).toMatchObject({
+      recorded: false,
+      completedCount: 0,
+      revision: 2,
+    });
+    expect(await read("2026-W50")).toMatchObject({
+      recorded: true,
+      completedCount: 1,
+      revision: 1,
+    });
+    await alice.mutation(api.activities.remove, {
+      recordId,
+      activityId,
+      expectedVersion: 2,
+    });
+    expect(await read("2026-W50")).toMatchObject({
+      recorded: false,
+      completedCount: 0,
+      revision: 2,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
 });

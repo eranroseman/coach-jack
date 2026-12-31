@@ -76,7 +76,9 @@ export function sameActivityType(a: string, b: string): boolean {
 export function substitutionFingerprint(activity: CompletedFacts): string {
   return JSON.stringify([
     activity.id,
-    activity.date,
+    activity.pillar,
+    activity.date ?? activity.week,
+    activity.repsBySet,
     comparisonValue(activity.type),
     activity.minutes,
     activity.intensity === undefined
@@ -152,7 +154,11 @@ export function assessOutcome(
   }
 
   const target = link.basis === "fallback" ? planned.fallback : planned;
-  if (!target || !sameActivityType(completed.type, target.type))
+  if (
+    completed.pillar !== planned.pillar ||
+    !target ||
+    !sameActivityType(completed.type, target.type)
+  )
     return incompatible;
   if (
     link.basis === "fallback" &&

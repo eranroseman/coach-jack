@@ -4,23 +4,56 @@ import type { Id } from "./_generated/dataModel";
 import { mutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { assessOutcome, type PlannedId } from "./domain/outcomes";
 import { bumpWeeks, completedLink, plannedLink } from "./weekly";
-import { localDateAt, validateLocalDate, weekOf } from "./domain/calendar";
+import {
+  localDateAt,
+  weekBounds,
+  weekOf,
+  type IsoWeek,
+  type LocalDate,
+} from "./domain/calendar";
 import { recordChanged, requireActiveRecord, type RecordId } from "./records";
 import { declinesForActivity } from "./planDeclines";
-import { activityFields } from "./schema";
+import type { Pillar, Report } from "./domain/actions";
+import { activityFields, activityInputFields } from "./schema";
 import { ACTIVITY_TEXT_MAX_LENGTH } from "./domain/activityLimits";
 
 export const REVIEW_SUBMISSION_PREFIX = "review:";
 
-const activityValidator = v.object(activityFields);
+const activityValidator = v.object(activityInputFields);
 export const receiptValidator = v.object({
   activityId: v.id("activities"),
   status: v.union(v.literal("saved"), v.literal("removed")),
 });
 
 export type ActivityId = Id<"activities">;
-export type ActivityDraft = Infer<typeof activityValidator>;
+export type ActivityInput = Infer<typeof activityValidator>;
 export type ActivityReceipt = Infer<typeof receiptValidator>;
+export type ActivityDraft = Report & {
+  type: string;
+  pillar: Pillar;
+  start?: string;
+  notes?: string;
+} & ({ date: LocalDate; week?: IsoWeek } | { date: null; week: IsoWeek });
+
+export function actionWeek(activity: ActivityDraft): IsoWeek {
+  if (activity.date === null) {
+    weekBounds(activity.week);
+    return activity.week;
+  }
+  const week = weekOf(activity.date);
+  if (activity.week !== undefined && activity.week !== week)
+    throw new ConvexError("INVALID_WEEK");
+  return week;
+}
+
+export function checkActivityDate(activity: ActivityDraft, today: LocalDate) {
+  if (
+    activity.date === null
+      ? actionWeek(activity) > weekOf(today)
+      : activity.date > today
+  )
+    throw new ConvexError("FUTURE_ACTIVITY_DATE");
+}
 
 export function activityReceipt(
   ctx: QueryCtx,
@@ -35,7 +68,7 @@ export function activityReceipt(
     .unique();
 }
 
-export function normalizeActivity(activity: ActivityDraft): ActivityDraft {
+export function normalizeActivity(activity: ActivityInput) {
   if (
     [activity.type, activity.start, activity.intensity, activity.notes].some(
       (text) => text !== undefined && text.length > ACTIVITY_TEXT_MAX_LENGTH,
@@ -44,14 +77,32 @@ export function normalizeActivity(activity: ActivityDraft): ActivityDraft {
     throw new ConvexError("ACTIVITY_TEXT_TOO_LONG");
   const type = activity.type.trim();
   if (!type) throw new ConvexError("INVALID_ACTIVITY_TYPE");
-  const { minutes } = activity;
+  const { minutes = null, repsBySet, date, week } = activity;
+  if (date === null && !activity.pillar)
+    throw new ConvexError("PILLAR_REQUIRED");
+  const timing = date === null ? { date, week: week ?? "" } : { date, week };
+  const pillar = activity.pillar ?? "movement";
+  if (
+    pillar !== "movement" &&
+    (activity.intensity !== undefined || repsBySet !== undefined)
+  )
+    throw new ConvexError("MOVEMENT_ONLY");
+  if (
+    repsBySet?.some(
+      (reps) => reps !== null && (!Number.isSafeInteger(reps) || reps < 0),
+    )
+  )
+    throw new ConvexError("INVALID_REPORTED_REPS");
   if (minutes !== null && (!Number.isSafeInteger(minutes) || minutes <= 0)) {
     throw new ConvexError("INVALID_DURATION");
   }
 
   return {
     type,
-    date: validateLocalDate(activity.date),
+    pillar,
+    date,
+    week: actionWeek({ type, pillar, ...timing }),
+    repsBySet,
     minutes,
     start: activity.start?.trim() || undefined,
     intensity: activity.intensity?.trim() || undefined,
@@ -83,7 +134,7 @@ export async function saveCompleted(
   ctx: MutationCtx,
   recordId: RecordId,
   submissionId: string,
-  activity: ActivityDraft,
+  activity: ActivityInput,
   plannedId?: PlannedId,
   {
     recompute = true,
@@ -120,8 +171,7 @@ export async function saveCompleted(
     return { activityId: receipt.activityId, status: "saved" };
   }
 
-  if (normalized.date > localDateAt(Date.now(), record.timeZone))
-    throw new ConvexError("FUTURE_ACTIVITY_DATE");
+  checkActivityDate(normalized, localDateAt(Date.now(), record.timeZone));
   const entryNumber = await recordChanged(ctx, record, {
     kind: "activityLogged",
   });
@@ -131,7 +181,7 @@ export async function saveCompleted(
     version: 1,
     ...normalized,
   });
-  const weeks = [weekOf(normalized.date)];
+  const weeks = [normalized.week];
   if (plannedId) {
     const planned = await ctx.db.get("plannedActivities", plannedId);
     if (planned?.recordId !== recordId)
@@ -217,18 +267,18 @@ async function activityChanged(
   ctx: MutationCtx,
   recordId: RecordId,
   activityId: ActivityId,
-  oldDate: string,
-  newDate?: string,
+  oldWeek: IsoWeek,
+  newWeek?: IsoWeek,
 ) {
-  const weeks = [weekOf(oldDate)];
-  if (newDate) weeks.push(weekOf(newDate));
+  const weeks = [oldWeek];
+  if (newWeek) weeks.push(newWeek);
   const link = await completedLink(ctx, recordId, activityId);
   if (link) {
     const planned = await ctx.db.get("plannedActivities", link.plannedId);
     if (planned?.recordId !== recordId)
       throw new ConvexError("INVALID_PLANNED_ACTIVITY");
     weeks.push(planned.originalWeek, planned.effectiveWeek);
-    if (!newDate) await ctx.db.delete("activityLinks", link._id);
+    if (!newWeek) await ctx.db.delete("activityLinks", link._id);
   }
   await bumpWeeks(ctx, recordId, weeks);
 }
@@ -251,30 +301,33 @@ export const correct = mutation({
     );
     const normalized = normalizeActivity(activity);
     if (
-      normalized.date !== current.activity.date &&
-      normalized.date > localDateAt(Date.now(), current.record.timeZone)
-    ) {
-      throw new ConvexError("FUTURE_ACTIVITY_DATE");
+      normalized.date !== current.activity.date ||
+      normalized.week !== current.activity.week
+    )
+      checkActivityDate(
+        normalized,
+        localDateAt(Date.now(), current.record.timeZone),
+      );
+    function changed(field: keyof ActivityDraft) {
+      if (field === "repsBySet")
+        return (
+          JSON.stringify(current.activity[field]) !==
+          JSON.stringify(normalized[field])
+        );
+      return current.activity[field] !== normalized[field];
     }
     const fields = Object.keys(activityFields) as Array<keyof ActivityDraft>;
-    if (
-      fields.every((field) => current.activity[field] === normalized[field])
-    ) {
+    if (!fields.some(changed)) {
       return { activityId, version: expectedVersion };
     }
 
-    if (
-      fields.some(
-        (field) =>
-          field !== "notes" && current.activity[field] !== normalized[field],
-      )
-    ) {
+    if (fields.some((field) => field !== "notes" && changed(field))) {
       await activityChanged(
         ctx,
         recordId,
         activityId,
-        current.activity.date,
-        normalized.date,
+        actionWeek(current.activity),
+        normalized.week,
       );
     }
     const version = expectedVersion + 1;
@@ -301,7 +354,7 @@ export const remove = mutation({
     const receipt = await activityReceipt(ctx, recordId, activityId);
     if (!receipt) throw new ConvexError("ACTIVITY_RECEIPT_REQUIRED");
 
-    await activityChanged(ctx, recordId, activityId, activity.date);
+    await activityChanged(ctx, recordId, activityId, actionWeek(activity));
     for await (const decline of declinesForActivity(ctx, recordId, activityId))
       await ctx.db.delete("declinedSubstitutions", decline._id);
     await ctx.db.delete("activities", activityId);

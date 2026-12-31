@@ -85,7 +85,10 @@ type Conversation = {
   reviewSnapshotId?: string;
   receipts: (Reply["receipts"][number] & {
     turnId: string;
-    detail?: Pick<Draft["activities"][number], "type" | "date" | "minutes">;
+    detail?: Pick<
+      Draft["activities"][number],
+      "type" | "date" | "week" | "minutes"
+    >;
   })[];
   review?: Review;
   save?: PendingSave;
@@ -192,7 +195,12 @@ function mergeResult(
         turnId: source.turnId,
         detail:
           item && receipt.status === "saved"
-            ? { type: item.type.trim(), date: item.date, minutes: item.minutes }
+            ? {
+                type: item.type.trim(),
+                date: item.date,
+                week: item.week,
+                minutes: item.minutes,
+              }
             : undefined,
       });
       changed = true;
@@ -594,7 +602,9 @@ export function useConversation(
           (item) =>
             item.match === previous.match &&
             item.type === previous.type &&
-            item.date === previous.date,
+            item.date === previous.date &&
+            item.week === previous.week &&
+            item.pillar === previous.pillar,
         )
       : -1;
     setChat((state) => ({

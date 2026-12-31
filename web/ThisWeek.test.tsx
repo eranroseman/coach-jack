@@ -38,6 +38,10 @@ beforeEach(() => {
 
 const empty: WeekOverview = {
   revision: 0,
+  completedCount: 0,
+  undatedCount: 0,
+  excludedUndatedCount: 0,
+  recorded: false,
   hasPlan: false,
   week: "2026-W51",
   start: "2026-12-14",
@@ -83,6 +87,8 @@ test("activity pages preserve the complete totals and the final page retains key
   const activities: CompletedActivity[] = ["Walk", "Dance"].map((type) => ({
     id: type as Id<"activities">,
     entryLabel: type,
+    pillar: "movement",
+    week: empty.week,
     type,
     date: empty.start,
     minutes: 20,
@@ -454,7 +460,7 @@ test("a completed activity opens prefilled editing and can be removed only after
     await act(async () => button("Save changes").click());
     expect(correct).toHaveBeenCalledWith({
       ...expected,
-      activity: { ...activity, minutes: 18 },
+      activity: { ...activity, pillar: "movement", minutes: 18 },
     });
     expect(container.textContent).toContain("Activity updated");
 
@@ -829,7 +835,9 @@ test("a reflection edit survives browsing to another week and back", async () =>
     )!;
   const fill = (text: string) =>
     act(async () => {
-      const textarea = container.querySelector("textarea")!;
+      const textarea = container.querySelector<HTMLTextAreaElement>(
+        ".week-section textarea",
+      )!;
       Object.getOwnPropertyDescriptor(
         HTMLTextAreaElement.prototype,
         "value",
@@ -856,22 +864,26 @@ test("a reflection edit survives browsing to another week and back", async () =>
       { recordId, week: "2026-W51" },
       { initialNumItems: 20 },
     );
-    expect(container.querySelector("textarea")).toBeNull();
+    expect(
+      container.querySelector<HTMLTextAreaElement>(".week-section textarea"),
+    ).toBeNull();
     await act(async () => button("Current week").click());
     expect(container.textContent).toContain("Unsaved edit");
     await act(async () => button("Edit").click());
-    expect(container.querySelector("textarea")?.value).toBe(
-      "Fictional unsaved edit.",
-    );
+    expect(
+      container.querySelector<HTMLTextAreaElement>(".week-section textarea")
+        ?.value,
+    ).toBe("Fictional unsaved edit.");
     await act(async () => button("Save changes").click());
     await act(async () => button("Previous week").click());
     await act(async () => button("Current week").click());
     await act(async () => button("Edit").click());
     await fill("Newer text entered while the previous save completes.");
     await act(async () => save.resolve());
-    expect(container.querySelector("textarea")?.value).toBe(
-      "Newer text entered while the previous save completes.",
-    );
+    expect(
+      container.querySelector<HTMLTextAreaElement>(".week-section textarea")
+        ?.value,
+    ).toBe("Newer text entered while the previous save completes.");
     expect(container.querySelector("[role=alert]")).toBeNull();
     await act(async () =>
       root.render(
@@ -945,6 +957,73 @@ test("Week saves a flexible connection plan only on explicit submit", async () =
   } finally {
     await act(async () => root.unmount());
     container.remove();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});
+
+test("editing a planned action in Week sends its new day across weeks on save", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const save = vi.fn();
+  const item = {
+    id: "call",
+    type: "Call",
+    pillar: "connection",
+    date: empty.end,
+    goalIds: [],
+    times: 1,
+    criteria: { kind: "done" },
+    schedule: "",
+    outcome: { status: "unknown", reason: "no_link" },
+    fulfilledCount: 0,
+  };
+  useMutation.mockImplementation((op) =>
+    getFunctionName(op) === "planChanges:apply" ? save : vi.fn(),
+  );
+  useQuery.mockImplementation((op) =>
+    getFunctionName(op) === "goals:list"
+      ? { goals: [] }
+      : { ...empty, revision: 7, hasPlan: true, planned: [item] },
+  );
+  try {
+    await act(async () =>
+      root.render(<ThisWeek recordId={recordId} timeZone="America/Chicago" />),
+    );
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Edit plan for Call"]')!
+        .click(),
+    );
+    const form = container.querySelector<HTMLFormElement>(
+      'form[aria-label="Plan an action"]',
+    )!;
+    const day = form.querySelector<HTMLInputElement>('[name="date"]')!;
+    expect(day.value).toBe(empty.end);
+    day.value = "2026-12-21";
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => form.requestSubmit());
+    expect(save).toHaveBeenCalledExactlyOnceWith({
+      recordId,
+      revision: 7,
+      change: {
+        kind: "reviseActivity",
+        plannedId: item.id,
+        patch: expect.objectContaining({
+          date: "2026-12-21",
+          pillar: "connection",
+          type: "Call",
+        }),
+      },
+    });
+    expect(container.textContent).toContain("Plan saved");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.useRealTimers();
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
   }
 });

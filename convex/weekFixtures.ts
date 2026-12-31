@@ -1,5 +1,5 @@
 import { api } from "./_generated/api";
-import type { ActivityDraft } from "./activities";
+import type { ActivityInput } from "./activities";
 import type { PlannedDraft } from "./domain/outcomes";
 import type { RecordId } from "./records";
 import type { newPilot } from "./test.setup";
@@ -24,7 +24,7 @@ export async function seedWeek45(t: FixtureHarness, recordId: RecordId) {
       criteria: { kind: "minutes", minutes: 10 },
     },
   };
-  const save = (submissionId: string, activity: ActivityDraft) =>
+  const save = (submissionId: string, activity: ActivityInput) =>
     actor.mutation(api.activities.log, { recordId, submissionId, activity });
   const [
     { activityId: indoorId },

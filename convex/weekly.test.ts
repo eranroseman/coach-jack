@@ -1,3 +1,4 @@
+import { weekOf } from "./domain/calendar";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import {
@@ -9,7 +10,7 @@ import {
 import type { PlanChange } from "./proposals";
 import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
 import { seedWeek45 } from "./weekFixtures";
-import { readFollowUps } from "./weekly";
+import { readFollowUps, readCoachWeek, readCoachProgress } from "./weekly";
 
 const asOf = "2026-12-20";
 const week = "2026-W51";
@@ -22,6 +23,8 @@ test("Week totals cover every activity while editable details are paginated", as
     for (let index = 0; index < 23; index++) {
       await ctx.db.insert("activities", {
         recordId,
+        pillar: "movement",
+        week,
         type: `Fictional walk ${index + 1}`,
         date: index < 21 ? "2026-12-14" : "2026-12-18",
         minutes: index % 5 === 0 ? null : 15,
@@ -36,6 +39,8 @@ test("Week totals cover every activity while editable details are paginated", as
     ]) {
       await ctx.db.insert("activities", {
         ...entry,
+        pillar: "movement",
+        week: weekOf(entry.date),
         type: "Dance",
         minutes: 30,
         version: 1,
@@ -94,7 +99,13 @@ test("a fallback linked under an old condition needs follow-up", () => {
   const outcome = assessOutcome(
     planned,
     { basis: "fallback", condition: "rain", activityId: id },
-    { id, type: "Indoor walk", date: "2026-12-18", minutes: 10 },
+    {
+      id,
+      pillar: "movement",
+      type: "Indoor walk",
+      date: "2026-12-18",
+      minutes: 10,
+    },
   );
   expect(outcome).toEqual({
     status: "unknown",
@@ -210,6 +221,10 @@ test("the four weekly views share outcomes and select just their own facts after
     start: "2026-12-14",
     end: asOf,
     open: true,
+    completedCount: 1,
+    undatedCount: 0,
+    excludedUndatedCount: 0,
+    recorded: true,
     totalActivities: 1,
     activeDays: 1,
     knownMinutes: 20,
@@ -238,6 +253,8 @@ test("the four weekly views share outcomes and select just their own facts after
   ];
   const completed = {
     ...activity,
+    pillar: "movement",
+    week,
     id: activityId,
     entryLabel: expect.stringMatching(/^Entry #\d+$/),
   };
@@ -754,6 +771,9 @@ test("progress clips activity totals and labels adherence with the full week", a
     start: "2026-12-16",
     end: "2026-12-20",
     open: true,
+    completedCount: 4,
+    undatedCount: 0,
+    excludedUndatedCount: 0,
     totalActivities: 4,
     activeDays: 3,
     knownMinutes: 40,
@@ -766,6 +786,7 @@ test("progress clips activity totals and labels adherence with the full week", a
     weeks: [
       {
         ...totals,
+        recorded: true,
         week,
         planAdherence: {
           start: "2026-12-14",
@@ -777,7 +798,7 @@ test("progress clips activity totals and labels adherence with the full week", a
   });
   expect(await progress(totals.start, totals.end)).toStrictEqual({
     ...totals,
-    weeks: [{ ...totals, week }],
+    weeks: [{ ...totals, recorded: true, week }],
   });
 });
 
@@ -890,4 +911,148 @@ test("one fulfilled occasion counts as partial for a two-occasion plan", async (
       outcome: { status: "partial" },
     });
   }
+});
+
+test("undated actions survive pagination without inventing active days", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+  const { t, alice } = await newPilot();
+  const recordId = await startFixtureRecord(alice);
+  for (const activity of [
+    {
+      type: "Lunch",
+      pillar: "nutrition",
+      date: null,
+      week,
+      notes: "private lunch note",
+      minutes: 25,
+    },
+    {
+      type: "Squats",
+      pillar: "movement",
+      date: "2026-12-15",
+      repsBySet: [10, 10] as number[],
+    },
+    { type: "Walk", date: "2026-12-16", minutes: 5 },
+  ] as const) {
+    await alice.mutation(api.activities.log, {
+      recordId,
+      submissionId: activity.type,
+      activity,
+    });
+  }
+  const full = await alice.query(api.weekly.overview, { recordId, week, asOf });
+  const first = await alice.query(api.weekly.listActivities, {
+    recordId,
+    week,
+    paginationOpts: { cursor: null, numItems: 1 },
+  });
+  expect(first.page[0]).toMatchObject({
+    type: "Lunch",
+    date: null,
+    week,
+    notes: "private lunch note",
+  });
+  expect(first.isDone).toBe(false);
+  const [progress, interior, coachWeek] = await t.run((ctx) =>
+    Promise.all([
+      readCoachProgress(
+        ctx,
+        recordId,
+        { start: "2026-12-07", end: asOf },
+        asOf,
+      ),
+      readCoachProgress(
+        ctx,
+        recordId,
+        { start: "2026-12-17", end: "2026-12-18" },
+        asOf,
+      ),
+      readCoachWeek(ctx, recordId, week, asOf),
+    ]),
+  );
+  expect(full).toMatchObject({
+    recorded: true,
+    completedCount: 3,
+    undatedCount: 1,
+    totalActivities: 2,
+    activeDays: 2,
+    knownMinutes: 5,
+    missingDurations: 1,
+  });
+  expect(progress.weeks.map((w) => w.recorded)).toEqual([false, true]);
+  expect(interior.completedCount).toBe(0);
+  expect(interior.excludedUndatedCount).toBe(1);
+  expect(interior.weeks[0].recorded).toBe(true);
+  expect(JSON.stringify(coachWeek)).not.toContain("private lunch note");
+});
+
+test("an undated strength attempt can fulfill a plan without adding any active day or minutes", async () => {
+  const { alice, recordId, plannedId, details, summary } = await plannedWeek(
+    null,
+    {
+      type: "Squats",
+      minutes: undefined,
+      intensity: undefined,
+      fallback: undefined,
+      criteria: { kind: "strength", sets: 2, reps: 10 },
+    },
+  );
+  const activity = {
+    type: "Squats",
+    pillar: "movement" as const,
+    date: null,
+    week,
+    repsBySet: [10, 10],
+  };
+  const { activityId } = await alice.mutation(api.activities.log, {
+    recordId,
+    plannedId,
+    requirePlannedMatch: true,
+    submissionId: "squats",
+    activity,
+  });
+  expect(await details()).toMatchObject({
+    counts: { fulfilled: 1 },
+    activeDays: 0,
+    knownMinutes: 0,
+    totalActivities: 1,
+    missingDurations: 1,
+    undatedCount: 1,
+  });
+  expect((await summary()).activities[0]).toMatchObject(activity);
+  await alice.mutation(api.activities.correct, {
+    recordId,
+    activityId,
+    expectedVersion: 1,
+    activity: { ...activity, repsBySet: [10] },
+  });
+  expect(await summary()).toMatchObject({
+    counts: { partial: 1 },
+    activeDays: 0,
+    knownMinutes: 0,
+    totalActivities: 1,
+    missingDurations: 1,
+  });
+});
+
+test("recorded weeks include empty plans and moved assignments when plan progress is omitted", async () => {
+  const { alice, recordId, revise } = await plannedWeek();
+  await revise({ date: "2026-12-21" });
+  await alice.mutation(async (ctx) => {
+    await ctx.db.insert("weeklyPlans", { recordId, week: "2026-W50" });
+  });
+  const progress = await alice.query((ctx) =>
+    readCoachProgress(
+      ctx,
+      recordId,
+      { start: "2026-12-07", end: "2026-12-27" },
+      asOf,
+    ),
+  );
+  expect(progress.weeks.map((w) => w.recorded)).toEqual([true, true, true]);
+  expect(progress.completedCount).toBe(0);
 });

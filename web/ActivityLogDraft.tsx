@@ -1,3 +1,4 @@
+import { ActionFields } from "./ActionFields";
 import { describeCriteria } from "../convex/domain/actions";
 import type { FunctionReturnType } from "convex/server";
 import { useId, useLayoutEffect, useRef, useState } from "react";
@@ -39,11 +40,11 @@ export function ActivityLogDraft({
     )
       target.focus();
   }, [conflictKey]);
-  const invalidFields = activities.map(({ type, date, minutes }) => ({
+  const invalidFields = activities.map(({ type, date, week, minutes }) => ({
     type: !type.trim(),
-    date: !date,
+    date: date === null ? !week : !date,
     minutes:
-      minutes !== null && (!Number.isSafeInteger(minutes) || minutes <= 0),
+      minutes != null && (!Number.isSafeInteger(minutes) || minutes <= 0),
   }));
   const invalid =
     !activities.length ||
@@ -64,13 +65,15 @@ export function ActivityLogDraft({
         }}
       >
         {activities.map((row, index) => {
-          const edit = (patch: Partial<typeof row>) =>
+          const replace = (next: typeof row) =>
             onChange({
               ...draft,
               activities: activities.map((item, i) =>
-                i === index ? { ...item, ...patch } : item,
+                i === index ? next : item,
               ),
             });
+          const edit = (patch: Partial<Omit<typeof row, "week" | "date">>) =>
+            replace({ ...row, ...patch });
           const { planned } = row;
           const rowId = `${id}-${keys[index]}`;
           const invalidRow = invalidFields[index];
@@ -89,8 +92,8 @@ export function ActivityLogDraft({
               <legend>Activity {index + 1}</legend>
               {index === conflict && (
                 <p role="alert">
-                  This match changed. Correct the activity type or date, or
-                  remove the match.
+                  This match changed. Correct the pillar, activity type or
+                  timing, or remove the match.
                 </p>
               )}
               <label>
@@ -111,19 +114,15 @@ export function ActivityLogDraft({
                   Enter an activity type, such as Walk.
                 </p>
               )}
-              <label>
-                Date
-                <input
-                  name="date"
-                  type="date"
-                  required
-                  disabled={locked}
-                  aria-invalid={invalidRow.date || undefined}
-                  aria-describedby={dateError}
-                  value={row.date}
-                  onInput={(e) => edit({ date: e.currentTarget.value })}
-                />
-              </label>
+              <ActionFields
+                value={row}
+                onChange={(next) =>
+                  replace({ ...next, match: row.match, planned })
+                }
+                locked={locked}
+                invalidDate={invalidRow.date}
+                dateError={dateError}
+              />
               {dateError && (
                 <p id={dateError} role="alert">
                   Enter the date you completed this activity.
@@ -156,6 +155,11 @@ export function ActivityLogDraft({
                 </p>
               )}
               {(["start", "intensity", "notes"] as const).map((field) => {
+                if (
+                  field === "intensity" &&
+                  (row.pillar ?? "movement") !== "movement"
+                )
+                  return null;
                 const fieldId = `${rowId}-${field}`;
                 const Field = field === "notes" ? "textarea" : "input";
                 return (

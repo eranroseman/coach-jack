@@ -3,16 +3,26 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { pillars } from "./domain/actions";
 
+const pillar = v.union(...pillars.map((pillar) => v.literal(pillar)));
 export const activityFields = {
   type: v.string(),
-  date: v.string(),
-  minutes: v.union(v.number(), v.null()),
+  pillar,
+  date: v.nullable(v.string()),
+  week: v.string(),
+  minutes: v.nullable(v.number()),
+  repsBySet: v.optional(v.array(v.nullable(v.number()))),
   start: v.optional(v.string()),
   intensity: v.optional(v.string()),
   notes: v.optional(v.string()),
 };
 
-const pillar = v.union(...pillars.map((pillar) => v.literal(pillar)));
+export const activityInputFields = {
+  ...activityFields,
+  pillar: v.optional(pillar),
+  week: v.optional(v.string()),
+  minutes: v.optional(activityFields.minutes),
+};
+
 const criteria = v.union(
   v.object({ kind: v.literal("done") }),
   v.object({
@@ -337,7 +347,7 @@ export default defineSchema({
     version: v.number(),
     entryNumber: v.optional(v.number()),
     ...activityFields,
-  }).index("by_record_date", ["recordId", "date"]),
+  }).index("by_record_week_date", ["recordId", "week", "date"]),
   activityReceipts: defineTable({
     recordId: v.id("records"),
     submissionId: v.string(),

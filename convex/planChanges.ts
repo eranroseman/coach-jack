@@ -1,6 +1,7 @@
 import { ConvexError, v, type Infer } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { actionWeek } from "./activities";
 import { weekBounds, weekOf } from "./domain/calendar";
 import {
   assessOutcome,
@@ -51,13 +52,20 @@ function completedReview(
   const isClockTime = start && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(start);
   return {
     label: `${prefix} ${entryLabel(activity)}`,
-    day: { date },
+    day: date === null ? { week: actionWeek(activity) } : { date },
     clockTime: isClockTime ? start : undefined,
     startDescription: isClockTime ? undefined : start,
     details: [
       type,
+      activity.pillar,
+      activity.repsBySet &&
+        `Reps per set ${activity.repsBySet.map((reps) => reps ?? "?").join(", ")}`,
       intensity,
-      minutes === null ? "duration unknown" : `${minutes} min`,
+      minutes === null
+        ? activity.pillar === "movement"
+          ? "duration unknown"
+          : undefined
+        : `${minutes} min`,
     ].filter((part): part is string => Boolean(part)),
   };
 }
@@ -175,7 +183,7 @@ export async function prepare(
   const prior = await plannedLink(ctx, recordId, plannedId);
   if (prior) {
     const previous = await requireCompleted(ctx, recordId, prior.activityId);
-    weeks.add(weekOf(previous.date));
+    weeks.add(actionWeek(previous));
     review.push(completedReview("Currently linked to", previous));
   }
 
@@ -216,7 +224,7 @@ export async function prepare(
     const claimed = await completedLink(ctx, recordId, activityId);
     if (claimed && claimed.plannedId !== plannedId)
       throw new ConvexError("ACTIVITY_ALREADY_LINKED");
-    weeks.add(weekOf(activity.date));
+    weeks.add(actionWeek(activity));
     review.push(completedReview("Completed ·", activity));
     const facts = { ...activity, id: activityId };
     let decision: Doc<"activityLinks">["decision"];

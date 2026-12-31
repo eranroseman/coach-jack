@@ -11,6 +11,8 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import {
+  actionWeek,
+  checkActivityDate,
   activityReceipt,
   normalizeActivity,
   receiptValidator,
@@ -21,12 +23,7 @@ import {
 } from "./activities";
 import { currentPromptActivation } from "./coachPrompts";
 import { ACTIVITY_RECEIPT_BATCH_SIZE } from "./domain/activityLimits";
-import {
-  localDateAt,
-  weekOf,
-  weekBounds,
-  splitProgressDates,
-} from "./domain/calendar";
+import { localDateAt, weekBounds, splitProgressDates } from "./domain/calendar";
 import {
   plannedDraftValidator,
   sameActivityType,
@@ -43,7 +40,7 @@ import {
 } from "./records";
 import { recomputeDue } from "./reminderSchedule";
 import {
-  activityFields,
+  activityInputFields,
   modelSelection,
   reviewVersions,
   turnFields,
@@ -227,7 +224,7 @@ export type ReviewedItem = ActivityDraft & {
 export type ReviewBatch = Turn & { activities: ReviewedItem[] };
 
 const reviewedFields = {
-  ...activityFields,
+  ...activityInputFields,
   match: v.optional(
     v.object({
       plannedId: v.id("plannedActivities"),
@@ -574,7 +571,7 @@ export const prepareDraft = internalQuery({
     ...turnFields,
     activities: v.array(
       v.object({
-        ...activityFields,
+        ...activityInputFields,
         plannedId: v.optional(v.id("plannedActivities")),
       }),
     ),
@@ -593,7 +590,7 @@ export const prepareDraft = internalQuery({
     const items = await Promise.all(
       activities.map(async ({ plannedId, ...fields }, index) => {
         const item = normalizeActivity(fields);
-        if (item.date > today) throw new ConvexError("FUTURE_ACTIVITY_DATE");
+        checkActivityDate(item, today);
         if (!plannedId) return item;
         const planned = await ctx.db.get("plannedActivities", plannedId);
         if (planned?.recordId !== turn.recordId)
@@ -616,7 +613,8 @@ async function checkMatches(
   items: ReviewedItem[],
 ): Promise<void> {
   const seen = new Set<PlannedId>();
-  for (const [index, { match, type, date }] of items.entries()) {
+  for (const [index, item] of items.entries()) {
+    const { match, type } = item;
     if (!match) continue;
     const { plannedId, version } = match;
     const planned = await ctx.db.get("plannedActivities", plannedId);
@@ -625,7 +623,8 @@ async function checkMatches(
       planned?.recordId !== recordId ||
       planned.version !== version ||
       planned.state !== "active" ||
-      planned.effectiveWeek !== weekOf(date) ||
+      planned.effectiveWeek !== actionWeek(item) ||
+      planned.effective.pillar !== item.pillar ||
       !sameActivityType(type, planned.effective.type) ||
       (await plannedLink(ctx, recordId, plannedId))
     ) {
@@ -641,7 +640,7 @@ export const confirmActivities = mutation({
     activities: v.array(v.object(reviewedFields)),
   },
   returns: receipts,
-  handler: async (ctx, { activities, ...turn }: ReviewBatch) => {
+  handler: async (ctx, { activities, ...turn }) => {
     await requireActiveRecord(ctx, turn.recordId, "STALE_RECORD");
     const row = await findTurn(ctx, turn);
     if (row?.state !== "complete" || !row.draftOffered)
@@ -661,14 +660,16 @@ export const confirmActivities = mutation({
       throw new ConvexError("STALE_TURN");
     }
 
-    const items = activities.map(({ match, ...activity }) => ({
-      ...(committed ? activity : normalizeActivity(activity)),
-      match,
-    }));
-    if (!committed) await checkMatches(ctx, turn.recordId, items);
+    if (!committed) {
+      const items = activities.map(({ match, ...activity }) => ({
+        ...normalizeActivity(activity),
+        match,
+      }));
+      await checkMatches(ctx, turn.recordId, items);
+    }
 
     const saved: ActivityReceipt[] = [];
-    for (const [index, { match, ...activity }] of items.entries()) {
+    for (const [index, { match, ...activity }] of activities.entries()) {
       saved.push(
         await saveCompleted(
           ctx,
@@ -688,7 +689,7 @@ export const confirmActivities = mutation({
       await ctx.db.patch("coachTurns", row._id, {
         activityIds: saved.map((item) => item.activityId),
       });
-      if (items.some((item) => item.match))
+      if (activities.some((item) => item.match))
         await recomputeDue(ctx, turn.recordId, Date.now());
     }
     return saved;

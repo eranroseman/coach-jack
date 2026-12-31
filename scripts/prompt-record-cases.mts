@@ -207,6 +207,7 @@ async function threeActivities(s: Scenario) {
     skipped: 0,
   });
   const week = await openPreviousWeek(s.page);
+  if (!dance.date) throw new Error("Expected a dated dance");
   await expect(completedRow(week, dance.date, /danc/i, 25)).toContainText(
     dance.entryLabel,
   );

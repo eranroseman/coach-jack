@@ -11,6 +11,7 @@ import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import type { api } from "../convex/_generated/api";
 import { ConvexError } from "convex/values";
 import { useLocalToday } from "./useLocalToday";
+import { ActionFields } from "./ActionFields";
 import { formatDate } from "./formatSchedule";
 import type { ActivityDraft } from "../convex/activities";
 import { ACTIVITY_TEXT_MAX_LENGTH } from "../convex/domain/activityLimits";
@@ -22,7 +23,7 @@ type LogActivity = (
 
 type DateRange = { earliestDate: string; latestDate: string };
 type Notice =
-  | { kind: "saved"; date: string }
+  | { kind: "saved"; date: string | null; week?: string }
   | { kind: "removed" | "failed" | "stale" | "planUnavailable" };
 
 type ActivityFormProps = {
@@ -38,6 +39,7 @@ type ActivityFormProps = {
       planned?: DateRange & {
         id: NonNullable<LogArgs["plannedId"]>;
         type: string;
+        pillar: ActivityDraft["pillar"];
         date: string;
       };
       dateRange?: DateRange;
@@ -71,12 +73,17 @@ export function ActivityForm(props: ActivityFormProps) {
   const today = useLocalToday(props.timeZone);
   const defaultDate =
     initial?.date ?? planned?.date ?? dateRange?.latestDate ?? today;
-  const [chosenDate, setChosenDate] = useState<string>();
-  const selectedDate = chosenDate ?? defaultDate;
+  const [draft, setDraft] = useState<ActivityDraft | undefined>(initial);
+  const action = draft ?? {
+    date: defaultDate,
+    type: planned?.type ?? "",
+    pillar: planned?.pillar ?? "movement",
+  };
+  const undated = action.date === null;
   const latestDate =
     dateRange?.latestDate ??
-    (selectedDate === initial?.date && selectedDate > today
-      ? selectedDate
+    (action.date && action.date === initial?.date && action.date > today
+      ? action.date
       : today);
   const [pending, setPending] = useState(false);
   const [invalidType, setInvalidType] = useState(false);
@@ -117,6 +124,7 @@ export function ActivityForm(props: ActivityFormProps) {
     setInvalidType(false);
     const date = value("date");
     if (
+      !undated &&
       dateRange &&
       (date < dateRange.earliestDate || date > dateRange.latestDate)
     ) {
@@ -129,7 +137,9 @@ export function ActivityForm(props: ActivityFormProps) {
     const minutes = value("minutes");
     const activity: ActivityDraft = {
       type,
-      date,
+      pillar: action.pillar ?? "movement",
+      repsBySet: action.repsBySet,
+      ...(action.date === null ? { date: null, week: action.week } : { date }),
       minutes: minutes === "" ? null : Number(minutes),
       start: value("start") || undefined,
       intensity: value("intensity") || undefined,
@@ -147,7 +157,7 @@ export function ActivityForm(props: ActivityFormProps) {
       }
 
       // A retry after midnight must still refer to the original submission.
-      setChosenDate(activity.date);
+      setDraft(action);
       const payload = JSON.stringify(activity);
       if (retry.current?.payload !== payload) {
         retry.current = { payload, submissionId: crypto.randomUUID() };
@@ -160,10 +170,10 @@ export function ActivityForm(props: ActivityFormProps) {
       });
       retry.current = undefined;
       form.reset();
-      setChosenDate(undefined);
+      setDraft(undefined);
       setNotice(
         receipt.status === "saved"
-          ? { kind: "saved", date: activity.date }
+          ? { kind: "saved", date: activity.date, week: activity.week }
           : { kind: "removed" },
       );
       if (receipt.status === "saved") props.onLogged?.();
@@ -217,7 +227,7 @@ export function ActivityForm(props: ActivityFormProps) {
         onInput={
           "onInput" in props && props.onInput
             ? () => {
-                setChosenDate((date) => date ?? defaultDate);
+                setDraft((current) => current ?? action);
                 props.onInput?.();
               }
             : undefined
@@ -242,22 +252,13 @@ export function ActivityForm(props: ActivityFormProps) {
               Enter an activity type, such as Walk.
             </p>
           )}
-          <label>
-            Date{" "}
-            <input
-              ref={dateInput}
-              name="date"
-              type="date"
-              value={selectedDate}
-              min={dateRange?.earliestDate}
-              max={latestDate}
-              required
-              onInput={(event) => {
-                event.currentTarget.setCustomValidity("");
-                setChosenDate(event.currentTarget.value);
-              }}
-            />
-          </label>
+          <ActionFields
+            value={action}
+            onChange={setDraft}
+            earliestDate={dateRange?.earliestDate}
+            latestDate={latestDate}
+            dateInput={dateInput}
+          />
           <label>
             Minutes (optional){" "}
             <input
@@ -268,34 +269,33 @@ export function ActivityForm(props: ActivityFormProps) {
               defaultValue={initial?.minutes ?? undefined}
             />
           </label>
-          {initial && (
-            <>
-              <label>
-                Start (optional){" "}
-                <input
-                  name="start"
-                  maxLength={ACTIVITY_TEXT_MAX_LENGTH}
-                  defaultValue={initial.start}
-                />
-              </label>
-              <label>
-                Intensity (optional){" "}
-                <input
-                  name="intensity"
-                  maxLength={ACTIVITY_TEXT_MAX_LENGTH}
-                  defaultValue={initial.intensity}
-                />
-              </label>
-              <label>
-                Notes (optional){" "}
-                <textarea
-                  name="notes"
-                  maxLength={ACTIVITY_TEXT_MAX_LENGTH}
-                  defaultValue={initial.notes}
-                />
-              </label>
-            </>
+
+          <label>
+            Start (optional){" "}
+            <input
+              name="start"
+              maxLength={ACTIVITY_TEXT_MAX_LENGTH}
+              defaultValue={initial?.start}
+            />
+          </label>
+          {(action.pillar ?? "movement") === "movement" && (
+            <label>
+              Intensity (optional){" "}
+              <input
+                name="intensity"
+                maxLength={ACTIVITY_TEXT_MAX_LENGTH}
+                defaultValue={action.intensity}
+              />
+            </label>
           )}
+          <label>
+            Notes (optional){" "}
+            <textarea
+              name="notes"
+              maxLength={ACTIVITY_TEXT_MAX_LENGTH}
+              defaultValue={initial?.notes}
+            />
+          </label>
         </fieldset>
         <div className="activity-actions">
           <button
@@ -324,7 +324,10 @@ export function ActivityForm(props: ActivityFormProps) {
         {notice?.kind === "saved" && (
           <>
             Activity saved for{" "}
-            <time dateTime={notice.date}>{formatDate(notice.date)}</time>.
+            <time dateTime={notice.date ?? notice.week}>
+              {notice.date ? formatDate(notice.date) : notice.week}
+            </time>
+            .
           </>
         )}
         {notice?.kind === "removed" && "This activity was already removed."}

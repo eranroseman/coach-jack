@@ -134,7 +134,12 @@ test("a correction after moving west allows the saved date but no other future d
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
   const correct = vi.fn().mockResolvedValue(undefined);
-  const initial = { type: "Walk", date: "2026-12-21", minutes: 20 };
+  const initial = {
+    pillar: "movement" as const,
+    type: "Walk",
+    date: "2026-12-21",
+    minutes: 20,
+  };
   const render = (timeZone: string) =>
     act(async () =>
       root.render(
@@ -217,6 +222,92 @@ test("keeps submit focused and announces an activity save through completion", a
     expect(status.querySelector("time")?.dateTime).toBe(savedDate);
     expect(button.hasAttribute("aria-disabled")).toBe(false);
     expect(document.activeElement).toBe(button);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});
+
+test("logs a lunch for the local week without a date or exercise fields", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const save = vi.fn().mockResolvedValue({ status: "saved" });
+  try {
+    await act(async () =>
+      root.render(
+        <ActivityForm
+          timeZone="America/Chicago"
+          recordId={"record" as Id<"records">}
+          save={save}
+        />,
+      ),
+    );
+    const pillar =
+      container.querySelector<HTMLSelectElement>('[name="pillar"]')!;
+    await act(async () => {
+      pillar.value = "nutrition";
+      pillar.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () =>
+      container.querySelector<HTMLInputElement>('[name="undated"]')!.click(),
+    );
+    expect(container.querySelector('[name="intensity"]')).toBeNull();
+    expect(container.querySelector('[name="repsBySet"]')).toBeNull();
+    container.querySelector<HTMLInputElement>('[name="type"]')!.value = "Lunch";
+    container.querySelector<HTMLTextAreaElement>('[name="notes"]')!.value =
+      "private lunch note";
+    await act(async () => container.querySelector("button")!.click());
+    expect(save.mock.calls[0][0].activity).toMatchObject({
+      type: "Lunch",
+      pillar: "nutrition",
+      date: null,
+      week: "2026-W51",
+      notes: "private lunch note",
+    });
+    expect(container.textContent).toContain("2026-W51");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.useRealTimers();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});
+
+test("a strength log keeps unknown sets and clears reps for the next action", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const save = vi.fn().mockResolvedValue({ status: "saved" });
+  try {
+    await act(async () =>
+      root.render(
+        <ActivityForm
+          recordId={"record" as Id<"records">}
+          timeZone="America/Chicago"
+          save={save}
+        />,
+      ),
+    );
+    const reps = () =>
+      container.querySelector<HTMLInputElement>('[name="repsBySet"]')!;
+    container.querySelector<HTMLInputElement>('[name="type"]')!.value =
+      "Squats";
+    await act(async () => {
+      reps().value = "10, ?";
+      reps().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => container.querySelector("form")!.requestSubmit());
+    expect(save.mock.calls[0][0].activity).toMatchObject({
+      repsBySet: [10, null],
+      minutes: null,
+    });
+    expect(reps().value).toBe("");
   } finally {
     await act(async () => root.unmount());
     container.remove();

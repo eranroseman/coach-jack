@@ -327,8 +327,10 @@ function Conversation({
                         <>
                           {" "}
                           {detail.type} ·{" "}
-                          <time dateTime={detail.date}>{detail.date}</time>
-                          {detail.minutes !== null &&
+                          <time dateTime={detail.date ?? detail.week}>
+                            {detail.date ?? detail.week}
+                          </time>
+                          {detail.minutes != null &&
                             ` · ${detail.minutes} minutes`}
                         </>
                       )}

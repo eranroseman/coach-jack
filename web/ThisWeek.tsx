@@ -83,6 +83,8 @@ export function WeekDetails({
     rescheduled,
     rescheduledDetails,
     counts,
+    completedCount,
+    undatedCount,
     totalActivities,
     activeDays,
     knownMinutes,
@@ -265,19 +267,32 @@ export function WeekDetails({
         <h3 id="week-completed" ref={completedHeading} tabIndex={-1}>
           Completed activities
         </h3>
-        {totalActivities === 0 && activityRows.length === 0 && (
+        {completedCount === 0 && activityRows.length === 0 && (
           <p className="muted">No activity logged</p>
+        )}
+        {completedCount > 0 && (
+          <p>
+            {countLabel(
+              completedCount,
+              "completed action",
+              "completed actions",
+            )}
+            {undatedCount > 0 && ` · ${undatedCount} without a date`}
+          </p>
         )}
         {totalActivities > 0 && (
           <div className="week-completed-totals">
+            <h4>Movement</h4>
             <p>
               <strong>
                 {countLabel(knownMinutes, "minute", "minutes")} logged
               </strong>
             </p>
             <p className="muted">
-              {countLabel(totalActivities, "activity", "activities")} across{" "}
-              {countLabel(activeDays, "day", "days")}
+              {countLabel(totalActivities, "activity", "activities")}
+              {undatedCount > 0
+                ? ` · ${countLabel(activeDays, "known active day", "known active days")}`
+                : ` across ${countLabel(activeDays, "day", "days")}`}
               {missingDurations > 0 && (
                 <>
                   {" "}
@@ -288,7 +303,7 @@ export function WeekDetails({
             </p>
           </div>
         )}
-        {status === "LoadingFirstPage" && totalActivities > 0 && (
+        {status === "LoadingFirstPage" && completedCount > 0 && (
           <p role="status">Loading completed activities…</p>
         )}
         {activityRows.length > 0 && (
@@ -299,14 +314,21 @@ export function WeekDetails({
                   <h4>{activity.type}</h4>
                   <p className="week-outcome">
                     {activity.minutes === null
-                      ? "Duration unreported"
+                      ? activity.pillar === "movement"
+                        ? "Duration unreported"
+                        : "Completed"
                       : `${activity.minutes} min`}
                   </p>
                 </div>
                 <p className="muted">
-                  <time dateTime={activity.date}>
-                    {formatDate(activity.date)}
+                  {pillarLabels[activity.pillar]} ·{" "}
+                  <time dateTime={activity.date ?? activity.week}>
+                    {activity.date
+                      ? formatDate(activity.date)
+                      : `${activity.week} · Date unknown`}
                   </time>
+                  {activity.repsBySet &&
+                    ` · Reps per set ${activity.repsBySet.map((n) => n ?? "?").join(", ")}`}
                   {activity.start && (
                     <>
                       {" "}
@@ -503,7 +525,7 @@ export function ThisWeek({
     if (
       mutationPending ||
       !window.confirm(
-        `Remove ${activity.entryLabel} · ${activity.type} on ${formatDate(activity.date)}?`,
+        `Remove ${activity.entryLabel} · ${activity.type} ${activity.date ? `on ${formatDate(activity.date)}` : `in ${activity.week}`}?`,
       )
     )
       return;
@@ -742,6 +764,7 @@ export function ThisWeek({
                       planned={{
                         id: logging.id,
                         type: logging.type,
+                        pillar: logging.pillar,
                         date: logging.date ?? lastLogDate,
                         earliestDate: start,
                         latestDate: lastLogDate,
@@ -759,7 +782,7 @@ export function ThisWeek({
                 editing.version !== activity.version
                   ? "Reopen latest version"
                   : "Edit";
-              const labelDetails = `${activity.type}, ${formatDate(activity.date)}, ${activity.entryLabel}`;
+              const labelDetails = `${activity.type}, ${activity.date ? formatDate(activity.date) : activity.week}, ${activity.entryLabel}`;
               return (
                 <>
                   {available && (

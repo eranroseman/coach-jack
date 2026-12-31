@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { ACTIVITY_RECEIPT_BATCH_SIZE } from "./domain/activityLimits";
-import type { ActivityDraft } from "./activities";
+import type { ActivityInput } from "./activities";
 import type { PendingRead } from "./coachTurns";
 import schema from "./schema";
 import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
@@ -15,6 +15,7 @@ afterEach(() => {
 });
 
 const walk = { date: "2026-12-20", type: "Walk", minutes: null };
+const normalizedWalk = { ...walk, pillar: "movement", week: "2026-W51" };
 const log = { name: "draftActivities", args: { activities: [walk] } };
 const summary = { name: "readWeek", args: { week: "2026-W51" } };
 const progress = {
@@ -136,7 +137,7 @@ async function reviewAndSave(
   { alice, turn, send }: Awaited<ReturnType<typeof setup>>,
   content: string,
   reads: PendingRead[],
-  activities: ActivityDraft[] = [walk],
+  activities: ActivityInput[] = [walk],
 ) {
   script({ name: log.name, args: { activities, reads } }, "Review.");
   expect((await send(content)).draft?.reads).toEqual(reads);
@@ -245,7 +246,7 @@ test("a status-only reply leaves the earlier activity draft available to save", 
   const { alice, send, t, turn } = await setup();
   const status = { ...turn, turnId: "status" };
   script(log, "Review.");
-  expect((await send()).draft?.activities).toEqual([walk]);
+  expect((await send()).draft?.activities).toEqual([normalizedWalk]);
 
   script("The walk is still awaiting your review.");
   expect(await send("Did the Sunday walk get saved?", status)).toMatchObject({
@@ -262,7 +263,7 @@ test("the first step cannot open a draft when the model calls the draft tool on 
   const { alice, send, t, turn } = await setup();
   const status = { ...turn, turnId: "status" };
   script(log, "Review.");
-  expect((await send()).draft?.activities).toEqual([walk]);
+  expect((await send()).draft?.activities).toEqual([normalizedWalk]);
   const prior = await alice.mutation(api.coachTurns.confirmActivities, {
     ...turn,
     ...log.args,
@@ -305,7 +306,7 @@ test("Coach can answer save status and prepare a separate report from one messag
     "Did my Sunday walk get saved? I took another walk that Sunday.",
   );
   expect(reply.text).toContain(answer);
-  expect(reply.draft?.activities).toEqual([walk]);
+  expect(reply.draft?.activities).toEqual([normalizedWalk]);
   expect(reply.receipts).toEqual([]);
   const saved = await alice.mutation(api.coachTurns.confirmActivities, {
     ...turn,
@@ -333,7 +334,9 @@ test("an immediate date answer can complete a clarification without exposing the
     receipts: [],
   });
   script(log, "Review.");
-  expect((await send(2, "Yesterday.")).draft?.activities).toEqual([walk]);
+  expect((await send(2, "Yesterday.")).draft?.activities).toEqual([
+    normalizedWalk,
+  ]);
 });
 
 test("a status exchange interrupts a bare date answer while an explicit report can resume", async () => {
@@ -373,13 +376,13 @@ test("a status exchange interrupts a bare date answer while an explicit report c
   script(log, "Review.");
   expect(
     (await send(4, "The walk I want to log was yesterday.")).draft?.activities,
-  ).toEqual([walk]);
+  ).toEqual([normalizedWalk]);
 });
 
 test("a later status reply prevents an older model step from superseding the open review", async () => {
   const { alice, turn, send } = await setup();
   script(log, "Review.");
-  expect((await send()).draft?.activities).toEqual([walk]);
+  expect((await send()).draft?.activities).toEqual([normalizedWalk]);
   const fetch = scriptGateway(
     false,
     { name: "beginCoachWork", args: { kind: "activityReport" } },
@@ -414,7 +417,7 @@ test("a later status reply prevents an older model step from superseding the ope
 test("consent is checked again before granting draft access", async () => {
   const { alice, aliceId, t, turn, send } = await setup();
   script(log, "Review.");
-  expect((await send()).draft?.activities).toEqual([walk]);
+  expect((await send()).draft?.activities).toEqual([normalizedWalk]);
   const fetch = scriptGateway(false, {
     name: "beginCoachWork",
     args: { kind: "activityReport" },
@@ -959,6 +962,10 @@ test("a check-in summarizes the requested week after saving the newly reported w
         end: "2026-12-20",
         open: expect.any(Boolean),
         totalActivities: 2,
+        completedCount: 2,
+        undatedCount: 0,
+        excludedUndatedCount: 0,
+        recorded: true,
         activeDays: 2,
         knownMinutes: 40,
         missingDurations: 0,
@@ -1229,6 +1236,10 @@ test("confirmed answers, skips, reviews and reflections resume in another tab wi
         end: "2026-12-20",
         open: expect.any(Boolean),
         totalActivities: 3,
+        completedCount: 3,
+        undatedCount: 0,
+        excludedUndatedCount: 0,
+        recorded: true,
         activeDays: 3,
         knownMinutes: 45,
         missingDurations: 0,
@@ -1334,7 +1345,9 @@ test("null optional activity details are absent from the draft and confirmed ent
     "Review.",
   );
   const { draft, receipts } = await send();
-  expect(draft?.activities).toStrictEqual([activity]);
+  expect(draft?.activities).toStrictEqual([
+    { ...activity, pillar: "movement", week: "2026-W51" },
+  ]);
   expect(receipts).toEqual([]);
   const saved = () => t.run(({ db }) => db.query("activities").unique());
   expect(await saved()).toBeNull();
@@ -2783,7 +2796,7 @@ test("continuations bind the indexed reads and retry only unfinished reads in an
   });
   const saved = await alice.mutation(api.coachTurns.confirmActivities, {
     ...turn,
-    activities: [walk],
+    activities: [{ ...walk, notes: "private lunch note" }],
   });
   const indexed = internal.coachTurns.continuationRead;
   await expect(alice.query(indexed, { ...args, index: 2 })).rejects.toThrow(
@@ -2812,8 +2825,13 @@ test("continuations bind the indexed reads and retry only unfinished reads in an
   const totals = vi
     .spyOn(weekly, "readCoachProgress")
     .mockRejectedValueOnce(new Error("unavailable"));
-  script(summary, progress, summary, progress, "Done.");
+  const resumed = script(summary, progress, summary, progress, "Done.");
   await expect(resume()).resolves.toEqual({ text: "Done." });
+  expect(
+    resumed.mock.calls.some(([, request]) =>
+      String(request.body).includes("private lunch note"),
+    ),
+  ).toBe(false);
   expect(week).toHaveBeenCalledTimes(1);
   expect(totals).toHaveBeenCalledTimes(2);
   await alice.mutation(internal.coachTurns.reserve, {
@@ -2919,4 +2937,33 @@ test("continuation keeps the reservation date across a time-zone and week bounda
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("Coach drafts an explicitly weekly action without guessing a date", async () => {
+  const { alice, send, turn } = await setup();
+  const lunch = {
+    type: "Lunch",
+    pillar: "nutrition" as const,
+    date: null,
+    week: "2026-W51",
+  };
+  script({ name: log.name, args: { activities: [lunch] } }, "Review.");
+  const reply = await send(
+    "Log one lunch in week 2026-W51. I only know the week.",
+  );
+  expect(reply.draft?.activities).toEqual([{ ...lunch, minutes: null }]);
+  await alice.mutation(api.coachTurns.confirmActivities, {
+    ...turn,
+    activities: reply.draft!.activities,
+  });
+  const week = await alice.query(api.weekly.get, {
+    week: lunch.week,
+    asOf: walk.date,
+  });
+  expect(week).toMatchObject({
+    completedCount: 1,
+    undatedCount: 1,
+    totalActivities: 0,
+    activeDays: 0,
+  });
 });

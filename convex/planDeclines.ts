@@ -7,7 +7,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import type { ActivityId } from "./activities";
-import { weekOf } from "./domain/calendar";
+import { actionWeek } from "./activities";
 import type { PlannedId } from "./domain/outcomes";
 import { recordChanged, type RecordId } from "./records";
 import { turnFields } from "./schema";
@@ -100,7 +100,7 @@ export async function rememberDecline(
   await bumpWeeks(ctx, recordId, [
     planned.originalWeek,
     planned.effectiveWeek,
-    weekOf(activity.date),
+    actionWeek(activity),
   ]);
   return "declined";
 }
@@ -193,7 +193,7 @@ export const backfill = internalMutation({
         ![
           planned.originalWeek,
           planned.effectiveWeek,
-          weekOf(activity.date),
+          actionWeek(activity),
         ].every((week) => savedWeeks.has(week))
       )
         continue;

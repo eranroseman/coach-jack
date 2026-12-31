@@ -53,6 +53,8 @@ export const seedLegacyDecline = internalMutation({
     });
     const activityId = await ctx.db.insert("activities", {
       recordId,
+      pillar: "movement",
+      week: weekOf("2026-12-12"),
       type: "Dance",
       date: "2026-12-12",
       minutes: 25,

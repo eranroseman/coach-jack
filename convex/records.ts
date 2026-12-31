@@ -239,7 +239,7 @@ function recordChildren(ctx: MutationCtx, recordId: RecordId) {
       .withIndex("by_record", (q) => q.eq("recordId", recordId)),
     ctx.db
       .query("activities")
-      .withIndex("by_record_date", (q) => q.eq("recordId", recordId)),
+      .withIndex("by_record_week_date", (q) => q.eq("recordId", recordId)),
     ctx.db
       .query("activityReceipts")
       .withIndex("by_record_submission", (q) => q.eq("recordId", recordId)),

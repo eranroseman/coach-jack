@@ -10,6 +10,7 @@ import {
   internalAction,
   type ActionCtx,
 } from "./_generated/server";
+import { pillars } from "./domain/actions";
 import { receiptValidator, type ActivityReceipt } from "./activities";
 import {
   readCoachPromptBlob,
@@ -146,7 +147,7 @@ function isBareActivityDate(message: string) {
 const workInstructions = `
 The first part of each turn is read-only. Answer an activity log status question in ordinary chat. For a specific identifiable save, use its confirmation in the chat history. For a general question or when the save is unclear, look up the current record with readWeek for the relevant date. If several entries match, report how many and ask which one they mean when it matters.
 
-Use beginCoachWork with kind activityReport only for a separate new activity report with a resolved date or a direct answer to its pending clarification. If another exchange intervened, ask which activity a bare answer such as "Yesterday" refers to. An explicit answer naming the activity can continue the report. A request to log only if the entry is missing calls for a lookup first and, if it is missing, ask before drafting. Never use beginCoachWork just to answer a status or advice question.
+Use beginCoachWork with kind activityReport only for a separate new activity report with a resolved date, an explicitly weekly report naming a week, or a direct answer to its pending clarification. If another exchange intervened, ask which activity a bare answer such as "Yesterday" refers to. An explicit answer naming the activity can continue the report. A request to log only if the entry is missing calls for a lookup first and, if it is missing, ask before drafting. Never use beginCoachWork just to answer a status or advice question.
 
 When your reply asks for the missing date of a reported activity, start the reply with ${dateQuestionPrefix} followed by the question. This allows a short date answer on the next turn. Use this marker only when asking for an activity's date.
 
@@ -265,7 +266,7 @@ function coachTools(
       }),
       (input) =>
         ctx.runQuery(internal.coachTurns.progress, { ...input, asOf, ...turn }),
-      "Read current totals and weekly rows for up to 84 inclusive dates, including empty weeks. If the person asks to save first, defer this lookup in draftActivities.reads. Calling it now would omit the new activity.",
+      "Read current totals and weekly rows for up to 84 inclusive dates, including empty weeks. completedCount covers all pillars. Physical activity, active days and duration metrics cover movement only. Disclose excludedUndatedCount when partial weeks omit actions of unknown date. If the person asks to save first, defer this lookup in draftActivities.reads. Calling it now would omit the new activity.",
     ),
     draftActivities: operation(
       z.object({
@@ -296,8 +297,13 @@ function coachTools(
                 (id) => id as PlannedId | undefined,
               ),
               type: text,
-              date: text,
-              minutes: minutes.nullable(),
+              pillar: z.enum(pillars).optional(),
+              date: text.nullable(),
+              week: text.optional(),
+              minutes: minutes.nullable().optional(),
+              repsBySet: z
+                .array(z.number().int().nonnegative().nullable())
+                .optional(),
               start: optionalDraftText,
               intensity: optionalDraftText,
               notes: optionalDraftText,
@@ -322,7 +328,7 @@ function coachTools(
         });
         return { reviewPending: true };
       },
-      "Prepare a new activity report or finish its pending clarification. For a question about the status of a previous save, check the receipt or use readWeek and leave the draft closed. When asked to save first, put the follow-up lookups in reads. Use a plannedId only for an explicitly identified ordinary attempt.",
+      "Prepare a new activity report or finish its pending clarification. Use date null with ISO week and pillar only for explicitly weekly reports. Ask for a missing date for an individual outing. For a question about the status of a previous save, check the receipt or use readWeek and leave the draft closed. When asked to save first, put the follow-up lookups in reads. Use a plannedId only for an explicitly identified ordinary attempt.",
       "activityReport",
     ),
     readAnswers: operation(
