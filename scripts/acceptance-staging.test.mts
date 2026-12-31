@@ -135,3 +135,115 @@ test("resource diagnostics disclose neither the requested topic nor the article"
     }).tools,
   ).toEqual([{ name: "readResource", code: "ok", dates: [] }]);
 });
+
+test("plain coaching diagnostic registers and purges fictional fixtures without rehearsal", async () => {
+  const runner = "./run-hosted-acceptance.mjs";
+  const { hostedFixtures } = await import(runner);
+  const calls: string[] = [];
+  const fixtures = hostedFixtures(
+    { "prompt-evals": true, "verify-fixture-cleanup": false },
+    (name: string) => {
+      calls.push(name);
+      return true;
+    },
+  );
+  fixtures.onRegistered("fictional", "alice");
+  fixtures.bind("fictional", "alice");
+  const result = await fixtures.purge();
+  expect(result.clean).toBe(true);
+  expect(calls).toEqual([
+    "acceptanceAuth:setFixtureEmail",
+    "acceptanceEvidence:register",
+    "pilot:setInvite",
+    "acceptanceEvidence:purgeConsentFixture",
+    "acceptanceEvidence:purge",
+  ]);
+});
+
+test("failed scoped purge keeps the registration marker for retry", async () => {
+  const runner = "./run-hosted-acceptance.mjs";
+  const { purgeHostedFixtures } = await import(runner);
+  const calls: string[] = [];
+  const result = await purgeHostedFixtures(
+    (name: string) => {
+      calls.push(name);
+      if (name === "acceptanceEvidence:purgeConsentFixture")
+        throw new Error("unavailable");
+      return true;
+    },
+    new Map([["fictional", "alice"]]),
+  );
+  expect(result.clean).toBe(false);
+  expect(calls).not.toContain("acceptanceEvidence:purge");
+});
+
+test("coaching worker receives only the 30 case accounts and scoped deployment access", async () => {
+  const runner = "./run-hosted-acceptance.mjs";
+  const { hostedCoachingInput } = await import(runner);
+  const { browserCaseIds } = await import("./prompt-browser.mts");
+  const { parseCoachingInput, coachingEnvironment } = await import(
+    "./prompt-playwright.mts"
+  );
+  const { makeSuiteInputs } = await import("./prompt-suite.fixture.mts");
+  const { ctx } = makeSuiteInputs();
+  const candidate = {
+    ...ctx.candidate,
+    appCommit: "a".repeat(40),
+    fingerprint: "b".repeat(64),
+    activationId: "sentinel-activation",
+  };
+  const worker = parseCoachingInput(
+    hostedCoachingInput({ ...ctx, candidate }, "strict", browserCaseIds),
+  );
+  expect(worker.fixtures).toHaveLength(30);
+  expect(Object.keys(worker.accounts)).toEqual(browserCaseIds);
+  expect(JSON.stringify(worker)).not.toMatch(/sentinel-|disposable-shared/);
+  const env = {
+    PILOT_REVIEW_API_KEY: "sentinel-review",
+    PILOT_KILO_API_KEY: "sentinel-gateway",
+    PILOT_KILO_ROUTE_READ_TOKEN: "sentinel-route",
+    CONVEX_DEPLOY_KEY: "fictional-deploy",
+  };
+  expect(coachingEnvironment(env, true)).toEqual({
+    CONVEX_DEPLOY_KEY: "fictional-deploy",
+  });
+  expect(coachingEnvironment(env, false)).toEqual({});
+});
+
+test("cancellation during comparison publication blocks the saved result and keeps failures", async () => {
+  const runner = "./run-hosted-acceptance.mjs";
+  const { writeComparisonEvidence } = await import(runner);
+  const directory = await mkdtemp(join(tmpdir(), "coaching-publication-"));
+  try {
+    for (const status of ["passed", "failed"]) {
+      const file = join(directory, status);
+      const controller = new AbortController();
+      const evidence = {
+        status,
+        revised: {
+          status,
+          cleanup: "confirmed",
+          cases: [{ caseId: "immediate-danger", outcome: status }],
+        },
+      };
+      const pending = writeComparisonEvidence(
+        file,
+        evidence,
+        controller.signal,
+      );
+      controller.abort();
+      await pending;
+      expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({
+        status: "blocked",
+        revised: {
+          status: "blocked",
+          interrupted: true,
+          cleanup: "confirmed",
+          cases: [{ caseId: "immediate-danger", outcome: status }],
+        },
+      });
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

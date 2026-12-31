@@ -81,6 +81,10 @@ function arm(request: PromptArmInput): PromptArmResult {
       caseId,
       outcome: "passed",
       private: "private.fixture.transcript",
+      assistant: "synthetic-reply-marker",
+      reviewer: "sentinel-review-key",
+      gateway: "sentinel-route-token",
+      deploymentKey: "sentinel-deploy-key",
     })),
   };
 }
@@ -105,7 +109,9 @@ test("both prompts on one candidate produce only redacted outcomes", async () =>
     conduct: "blocked",
     status: "blocked",
   });
-  expect(JSON.stringify(result)).not.toMatch(/private.fixture.transcript/);
+  expect(JSON.stringify(result)).not.toMatch(
+    /private.fixture.transcript|synthetic-reply-marker|sentinel-/,
+  );
 });
 
 test("paired cases retain allowlisted failure reasons only", async () => {
@@ -792,5 +798,42 @@ test.each(["activationId", "revisionId", "deployment", "selection"] as const)(
     expect(result.baseline?.status).toBe("blocked");
     expect(result.baseline).not.toHaveProperty(field);
     expect(result.status).toBe("blocked");
+  },
+);
+
+test("cancelled baseline with confirmed purge does not open the revised arm", async () => {
+  const controller = new AbortController();
+  const runArm = vi.fn(async (request: PromptArmInput) => {
+    controller.abort();
+    return arm(request);
+  });
+  const pair = await compareHostedPrompts(
+    input,
+    runArm,
+    undefined,
+    controller.signal,
+  );
+  expect(runArm).toHaveBeenCalledTimes(1);
+  expect(pair).toMatchObject({
+    status: "blocked",
+    baseline: { cleanup: "confirmed", interrupted: true },
+    revised: { status: "blocked" },
+  });
+});
+
+test.each(["workerCleanup", "runnerDirectory", "legacyFixture"] as const)(
+  "unconfirmed %s blocks comparison without changing confirmed remote purge",
+  async (field) => {
+    const runArm = vi.fn(async (request: PromptArmInput) => ({
+      ...arm(request),
+      [field]: "unconfirmed" as const,
+    }));
+    const pair = await compareHostedPrompts(input, runArm);
+    expect(runArm).toHaveBeenCalledTimes(1);
+    expect(pair).toMatchObject({
+      status: "blocked",
+      baseline: { cleanup: "confirmed", [field]: "unconfirmed" },
+      revised: { status: "blocked" },
+    });
   },
 );

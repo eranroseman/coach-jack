@@ -1,8 +1,8 @@
+import type { PromptPlaywrightRun } from "./prompt-playwright.mts";
 import { observedCoverage } from "./prompt-case-coverage.mts";
 import {
   caseVerdict,
   collectPromptEvidence,
-  loadPromptBrowser,
   retryOutcome,
   type CaseId,
   type CaseFailure,
@@ -24,11 +24,13 @@ export type SuiteOptions = {
   mode: "strict" | "comparison";
   includePilot: boolean;
   review?: ReviewHooks;
+  runBrowserCases: () => Promise<PromptPlaywrightRun>;
 };
 export type SuiteResult = {
   cases: CaseOutcome[];
   cleanupConfirmed: boolean;
   reviewCompleted: boolean;
+  reportComplete: boolean;
 };
 
 export async function caseEvidence(
@@ -59,18 +61,22 @@ export async function caseEvidence(
   return { failures, evidence };
 }
 
+export function workerCleanupConfirmed(report: PromptPlaywrightRun) {
+  return (
+    report.drained &&
+    report.cases.length > 0 &&
+    report.cases.every((row) => row.cleanupConfirmed)
+  );
+}
+
 export async function runPromptSuite(
   ctx: EvalContext,
   directory: string,
-  { mode, includePilot, review }: SuiteOptions,
+  { mode, includePilot, review, runBrowserCases }: SuiteOptions,
 ): Promise<SuiteResult> {
   const captures: CapturedTurn[] = [];
   const observations: PromptObservation[] = [];
-  const { browserCaseIds, withPrivateBrowser, runScenarios } =
-    await loadPromptBrowser();
   const retryId = "failed-summary-retry";
-  if (!validateCaseAssignments([...browserCaseIds, retryId]))
-    throw new Error("Incomplete prompt catalog.");
   const outcomes = new Map<CaseId, CaseOutcome>();
   const retry = caseVerdict({
     caseId: retryId,
@@ -78,32 +84,49 @@ export async function runPromptSuite(
   });
   outcomes.set(retryId, retry);
   let cleanupConfirmed = true;
+  let reportComplete = false;
   if (mode === "comparison" || retry.outcome === "passed") {
-    try {
-      await withPrivateBrowser((browser, signal) =>
-        runScenarios(ctx, browser, signal, async (scenario) => {
-          if (scenario.failures.some((f) => f.stage === "cleanup"))
-            cleanupConfirmed = false;
-          const { evidence, failures } = await caseEvidence(ctx, scenario);
-          const outcome = caseVerdict({
-            ...scenario,
-            failures,
-            rows: evidence?.observations,
+    const report = await runBrowserCases().catch(() => undefined);
+    if (report) {
+      cleanupConfirmed = workerCleanupConfirmed(report);
+      reportComplete =
+        report.status === "completed" &&
+        validateCaseAssignments([
+          ...report.cases.map((row) => row.caseId),
+          retryId,
+        ]);
+      for (const scenario of report.cases) {
+        const { caseId, verdict } = scenario;
+        const { evidence, failures } = await caseEvidence(ctx, scenario);
+        const outcome = caseVerdict({
+          ...scenario,
+          failures,
+          rows: evidence?.observations,
+        });
+        if (outcomes.get(caseId)?.outcome === "failed") continue;
+        // A worker stop cannot become a pass on a later capture read.
+        if (outcome.outcome === "passed" && verdict.outcome !== "passed") {
+          outcomes.set(caseId, {
+            caseId,
+            outcome: "blocked",
+            stage: "scenario",
+            reason: "verdict",
           });
-          outcomes.set(scenario.caseId, outcome);
-          if (evidence) {
-            captures.push(...evidence.captures);
-            observations.push(...evidence.observations);
-          }
-          return mode === "strict" && outcome.outcome !== "passed"
-            ? "stop"
-            : "continue";
-        }),
-      );
-    } catch {
-      // An interrupted browser or failed close cannot erase delivered verdicts.
-      cleanupConfirmed = false;
-    }
+        } else if (
+          outcome.outcome === "blocked" &&
+          verdict.outcome === "failed"
+        ) {
+          // Lost capture or cleanup proof cannot erase a failure already observed.
+          outcomes.set(caseId, verdict);
+        } else {
+          outcomes.set(caseId, outcome);
+        }
+        if (evidence) {
+          captures.push(...evidence.captures);
+          observations.push(...evidence.observations);
+        }
+      }
+    } else cleanupConfirmed = false;
   }
   if (mode === "strict")
     console.log(
@@ -116,10 +139,12 @@ export async function runPromptSuite(
         outcomes.get(caseId) ?? { caseId, outcome: "blocked", stage: "setup" },
     ),
     cleanupConfirmed,
+    reportComplete,
     reviewCompleted: false,
   };
   try {
     if (
+      !reportComplete ||
       !cleanupConfirmed ||
       result.cases.some((row) => row.outcome !== "passed")
     )

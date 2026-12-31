@@ -1270,13 +1270,29 @@ test("a contiguous prefix cannot stand in for a complete case", () => {
 async function compareScenarios(ctx: EvalContext) {
   const adapter = await evals.loadPromptBrowser();
   vi.spyOn(evals, "retryOutcome").mockReturnValue("passed");
-  vi.spyOn(adapter, "withPrivateBrowser").mockImplementation((run) =>
-    run(
-      { contexts: () => [] } as unknown as import("@playwright/test").Browser,
-      new AbortController().signal,
-    ),
-  );
-  return runPromptSuite(ctx, ".", { mode: "comparison", includePilot: false });
+  return runPromptSuite(ctx, ".", {
+    mode: "comparison",
+    includePilot: false,
+    async runBrowserCases() {
+      const cases: import("./prompt-playwright.mts").ReportedPromptCase[] = [];
+      await adapter.runScenarios(
+        ctx,
+        { contexts: () => [] } as unknown as import("@playwright/test").Browser,
+        new AbortController().signal,
+        async (scenario) => {
+          cases.push({
+            ...scenario,
+            verdict: { caseId: scenario.caseId, outcome: "passed" },
+            cleanupConfirmed: !scenario.failures.some(
+              (f) => f.stage === "cleanup",
+            ),
+          });
+          return "continue";
+        },
+      );
+      return { status: "completed", drained: true, cases };
+    },
+  });
 }
 
 test.each([

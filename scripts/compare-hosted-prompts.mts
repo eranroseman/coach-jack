@@ -67,6 +67,11 @@ export type PromptArmResult = {
   backfill: CheckStatus;
   closing: CheckStatus;
   cleanup: "confirmed" | "unconfirmed" | "not-needed";
+  interrupted?: boolean;
+  reportIncomplete?: boolean;
+  workerCleanup?: "confirmed" | "unconfirmed";
+  runnerDirectory?: "confirmed" | "unconfirmed";
+  legacyFixture?: "confirmed" | "unconfirmed";
   cases: CaseOutcome[];
   conduct: CheckStatus;
   conductCases?: ConductCase[];
@@ -245,6 +250,16 @@ function assessArm(
     raw.cleanup === "confirmed" || raw.cleanup === "not-needed"
       ? raw.cleanup
       : "unconfirmed";
+  if (raw.interrupted) arm.interrupted = true;
+  if (raw.reportIncomplete) arm.reportIncomplete = true;
+  for (const key of [
+    "workerCleanup",
+    "runnerDirectory",
+    "legacyFixture",
+  ] as const) {
+    if (raw[key] !== undefined)
+      arm[key] = raw[key] === "confirmed" ? "confirmed" : "unconfirmed";
+  }
   for (const key of ["backfill", "closing"] as const) {
     const value = raw[key];
     arm[key] = value === "passed" || value === "failed" ? value : "blocked";
@@ -258,6 +273,11 @@ function assessArm(
   else if (raw.browser === "passed" && !arm.browserDiagnostic?.gaps.length)
     arm.browser = "passed";
   const uncertain =
+    !!arm.interrupted ||
+    !!arm.reportIncomplete ||
+    arm.workerCleanup === "unconfirmed" ||
+    arm.runnerDirectory === "unconfirmed" ||
+    arm.legacyFixture === "unconfirmed" ||
     !hasOpening(raw) ||
     arm.cleanup !== "confirmed" ||
     arm.closing === "blocked";
@@ -266,7 +286,9 @@ function assessArm(
       ? "blocked"
       : arm.cases.some((row) => row.outcome === "failed")
         ? "failed"
-        : inventory && arm.cases.every((row) => row.outcome === "passed")
+        : inventory &&
+            !arm.reportIncomplete &&
+            arm.cases.every((row) => row.outcome === "passed")
           ? "passed"
           : "blocked";
   if (
@@ -338,6 +360,7 @@ export async function compareHostedPrompts(
   input: PromptPairInput,
   runArm: (input: PromptArmInput) => Promise<PromptArmResult>,
   verify = verifyPromptEvidence,
+  signal?: AbortSignal,
 ): Promise<PromptPairResult> {
   let arms: PromptArmInput[] | undefined;
   try {
@@ -350,11 +373,19 @@ export async function compareHostedPrompts(
   for (const request of arms) {
     let raw = pendingArm(request);
     try {
-      if (results.at(-1)?.evidence.cleanup !== "unconfirmed")
+      const previous = results.at(-1)?.evidence;
+      if (
+        !signal?.aborted &&
+        previous?.cleanup !== "unconfirmed" &&
+        previous?.workerCleanup !== "unconfirmed" &&
+        previous?.runnerDirectory !== "unconfirmed" &&
+        previous?.legacyFixture !== "unconfirmed"
+      )
         raw = await runArm(request);
     } catch {
       raw = { ...pendingArm(request), cleanup: "unconfirmed" as const };
     }
+    if (signal?.aborted) raw = { ...raw, interrupted: true };
     results.push(assessArm(request, raw, input, verify));
   }
   const [baseline, revised] = results.map(({ evidence }) => evidence);
