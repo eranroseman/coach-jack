@@ -1,3 +1,6 @@
+import { api } from "../../convex/_generated/api";
+import { weekOf } from "../../convex/domain/isoCalendar";
+import { withLocalAccount } from "../../scripts/local-consent.mts";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { z } from "zod";
 import { signIn } from "../fixtures/record";
@@ -13,6 +16,15 @@ const testAccounts = z.object({
   draft: credential,
   consent: credential,
   progress: credential,
+  movement: credential,
+  nutrition: credential,
+  sleep: credential,
+  stress: credential,
+  connection: credential,
+  substances: credential,
+  beforeIntake: credential,
+  movementHistory: credential,
+  privacy: credential,
 });
 export const timeZone = "America/Chicago";
 
@@ -60,4 +72,13 @@ export async function startRecord(page: Page) {
   await expect(
     page.getByRole("heading", { name: "Talk to Coach Jack" }),
   ).toBeVisible();
+}
+
+export function savedWeek(
+  role: keyof z.infer<typeof testAccounts>,
+  asOf: string,
+) {
+  return withLocalAccount(role, (client) =>
+    client.query(api.weekly.get, { week: weekOf(asOf), asOf }),
+  );
 }

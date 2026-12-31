@@ -1532,6 +1532,13 @@ async function runHosted(values, comparison) {
           "a reviewed draft saves only edited activities once",
           "a consent change pauses coaching until renewal in another session",
           "progress reflects saved minutes across weeks and an empty week",
+          "lifestyle: movement",
+          "lifestyle: nutrition",
+          "lifestyle: sleep",
+          "lifestyle: stress",
+          "lifestyle: connection",
+          "lifestyle: substances",
+          "lifestyle: a second session withdraws access before retry",
         ],
       });
       return;

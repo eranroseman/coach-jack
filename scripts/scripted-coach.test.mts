@@ -120,3 +120,45 @@ test("an unexpected tool result cannot produce a scripted reply", async () => {
     }),
   ).rejects.toThrow("Unsupported local Coach request");
 });
+
+test("check-in reads saved progress for a target outside the browser examples", async () => {
+  const { alice, turn, send } = await setup();
+  const week = "2026-W51";
+  const recordId = turn.recordId;
+  await alice.mutation(api.planChanges.apply, {
+    recordId,
+    revision: 0,
+    change: {
+      kind: "createWeek",
+      week,
+      activities: [
+        {
+          pillar: "stress",
+          date: null,
+          type: "Break",
+          schedule: "",
+          criteria: { kind: "done" },
+          times: 5,
+        },
+      ],
+    },
+  });
+  const { planned } = await alice.query(api.weekly.get, {
+    week,
+    asOf: walk.date,
+  });
+  for (const submissionId of ["one", "two"])
+    await alice.mutation(api.activities.log, {
+      recordId,
+      submissionId,
+      plannedId: planned[0].id,
+      requirePlannedMatch: true,
+      activity: {
+        pillar: "stress",
+        type: "Break",
+        date: walk.date,
+        minutes: null,
+      },
+    });
+  expect((await send(`Check in ${week}`)).text).toBe("2 of 5");
+});

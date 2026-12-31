@@ -29,6 +29,15 @@ const personas = {
   draft: "alice",
   consent: "alice",
   progress: "alice",
+  movement: "alice",
+  nutrition: "alice",
+  sleep: "alice",
+  stress: "alice",
+  connection: "alice",
+  substances: "alice",
+  beforeIntake: "alice",
+  movementHistory: "alice",
+  privacy: "alice",
 };
 type Account = { username: string; password: string };
 type Stop = () => Promise<void>;
@@ -241,12 +250,13 @@ async function runChild(
   cwd: string,
   env: NodeJS.ProcessEnv,
   abort: AbortSignal,
+  timeoutMs = 60_000,
 ) {
   await withLocalServices(async (register) => {
     abort.throwIfAborted();
     const child = startChild(command, args, cwd, env);
     register(child.stop);
-    const deadline = AbortSignal.any([abort, AbortSignal.timeout(60_000)]);
+    const deadline = AbortSignal.any([abort, AbortSignal.timeout(timeoutMs)]);
     let onAbort: () => void = () => {};
     const timeout = new Promise<null>((resolve) => {
       onAbort = () => resolve(null);
@@ -402,6 +412,8 @@ export async function runLocalAcceptance({
           LOCAL_ACCEPTANCE_ACCOUNTS: JSON.stringify(accounts),
         },
         signal,
+        // The full browser suite runs serially across independent accounts.
+        180_000,
       ).then(
         () => true,
         () => false,

@@ -250,6 +250,7 @@ test("isolates concurrent acceptance runs, checks reports and cleans up on inter
           CONVEX_DEPLOY_KEY: process.env.CONVEX_DEPLOY_KEY,
           VITE_CONVEX_URL: process.env.VITE_CONVEX_URL,
           LOCAL_ACCEPTANCE_CLOUD_URL: process.env.LOCAL_ACCEPTANCE_CLOUD_URL,
+          roles: Object.keys(JSON.parse(process.env.LOCAL_ACCEPTANCE_ACCOUNTS)).join(","),
         }),
       }).then(() => {
         const failed = process.env.PLAYWRIGHT_JSON_OUTPUT_FILE.endsWith("/failed/report.json");
@@ -331,6 +332,19 @@ test("isolates concurrent acceptance runs, checks reports and cleans up on inter
     expect(result.log).toContain("Local acceptance did not pass.");
     expect(result.log).not.toContain(fictionalPassword);
     expect(childEnv).toBeDefined();
+    expect(childEnv?.roles?.split(",")).toEqual(
+      expect.arrayContaining([
+        "movement",
+        "nutrition",
+        "sleep",
+        "stress",
+        "connection",
+        "substances",
+        "privacy",
+        "beforeIntake",
+        "movementHistory",
+      ]),
+    );
     expect(childEnv?.CONVEX_DEPLOY_KEY).toBeUndefined();
     expect(childEnv?.VITE_CONVEX_URL).not.toBe(cloudSentinel);
     expect(backendArgs).toEqual(["--interface", "127.0.0.1", "fixture"]);

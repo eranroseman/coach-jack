@@ -12,9 +12,15 @@ Before starting a record, the person agrees to the [privacy notice](../web/Conse
 
 Gateway requests deny provider data collection and disable fallback routing. Verify actual routing and retention through [hosted acceptance](operations/run-hosted-tests-and-verify-releases.md#verify-provider-routing-and-retention). The privacy notice must cover any configured [backup retention](https://docs.convex.dev/database/backup-restore).
 
+## Private reviews and conversation access
+
+The [private lifestyle review](../web/LifestyleReview.tsx) offers six optional ratings at intake and every four weeks. [Rating history](../convex/lifestyleReviews.ts) stays separate from weekly check-in answers. A person can discuss an individual rating in one conversation or let Jack remember it. Withdrawing permission keeps the private value. Deleting it removes that rating from history.
+
+[Access checks](../convex/turnAccess.ts) run before each model request, including a continuation after a reviewed save. A sharing change invalidates earlier conversation context across sessions. Earlier replies and receipts stay visible in the tab. The person can ask again with fresh context without repeating the save.
+
 ## Weekly action plan views
 
-The pilot [keeps planned and completed actions distinct](adr/0003-planned-and-completed-activities.md). [The weekly module](../convex/weekly.ts) applies the same [counting rules](#how-progress-is-counted) to every view. Each authorized operation selects only the fields it needs.
+Coach Jack [keeps planned and completed actions distinct](adr/0003-planned-and-completed-activities.md). [The weekly module](../convex/weekly.ts) applies the same [counting rules](#how-progress-is-counted) to every view. Each authorized operation selects only the fields it needs.
 
 | View                       | Facts it exposes                                                                         |
 | -------------------------- | ---------------------------------------------------------------------------------------- |
@@ -95,5 +101,7 @@ If daylight saving creates a gap, the scheduler shifts the slot forward by the g
 [The reminder cron](../convex/crons.ts) checks the due index every minute. [Delivery preparation](../convex/reminders.ts) rechecks eligibility before reserving an email. One email can cover invitations due together. The [delivery action](../convex/reminderDelivery.ts) sends through Resend with a stable idempotency key. Retries recheck eligibility within the due slot and deduplication window. The app records ambiguous attempts for review if it cannot retry them safely.
 
 ## Verification
+
+The [local browser suite](../e2e/local/lifestyle.spec.ts) uses disposable records and a scripted gateway. It compares each pillar’s Week display with the saved weekly view and a Coach check-in using real record tools. Two independent sessions exercise withdrawal during a failed answer after a save. These cases run locally and do not qualify a hosted release.
 
 Use the [local verification steps](../CONTRIBUTING.md#verify-locally) for deterministic checks and [hosted release verification](operations/run-hosted-tests-and-verify-releases.md#verify-a-release-attempt) for release evidence.
