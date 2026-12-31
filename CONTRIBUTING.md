@@ -9,7 +9,7 @@ npm ci
 npm run verify
 ```
 
-Verification covers formatting, linting, tests, type checks, and the production build. Apply formatting with `npm run format`. On pull requests, the [Tests workflow](.github/workflows/tests.yml) runs verification and a browser smoke check.
+Verification covers documentation links, formatting, linting, tests, type checks, and the production build. Run `npm run verify:docs` to check repository paths, heading links, and source line links after editing documentation. Apply formatting with `npm run format`. On pull requests, the [Tests workflow](.github/workflows/tests.yml) runs verification and a browser smoke check.
 
 ## Run the app locally
 

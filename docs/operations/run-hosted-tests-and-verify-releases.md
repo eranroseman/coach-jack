@@ -122,7 +122,7 @@ Use the policies for the observed route. [Kilo](https://kilo.ai/privacy) · [Ama
 
 ## Verify a release attempt
 
-[Release](../../.github/workflows/release.yml) stops after classifying documentation-only pushes to `main`. App and prompt changes and manual runs must pass offline checks and the local Chromium smoke test before hosted acceptance. A later app or prompt change supersedes a queued candidate.
+[Release](../../.github/workflows/release.yml) checks repository Markdown links on documentation-only pushes to `main`. App and prompt changes and manual runs must pass offline checks and the local Chromium smoke test before hosted acceptance. A later app or prompt change supersedes a queued candidate.
 
 With automatic production disabled, a default run collects browser evidence. To qualify a reviewed candidate through strict acceptance, complete [provider verification](#verify-provider-routing-and-retention), [confirm the release baseline](deploy-and-recover-coach-jack.md#verify-the-production-baseline), and dispatch `gh workflow run release.yml --ref main -f prompt_evidence=true`. The production job requires an armed push and strict evidence.
 
@@ -133,6 +133,8 @@ gh run watch "$run" --exit-status
 gh run view "$run" --json headSha,attempt,status,conclusion,url
 gh api "repos/eranroseman/coach-jack/actions/runs/$run/attempts/$attempt/jobs" --paginate
 ```
+
+For a failed Release or Hosted acceptance attempt, download `hosted-failure-<attempt>` from the run. Its JSON records the runner attempt, browser case results, assertion locations, tool codes, and available cleanup outcomes. The Release artifact contains `transition-failure.json` when the check with the previous approved prompt fails. Use the job summary if the runner stopped before it could write a diagnostic.
 
 For a successful attempt, set `commit` to the full tested SHA and run the [hosted artifact verifier](../../scripts/verify-hosted-candidate.mts) for that attempt.
 

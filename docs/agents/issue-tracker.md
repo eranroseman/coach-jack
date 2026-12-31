@@ -2,6 +2,8 @@
 
 Issues and specs live as GitHub issues. Run `gh` from inside the clone so that it infers the repo.
 
+Point current guidance to the [documentation index](../../README.md#documentation) using the repository’s `#documentation` URL. Link historical evidence to the full commit SHA for the revision it describes.
+
 ## Requests from skills
 
 - **"Publish to the issue tracker"**: create a GitHub issue.
