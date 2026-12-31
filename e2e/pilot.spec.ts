@@ -693,6 +693,15 @@ test.describe("Plan decisions", () => {
     browser,
   }) => {
     test.setTimeout(480_000);
+    // These tools can look up context without changing the coaching record.
+    const readOnlyTools = new Set([
+      "eligibleReminders",
+      "readWeek",
+      "readProgress",
+      "readAnswers",
+      "readReview",
+      "readReflections",
+    ]);
     caseTiming = new HostedTiming();
     const page = await openPilot(browser, "decisions", true);
     caseTiming.ready();
@@ -742,7 +751,7 @@ test.describe("Plan decisions", () => {
       "week-match-selection",
     );
     expect(selection.calls).toContain("readWeek");
-    expect(selection.calls.every((call) => call === "readWeek")).toBe(true);
+    expect(selection.calls.every((call) => readOnlyTools.has(call))).toBe(true);
     expect(
       /which|choose|select|first or second/i.test(selection.reply) &&
         /entry|walk|attempt/i.test(selection.reply),
@@ -764,7 +773,10 @@ test.describe("Plan decisions", () => {
     );
     // The prior lookup resolved both IDs. Offer validates the selected pair
     // against the current record and keeps the link pending until approval.
-    expect([["offer"], ["readWeek", "offer"]]).toContainEqual(offer.calls);
+    expect(offer.calls.at(-1)).toBe("offer");
+    expect(
+      offer.calls.slice(0, -1).every((call) => readOnlyTools.has(call)),
+    ).toBe(true);
     const card = planChangeCard(page);
     await expect(card).toHaveCount(1);
     await expect(
