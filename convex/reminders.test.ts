@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
-import { newPilot, startFixtureRecord } from "./test.setup";
+import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -66,7 +66,7 @@ async function setup(start = due) {
   const deliveries = () =>
     t.run(({ db }) => db.query("reminderDeliveries").collect());
   const turn = { recordId, turnId: "1", conversationId: "tab" };
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     consentVersion: 1,
     sequence: 1,
@@ -463,7 +463,7 @@ test("explicit times override fallback and edits cannot rearm accepted occasions
   await tick("2026-12-18T17:00Z");
   expect(mail).toHaveBeenCalledTimes(1);
   turn.turnId = "next";
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     consentVersion: 1,
     sequence: 2,

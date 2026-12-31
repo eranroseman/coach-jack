@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
-import { newPilot, startFixtureRecord } from "./test.setup";
+import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -155,7 +155,7 @@ test("only changes to saved facts or preferences invalidate the preview", async 
   const preview = () => alice.query(api.records.previewDeletion, { recordId });
   const turn = { recordId, turnId: "first", conversationId: "browser" };
   const first = await preview();
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     consentVersion: 1,
     sequence: 1,

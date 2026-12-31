@@ -1,9 +1,10 @@
 import { convexTest } from "convex-test";
 import { vi } from "vitest";
 import schema from "./schema";
-import type { Auth } from "convex/server";
+import type { Auth, FunctionArgs, FunctionReturnType } from "convex/server";
 import { api, internal } from "./_generated/api";
 import type { GenericId } from "convex/values";
+import type { Turn } from "./turnAccess";
 
 vi.mock(import("@convex-dev/auth/server"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -100,4 +101,20 @@ export async function startFixtureRecord(
 ) {
   const { selection } = await actor.query(api.records.current);
   return actor.mutation(api.records.start, { timeZone, selection });
+}
+
+export async function startFixtureWork(
+  actor: Awaited<ReturnType<typeof newPilot>>["alice"],
+  args: Omit<FunctionArgs<typeof internal.coachTurns.reserve>, "readOnly">,
+): Promise<FunctionReturnType<typeof internal.coachTurns.reserve>> {
+  const reservation = await actor.mutation(internal.coachTurns.reserve, {
+    ...args,
+    readOnly: true,
+  });
+  if (!("result" in reservation)) {
+    const { recordId, conversationId, turnId } = args;
+    const turn: Turn = { recordId, conversationId, turnId };
+    await actor.mutation(internal.coachTurns.grantWork, turn);
+  }
+  return reservation;
 }

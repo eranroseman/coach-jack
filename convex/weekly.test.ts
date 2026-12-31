@@ -7,7 +7,7 @@ import {
   validatePlannedDraft,
 } from "./domain/outcomes";
 import type { PlanChange } from "./proposals";
-import { newPilot, startFixtureRecord } from "./test.setup";
+import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
 import { seedWeek45 } from "./weekFixtures";
 import { readFollowUps } from "./weekly";
 
@@ -110,7 +110,7 @@ async function plannedWeek(date: string | null = asOf) {
   let sequence = 0;
   async function accept(change: PlanChange) {
     turn.turnId = String(++sequence);
-    await alice.mutation(internal.coachTurns.reserve, {
+    await startFixtureWork(alice, {
       ...turn,
       consentVersion: 1,
       sequence,
@@ -508,7 +508,7 @@ test("the weekly projection tracks substitutions through edits and removal", asy
     (item) => item.id === danceId,
   )!;
   const turn = { recordId, conversationId: "weekly", turnId: "link" };
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     consentVersion: 1,
     sequence: 1,

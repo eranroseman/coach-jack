@@ -1,7 +1,7 @@
 import { expect, onTestFinished, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { PlanChange, ProposalView } from "./proposals";
-import { newPilot, startFixtureRecord } from "./test.setup";
+import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
 import { weekVersion } from "./weekly";
 import { seedWeek45 } from "./weekFixtures";
 
@@ -23,7 +23,7 @@ async function setup() {
   const advance = (turnId: string) => {
     const sequence = sequences.get(turnId) ?? sequences.size + 1;
     sequences.set(turnId, sequence);
-    return alice.mutation(internal.coachTurns.reserve, {
+    return startFixtureWork(alice, {
       ...turn,
       turnId,
       consentVersion: 1,
@@ -238,11 +238,32 @@ test("only the current turn can offer a change", async () => {
   await expect(respond(current)).resolves.toMatchObject({ state: "declined" });
 });
 
+test("a duplicate running send recovers without another grant", async () => {
+  const { alice, advance, turn, offer, link } = await setup();
+  const proposal = await offer(link);
+  await alice.mutation(internal.coachTurns.finish, { ...turn, failed: false });
+  await alice.mutation(internal.coachTurns.reserve, {
+    ...turn,
+    turnId: "second",
+    sequence: 2,
+    consentVersion: 1,
+    readOnly: true,
+  });
+  await expect(advance("second")).resolves.toEqual({
+    state: "running",
+    result: { receipts: [], preservesReview: true },
+  });
+  await expect(offer(link, "second")).rejects.toThrow("STALE_TURN");
+  await expect(
+    alice.query(api.coachTurns.receipt, turn),
+  ).resolves.toMatchObject({ proposal });
+});
+
 test("a delayed message cannot displace a newer turn or retire its proposal", async () => {
   const { alice, turn, offer, link, respond } = await setup();
   const latest = { ...turn, turnId: "third" };
   const reservation = { ...latest, consentVersion: 1, sequence: 3 };
-  await alice.mutation(internal.coachTurns.reserve, reservation);
+  await startFixtureWork(alice, reservation);
   const proposal = await offer(link, latest.turnId);
   await alice.mutation(internal.coachTurns.finish, {
     ...latest,
@@ -729,7 +750,7 @@ test("turns are scoped to each record and conversation, including retries", asyn
   const other = { ...turn, conversationId: "other" };
   const bobsRecord = await startFixtureRecord(bob);
   const bobsTurn = { ...turn, recordId: bobsRecord };
-  await bob.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(bob, {
     ...bobsTurn,
     consentVersion: 1,
     sequence: 1,
@@ -753,7 +774,7 @@ test("turns are scoped to each record and conversation, including retries", asyn
   await expect(
     offer({ kind: "skipActivity", plannedId: link.plannedId }),
   ).rejects.toThrow("TURN_ALREADY_OFFERED");
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...other,
     consentVersion: 1,
     sequence: 1,
@@ -946,7 +967,7 @@ test("an old unlink review preserves a replacement link", async () => {
     "unlink",
   );
   const otherTurn = { ...turn, conversationId: "other-tab" };
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...otherTurn,
     consentVersion: 1,
     sequence: 1,
@@ -1042,7 +1063,7 @@ test("a declined substitution persists across tabs and follows a moved plan", as
   const { alice, recordId, turn, advance, offer, respond, link, summary } =
     await setup();
   const other = { ...turn, conversationId: "other" };
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...other,
     sequence: 1,
     consentVersion: 1,
@@ -1109,7 +1130,7 @@ async function setupReconsideration(olderFirst = false) {
   const fresh = { ...turn, conversationId: "fresh" };
   const other = { ...turn, conversationId: "other" };
   const reserve = (tab: typeof turn) =>
-    alice.mutation(internal.coachTurns.reserve, {
+    startFixtureWork(alice, {
       ...tab,
       sequence: 1,
       consentVersion: 1,
@@ -1405,7 +1426,7 @@ test("a typed refusal retry after reconsideration and unlink preserves the open 
     sequence: number,
     change: PlanChange,
   ) => {
-    await alice.mutation(internal.coachTurns.reserve, {
+    await startFixtureWork(alice, {
       ...other,
       turnId,
       sequence,
@@ -1471,7 +1492,7 @@ test("a late tool retry leaves the newer refusal and revision in place", async (
   );
   const [original] = await rows();
   vi.setSystemTime(new Date("2026-12-20T12:00:01Z"));
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     conversationId: newer.conversationId,
     sequence: 1,
