@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { api } from "../convex/_generated/api";
+import { api, internal } from "../convex/_generated/api";
 import { newPilot, startFixtureRecord } from "../convex/test.setup";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -2366,9 +2366,13 @@ test.each(["subscription", "mutation", "late answer"])(
   },
 );
 
-test.each(["withdrawal", "correction", "renewal"])(
-  "a concurrent %s clears the actual next SDK request after a shared reply",
-  async (change) => {
+test.each(
+  ["withdrawal", "correction", "renewal"].flatMap((change) =>
+    ["finish", "expiry"].map((how) => ({ change, how })),
+  ),
+)(
+  "a concurrent $change clears the next SDK request after proposal retirement at $how",
+  async ({ change, how }) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
     vi.stubEnv("COACH_MODEL", "fixture");
@@ -2396,8 +2400,12 @@ test.each(["withdrawal", "correction", "renewal"])(
         version: 1,
         sharing: { kind: "now", conversationId, consentVersion: 1 },
       });
-      const observations: { rating: boolean; echo: boolean; fresh: boolean }[] =
-        [];
+      const observations: {
+        rating: boolean;
+        echo: boolean;
+        proposal: boolean;
+        fresh: boolean;
+      }[] = [];
       vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
         const { messages, model } = JSON.parse(String(init.body));
         const content = messages
@@ -2406,9 +2414,42 @@ test.each(["withdrawal", "correction", "renewal"])(
         observations.push({
           rating: content.includes('"pillar":"sleep"'),
           echo: content.includes("echo-sentinel"),
+          proposal: String(init.body).includes("proposal-sentinel"),
           fresh: messages.at(-1).content === "Fresh",
         });
-        if (observations.length === 2) {
+        const step = observations.length;
+        const toolCall = (name: string, args: object) =>
+          Response.json({
+            id: "test",
+            model,
+            created: 0,
+            object: "chat.completion",
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: "assistant",
+                  content: null,
+                  tool_calls: [
+                    {
+                      type: "function",
+                      id: name,
+                      function: { name, arguments: JSON.stringify(args) },
+                    },
+                  ],
+                },
+                finish_reason: "tool_calls",
+              },
+            ],
+          });
+        if (step === 2)
+          return toolCall("beginCoachWork", { kind: "recordUpdate" });
+        if (step === 3)
+          return toolCall("offer", {
+            reason: "proposal-sentinel",
+            change: { kind: "createGoal", pillar: "sleep", words: "Rest" },
+          });
+        if (step === 4) {
           if (change === "withdrawal")
             await other.mutation(api.lifestyleReviews.share, {
               recordId,
@@ -2432,6 +2473,12 @@ test.each(["withdrawal", "correction", "renewal"])(
             });
             await activatePrompt(initialRevision!);
           }
+          if (how === "expiry") {
+            const turn = await t.run(({ db }) =>
+              db.query("coachTurns").order("desc").first(),
+            );
+            await t.mutation(internal.coachTurns.expire, { id: turn!._id });
+          }
         }
         return Response.json({
           id: "test",
@@ -2444,9 +2491,9 @@ test.each(["withdrawal", "correction", "renewal"])(
               message: {
                 role: "assistant",
                 content:
-                  observations.length === 1
+                  step === 1
                     ? "echo-sentinel"
-                    : observations.length === 2
+                    : step === 4
                       ? "late-sentinel"
                       : "OK",
               },
@@ -2474,19 +2521,31 @@ test.each(["withdrawal", "correction", "renewal"])(
       const ask = async (message: string) => {
         await submit(message);
         await act(async () => {
-          await send.mock.results.at(-1)!.value;
+          const result = send.mock.results.at(-1)!.value;
+          if (how === "expiry" && message === "Follow up")
+            await expect(result).rejects.toThrow("TURN_CLOSED");
+          else await result;
         });
       };
       await show();
       await ask("Start");
       await ask("Follow up");
+      const retired = await t.run(
+        async ({ db }) =>
+          (await db.query("proposals").unique())?.state === "retired",
+      );
+      expect(retired).toBe(true);
       await show();
       await ask("Fresh");
-      expect(container.textContent?.includes("late-sentinel")).toBe(false);
+      expect(
+        /late-sentinel|proposal-sentinel/.test(container.textContent ?? ""),
+      ).toBe(false);
       expect(observations).toEqual([
-        { rating: true, echo: false, fresh: false },
-        { rating: true, echo: true, fresh: false },
-        { rating: false, echo: false, fresh: true },
+        { rating: true, echo: false, proposal: false, fresh: false },
+        { rating: true, echo: true, proposal: false, fresh: false },
+        { rating: true, echo: true, proposal: false, fresh: false },
+        { rating: true, echo: true, proposal: true, fresh: false },
+        { rating: false, echo: false, proposal: false, fresh: true },
       ]);
     } finally {
       vi.useRealTimers();
