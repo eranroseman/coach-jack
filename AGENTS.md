@@ -1,8 +1,10 @@
 # Agent instructions
 
-Use fictional accounts and disposable records to develop and evaluate Coach Jack. Keep coaching data, captured model requests and replies, credentials, and browser session files out of Git and review artifacts.
+## Data handling
 
-Reserve `.local/` for files a documented workflow requires and the private captures or exports an active task needs across runs. Keep only the minimum. Remove them after the check or handoff.
+Use fictional accounts and disposable records for development and evaluation. Keep coaching data, captured model requests and replies, credentials, and browser session files out of Git and review artifacts.
+
+Keep only workflow-required files and private captures or exports needed across runs in `.local/`. Remove them after the check or handoff.
 
 ## Git
 
@@ -10,35 +12,37 @@ Merge into the base branch locally and push it in the same operation. Fetch befo
 
 ## Use existing access
 
-Use the authenticated CLI, CI, or connected tools for logs, run IDs, deployment details, and test results. Before writing to the live deployment, resolve the app's configured target and confirm the deployment's exact name. Set up and access credentials through the service's secret store. Report only setting names or status.
+Get logs, run IDs, deployment details, and test results through the authenticated CLI, CI, or connected tools. Use the service's secret store for credentials and report only setting names or status.
 
-Run authorized release checks with disposable fixtures, monitor CI until it finishes, and collect redacted evidence yourself. Automate repeatable checks that depend on someone signing in or relaying results.
+Before writing to a live deployment, resolve the app's configured target and confirm the exact deployment name. Follow the [deployment runbook](docs/operations/deploy-and-recover-coach-jack.md) for promotion or recovery.
 
-Check available tools first. Ask only for a decision, authorization, or access you still need. Name the blocker and the smallest action that resolves it.
+For release qualification, follow [hosted verification](docs/operations/run-hosted-tests-and-verify-releases.md#verify-a-release-attempt). Monitor authorized checks to completion and collect redacted evidence yourself. Automate repeatable checks that require sign-in or relayed results.
+
+When a decision, authorization, or access is still needed, name the blocker and the smallest action that resolves it.
 
 ## Design discipline
 
 Eliminate the problem > add a mechanism > add a rule.
 
-Use the first option that solves the problem. Unenforceable rules go stale silently. If prose is the only option, **say which approaches you tried and why they were unavailable** so the next reader can decide whether to try again.
+Use the first option that solves the problem. If prose is the only option, **record what you tried and why it was unavailable**.
 
 ## Task reports
 
-The subagent-driven development skill keeps reports in an uncommitted `.superpowers/sdd/` workspace and deletes it at Finish. For each Concern, name a durable destination such as an issue, a spec entry, or a recorded decline. Record each Concern's disposition at its destination before closing the workspace.
+For subagent-driven development, give every Concern a durable destination such as an issue, a spec entry, or a recorded decline. Finish when every disposition is recorded at its destination, then close the uncommitted `.superpowers/sdd/` workspace.
 
 ## Agent skills
 
 ### Issue tracker
 
-Use `gh` to manage this repository's [GitHub Issues](docs/agents/issue-tracker.md).
+Use `gh` for GitHub Issues. Follow the [issue tracker workflow](docs/agents/issue-tracker.md) for ticket references, publishing, and Wayfinder.
 
 ### Triage labels
 
-Use the [default triage labels](docs/agents/triage-labels.md).
+Triage issues with the [default label mapping](docs/agents/triage-labels.md).
 
 ### Domain docs
 
-Maintain one domain context with a root [glossary](GLOSSARY.md) and [ADRs](docs/adr/). Follow the [domain documentation instructions](docs/agents/domain.md).
+For domain terms and decisions, follow the [single-context glossary and ADR workflow](docs/agents/domain.md).
 
 <!-- BEGIN:convex-agent-rules -->
 

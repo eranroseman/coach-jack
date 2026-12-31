@@ -1,43 +1,32 @@
-# Issue tracker: GitHub
+# GitHub issue tracker
 
 Issues and specs live as GitHub issues. Run `gh` from inside the clone so that it infers the repo.
 
+Link current guidance to the repository’s [documentation index](../../README.md#documentation) using its GitHub URL. Link historical evidence to the full commit SHA it describes.
+
 ## Requests from skills
 
-- **"Publish to the issue tracker"**: create a GitHub issue.
-- **"Fetch the relevant ticket"**: run `gh issue view <number> --comments`, and fetch its labels too.
+- **Publish to the tracker.** Create a GitHub issue.
+- **Fetch a ticket.** Read its body, comments, and labels with `gh issue view <number> --json body,comments,labels`.
 
-A bare `#42` may be an issue or a PR: resolve with `gh pr view 42` and fall back to `gh issue view 42`.
+A bare `#42` may be an issue or a PR. Try `gh pr view 42`, then `gh issue view 42` if the PR lookup finds no match.
 
-## Commands
-
-- **Create**: `gh issue create --title "..." --body "..."`. Use a heredoc for multi-line bodies.
-- **List**: `gh issue list --state open --json number,title,body,labels,comments --jq '[.[] | {number, title, body, labels: [.labels[].name], comments: [.comments[].body]}]'` with appropriate `--label` and `--state` filters.
-- **Comment**: `gh issue comment <number> --body "..."`
-- **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
-- **Close**: `gh issue close <number> --comment "..."`
+Use `gh issue --help` for command syntax and `--body-file` for multiline bodies and comments.
 
 ## Pull requests as a triage surface
 
-**PRs as a request surface: no.** _(`mattpocock:triage` reads this flag.)_
-
-Triage covers issues only. External PRs are not treated as feature requests.
+**PRs as a request surface: no.**
 
 ## Wayfinding operations
 
-Used by `mattpocock:wayfinder`. The **map** is a single issue with **child** issues as tickets.
-
 ### Structure
 
-- **Map**: an issue labelled `wayfinder:map`, holding the Notes / Decisions-so-far / Fog body. `gh issue create --label wayfinder:map`.
-- **Child ticket**: an issue linked to the map as a GitHub sub-issue (`gh api` on the sub-issues endpoint), labelled `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`). Where sub-issues aren't enabled, add the child to a task list in the map body and put `Part of #<map>` at the top of the child body.
-- **Blocking**: GitHub's **native issue dependencies**, the canonical, UI-visible representation. A ticket is unblocked when every blocker is closed.
-  - Add an edge with `gh api --method POST repos/<owner>/<repo>/issues/<child>/dependencies/blocked_by -F issue_id=<blocker-db-id>`. `<blocker-db-id>` is the blocker's numeric **database id** (`gh api repos/<owner>/<repo>/issues/<n> --jq .id`, _not_ the `#number` or `node_id`).
-  - Read `issue_dependencies_summary.blocked_by`, which counts open blockers only. This is the live gate.
-  - Where dependencies aren't available, fall back to a `Blocked by: #<n>, #<n>` line at the top of the child body.
+- **Map.** Use one issue labelled `wayfinder:map`.
+- **Child ticket.** Add a GitHub sub-issue with its `wayfinder:<type>` label. If sub-issues are unavailable, list the child in the map's task list and start the child body with `Part of #<map>`.
+- **Dependency.** Add a native blocking edge with `gh api --method POST repos/<owner>/<repo>/issues/<child>/dependencies/blocked_by -F issue_id=<blocker-db-id>`. Get the blocker's numeric database ID with `gh api repos/<owner>/<repo>/issues/<n> --jq .id`. If native dependencies are unavailable, start the child body with `Blocked by: #<n>, #<n>`.
 
 ### Working a ticket
 
-1. **Find the frontier**: list the map's open children (`gh issue list --state open`, scoped to the map's sub-issues or task list). Drop any with an open blocker or an assignee. First in map order wins.
-2. **Claim**: `gh issue edit <n> --add-assignee @me`, the session's first write. The ticket stays assigned to the driving dev.
-3. **Resolve**: `gh issue comment <n> --body "<answer>"`, then `gh issue close <n>`, then append a context pointer (gist + link) to the map's Decisions-so-far.
+1. **Find the frontier.** Select the first open, unassigned child in map order with zero open blockers. Read `issue_dependencies_summary.blocked_by`, or verify that every issue on the fallback `Blocked by` line is closed.
+2. **Claim.** Run `gh issue edit <n> --add-assignee @me` as the session's first write. Leave the ticket assigned to the driving developer.
+3. **Resolve.** Comment with the answer, close the ticket, and add a linked, one-line decision to the map's **Decisions so far**.

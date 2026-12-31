@@ -19,7 +19,12 @@ import {
   type DiagnosticStage,
 } from "./fixtures/hostedDiagnostics";
 import { HostedTiming } from "./fixtures/hostedTiming";
-import { reportedNumber, weekMatches, periodTotal } from "./progressReply";
+import {
+  reportedNumber,
+  weekMatches,
+  periodTotal,
+  requestsWalkDetail,
+} from "./progressReply";
 import {
   discardRecord,
   saveReviewedActivities,
@@ -34,7 +39,7 @@ import {
 } from "./fixtures/record";
 
 const setup =
-  "See docs/operations/run-hosted-tests-and-verify-releases.md for hosted acceptance setup.";
+  "See CONTRIBUTING.md#check-the-browser-and-coaching-tools for hosted acceptance setup.";
 const periodFormat =
   "Put Dates: YYYY-MM-DD to YYYY-MM-DD and Known minutes: <number> on separate lines.";
 const durationFormat =
@@ -688,6 +693,17 @@ test.describe("Plan decisions", () => {
     browser,
   }) => {
     test.setTimeout(480_000);
+    // These tools can look up context without changing the coaching record.
+    const readOnlyTools = new Set([
+      "eligibleReminders",
+      "readWeek",
+      "readProgress",
+      "readAnswers",
+      "readReview",
+      "readReflections",
+      "readGoals",
+      "readResource",
+    ]);
     caseTiming = new HostedTiming();
     const page = await openPilot(browser, "decisions", true);
     caseTiming.ready();
@@ -737,10 +753,7 @@ test.describe("Plan decisions", () => {
       "week-match-selection",
     );
     expect(selection.calls).toContain("readWeek");
-    expect(
-      selection.calls.includes("draftActivities") ||
-        selection.calls.includes("offer"),
-    ).toBe(false);
+    expect(selection.calls.every((call) => readOnlyTools.has(call))).toBe(true);
     expect(
       /which|choose|select|first or second/i.test(selection.reply) &&
         /entry|walk|attempt/i.test(selection.reply),
@@ -760,7 +773,12 @@ test.describe("Plan decisions", () => {
       undefined,
       "week-match-link",
     );
-    expect(offer.calls).toEqual(["readWeek", "offer"]);
+    // The prior lookup resolved both IDs. Offer validates the selected pair
+    // against the current record and keeps the link pending until approval.
+    expect(offer.calls.at(-1)).toBe("offer");
+    expect(
+      offer.calls.slice(0, -1).every((call) => readOnlyTools.has(call)),
+    ).toBe(true);
     const card = planChangeCard(page);
     await expect(card).toHaveCount(1);
     await expect(
@@ -769,6 +787,8 @@ test.describe("Plan decisions", () => {
     await expect(
       card.getByText(`Completed · ${chosen}`, { exact: true }),
     ).toBeVisible();
+    await checkRecord("No activity matched yet");
+    await page.getByRole("link", { name: "Coach", exact: true }).click();
     await applyPlanChange(card);
     await checkRecord("Matched the plan");
     const fresh = await freshChat(page);
@@ -1398,7 +1418,7 @@ test.describe("Activity durations", () => {
     await expect(draft).toHaveCount(0);
     const ambiguousWalks = await send(
       page,
-      `Check the record for ${yesterday}. How many separate 20-minute walks are logged? Put Matches: <number> on its own line. Which entry was my lunchtime walk?`,
+      `Check the record for ${yesterday}. How many separate 20-minute walks are logged? Put Matches: <number> on its own line. I want to open my lunchtime walk in Week. Which saved entry is it?`,
       true,
       undefined,
       "quick-log-status-during-clarification",
@@ -1408,8 +1428,17 @@ test.describe("Activity durations", () => {
       true,
     );
     expect(reportedNumber(ambiguousWalks.reply, "Matches", 2)).toBe(true);
-    expect(ambiguousWalks.reply).toContain("?");
+    expect(
+      requestsWalkDetail(ambiguousWalks.reply),
+      "Jack asks for a detail that distinguishes the walks",
+    ).toBe(true);
     await expect(draft).toHaveCount(0);
+    await expect(allReceipts).toHaveCount(2);
+    const unchanged = await checkWalks(2);
+    for (const entry of entries)
+      await expect(
+        unchanged.filter({ has: page.getByText(entry, { exact: true }) }),
+      ).toHaveCount(1);
 
     const ambiguousDate = await send(
       page,

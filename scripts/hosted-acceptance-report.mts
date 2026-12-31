@@ -1,4 +1,7 @@
-import { coachDiagnosticSchema } from "../e2e/fixtures/hostedDiagnostics.ts";
+import {
+  type CoachDiagnostic,
+  coachDiagnosticSchema,
+} from "../e2e/fixtures/hostedDiagnostics.ts";
 import { hostedTimingSchema } from "../e2e/fixtures/hostedTiming.ts";
 
 export const hostedCaseStatuses = [
@@ -32,6 +35,15 @@ export type BrowserDiagnostic = {
   gaps: { id: string; reason: GapReason }[];
 };
 
+type BrowserFailureDetails = {
+  failures: {
+    id: string;
+    locations: { file: string; line: number }[];
+    coach: CoachDiagnostic[];
+  }[];
+  cleanupUnconfirmed: string[];
+};
+
 function isFailure(status: unknown): status is FailureStatus {
   return status === "failed" || status === "timedOut";
 }
@@ -58,7 +70,7 @@ export function redactBrowserDiagnostic(
 type Result = {
   status: string;
   duration?: number;
-  errors?: { location?: { line: number } }[];
+  errors?: { location?: { file?: string; line: number } }[];
   annotations?: { type: string; description?: string }[];
 };
 
@@ -126,6 +138,7 @@ export function assessBrowserCases(
   observeCases?: (
     rows: readonly HostedCase[],
     diagnostic: BrowserDiagnostic,
+    details: BrowserFailureDetails,
   ) => void,
 ): {
   passed: boolean;
@@ -138,6 +151,10 @@ export function assessBrowserCases(
   const results: { id: string; status: string | undefined }[] = [];
   const projected: HostedCase[] = [];
   const diagnostic: BrowserDiagnostic = { failures: [], gaps: [] };
+  const details: BrowserFailureDetails = {
+    failures: [],
+    cleanupUnconfirmed: [],
+  };
   const gapsByTitle = new Map<string, Set<GapReason>>();
   const lines: string[] = [];
   let retries = 0;
@@ -175,14 +192,14 @@ export function assessBrowserCases(
         reasons.add("invalid-duration");
       }
     }
-    appendCaseLines(lines, current, status, durationMs);
+    appendCaseLines(lines, current, status, durationMs, details);
   }
   for (const id of titles) {
     for (const reason of gapsByTitle.get(id) ?? (["missing"] as const)) {
       diagnostic.gaps.push({ id, reason });
     }
   }
-  observeCases?.(projected, diagnostic);
+  observeCases?.(projected, diagnostic, details);
   return {
     passed: requiredCasesPassed(required, results),
     retries,
@@ -197,19 +214,41 @@ function appendCaseLines(
   { spec, result }: TestCase,
   status: string | undefined,
   durationMs: number | undefined,
+  details: BrowserFailureDetails,
 ): void {
-  const location = Array.isArray(result?.errors)
-    ? result.errors[0]?.location
-    : undefined;
-  const failure =
-    location &&
-    Number.isInteger(location.line) &&
+  const locations =
+    Array.isArray(result?.errors) &&
     typeof spec.file === "string" &&
     /^(pilot|hosted-styles|coach|smoke)\.spec\.ts$/.test(spec.file)
-      ? ` (${spec.file}:${location.line})`
-      : "";
+      ? [
+          ...new Set(
+            result.errors.flatMap((error) => {
+              const line = error?.location?.line;
+              const file = error?.location?.file;
+              if (
+                file !== undefined &&
+                (typeof file !== "string" ||
+                  file.split(/[\\/]/).at(-1) !== spec.file)
+              ) {
+                return [];
+              }
+              return typeof line === "number" &&
+                Number.isSafeInteger(line) &&
+                line > 0
+                ? [line]
+                : [];
+            }),
+          ),
+        ].map((line) => ({ file: spec.file, line }))
+      : [];
+  const first = locations[0];
+  const failure = first ? ` (${first.file}:${first.line})` : "";
   const timing = durationMs === undefined ? "" : ` ${durationMs}ms`;
   lines.push(`${status ?? "missing"} ${spec.title}${failure}${timing}`);
+  const failureDetails = isFailure(status)
+    ? { id: spec.title, locations, coach: [] as CoachDiagnostic[] }
+    : undefined;
+  if (failureDetails) details.failures.push(failureDetails);
   if (!Array.isArray(result?.annotations)) return;
   for (const annotation of result.annotations) {
     if (!annotation || typeof annotation !== "object") continue;
@@ -234,6 +273,9 @@ function appendCaseLines(
     }
     if (type === "cleanup") {
       lines.push("  Disposable browser record or context cleanup failed.");
+      if (!details.cleanupUnconfirmed.includes(spec.title)) {
+        details.cleanupUnconfirmed.push(spec.title);
+      }
     }
     if (
       type === "shared-week-save" &&
@@ -247,11 +289,16 @@ function appendCaseLines(
     if (
       type === "coach-stage" &&
       spec.file === "pilot.spec.ts" &&
-      (status === "failed" || status === "timedOut") &&
+      failureDetails &&
       typeof description === "string"
     ) {
-      const line = coachDiagnosticLine(description);
-      if (line) lines.push(line);
+      const { data } = coachDiagnosticSchema.safeParse(
+        parseAnnotation(description),
+      );
+      if (data) {
+        failureDetails.coach.push(data);
+        lines.push(coachDiagnosticLine(data));
+      }
     }
   }
 }
@@ -264,11 +311,7 @@ function parseAnnotation(description: string): unknown {
   }
 }
 
-function coachDiagnosticLine(description: string): string | undefined {
-  const { data } = coachDiagnosticSchema.safeParse(
-    parseAnnotation(description),
-  );
-  if (!data) return;
+function coachDiagnosticLine(data: CoachDiagnostic): string {
   const label = `  Coach diagnostic ${data.stage}`;
   if ("proposal" in data) return `${label} proposal=${data.proposal}`;
   const calls = Array.isArray(data.calls)

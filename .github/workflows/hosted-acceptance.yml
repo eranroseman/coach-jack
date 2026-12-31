@@ -79,7 +79,8 @@ jobs:
           if [[ "$VERIFY_FIXTURE_CLEANUP" == "true" ]]; then
             args+=(--verify-fixture-cleanup --evidence-file "$RUNNER_TEMP/worker-benchmark.json")
           fi
-          npm run acceptance:hosted -- --browser-workers "$BROWSER_WORKERS" "${args[@]}"
+          npm run acceptance:hosted -- --browser-workers "$BROWSER_WORKERS" \
+            --failure-diagnostic-file "$RUNNER_TEMP/hosted-failure.json" "${args[@]}"
         env:
           BROWSER_WORKERS: ${{ inputs.browser_workers }}
           CANDIDATE_BRANCH: ${{ inputs.candidate_branch }}
@@ -90,3 +91,10 @@ jobs:
           PILOT_CONVEX_ACCESS_TOKEN: ${{ secrets.PILOT_CONVEX_ACCESS_TOKEN }}
           PILOT_KILO_API_KEY: ${{ secrets.PILOT_KILO_API_KEY }}
           PILOT_COACH_MODEL: ${{ vars.PILOT_COACH_MODEL }}
+      - name: Upload hosted failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: hosted-failure-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/hosted-failure.json
+          if-no-files-found: ignore

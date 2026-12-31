@@ -674,13 +674,14 @@ test("hosted retries stay separate from evidence and cannot mask duplicate tests
     ];
     const spec = { title: "week", tests: [{ results }] };
     const collectEvidence = vi.fn();
+    const observeCases = vi.fn();
     const check = (specs = [spec], EXIT_CODE = "0", baseline = ["week"]) =>
       browserSmoke(
         directory,
         { REPORT: JSON.stringify({ suites: [{ specs }] }), EXIT_CODE },
         executable,
         baseline,
-        { collectEvidence },
+        { collectEvidence, observeCases },
       );
     await save(["week"]);
     expect(await check()).toEqual(["passed week 7ms"]);
@@ -692,6 +693,19 @@ test("hosted retries stay separate from evidence and cannot mask duplicate tests
     expect(JSON.stringify(log.mock.calls)).not.toContain("private-sentinel");
     await expect(check([spec, spec])).rejects.toThrow(/did not pass/);
     await expect(check([spec], "1")).rejects.toThrow(/did not pass/);
+    const failed = {
+      title: "week",
+      tests: [{ results: [{ status: "failed", duration: 5 }] }],
+    };
+    await expect(check([failed], "1")).rejects.toThrow(/did not pass/);
+    expect(observeCases).toHaveBeenLastCalledWith(
+      [{ id: "week", status: "failed", durationMs: 5 }],
+      { failures: [{ id: "week", status: "failed" }], gaps: [] },
+      {
+        failures: [{ id: "week", locations: [], coach: [] }],
+        cleanupUnconfirmed: [],
+      },
+    );
     await expect(check([spec], "0", ["week", "week"])).rejects.toThrow(
       /Invalid required/,
     );
@@ -701,6 +715,49 @@ test("hosted retries stay separate from evidence and cannot mask duplicate tests
     expect(collectEvidence).toHaveBeenCalledTimes(1);
   } finally {
     log.mockRestore();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a failed hosted attempt writes a separate private diagnostic file", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "acceptance-diagnostic-"));
+  try {
+    const diagnostic = join(directory, "failure.json");
+    const evidence = join(directory, "evidence.json");
+    const result = spawnSync(
+      process.execPath,
+      [
+        "scripts/run-hosted-acceptance.mjs",
+        "--failure-diagnostic-file",
+        diagnostic,
+        "--evidence-file",
+        evidence,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          GITHUB_ACTIONS: "true",
+          GITHUB_RUN_ID: "1234",
+          GITHUB_RUN_ATTEMPT: "2",
+          PILOT_CONVEX_PROJECT: "fixture-private-sentinel",
+        },
+      },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Hosted acceptance deployment is disabled");
+    const contents = await readFile(diagnostic, "utf8");
+    expect(JSON.parse(contents)).toMatchObject({
+      version: 1,
+      attemptId: expect.stringMatching(
+        /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/,
+      ),
+      runId: "1234",
+      runAttempt: 2,
+    });
+    expect(contents).not.toContain("fixture-private-sentinel");
+    expect(existsSync(evidence)).toBe(false);
+  } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });

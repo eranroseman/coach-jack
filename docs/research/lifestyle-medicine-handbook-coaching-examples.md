@@ -1,10 +1,10 @@
 # Coaching examples from the Lifestyle Medicine Handbook
 
-Frates, Bonnet, Joseph, and Peterson, _Lifestyle Medicine Handbook_, second edition, Healthy Learning, 2021, ISBN 978-1-60679-514-9. Chapter 3 links reasons and confidence to a small action. The next conversation explores what helped. See lines 1421–1434 and 1590–1616 in the local Markdown extract.
+Frates, Bonnet, Joseph, and Peterson, _Lifestyle Medicine Handbook_, second edition, Healthy Learning, 2021, ISBN 978-1-60679-514-9. Line references point to the local extract, `sources/frates_lifestyle__medicine-hanbook_2nd_ed_9781606795149.md`. Chapter 3 links reasons and confidence to a small action, then explores what helped in a follow-up conversation (lines 1421–1434 and 1590–1616).
 
 ## Six starting points for the library
 
-These original examples support the [planned six-pillar expansion](../adr/0004-lifestyle-coaching.md). Line numbers refer to `sources/frates_lifestyle__medicine-hanbook_2nd_ed_9781606795149.md`.
+Use these original examples when drafting actions and check-in questions for the [planned six-pillar expansion](../adr/0004-lifestyle-coaching.md).
 
 | Pillar and source                                                      | An action to consider                                                                         | A check-in question                                            |
 | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |

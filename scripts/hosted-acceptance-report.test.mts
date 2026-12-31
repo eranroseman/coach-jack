@@ -154,9 +154,16 @@ test("the hosted report preserves only the redacted save evidence from a failed 
                   attachments: [{ name: "fixture-private attachment" }],
                   errors: [
                     {
-                      location: { line: 151 },
+                      location: {
+                        file: "/fixture-private/pilot.spec.ts",
+                        line: 151,
+                      },
                       message: "fixture-private error",
                     },
+                    {
+                      location: { file: "fixture-private.ts", line: 753 },
+                    },
+                    { location: { line: 0 } },
                   ],
                   annotations: [
                     { type: "shared-week-save", description: evidence },
@@ -174,7 +181,14 @@ test("the hosted report preserves only the redacted save evidence from a failed 
       ],
     },
   ];
-  const { lines, cases } = assessBrowserCases(suites, ["shared week"]);
+  let details: unknown;
+  const { lines, cases } = assessBrowserCases(
+    suites,
+    ["shared week"],
+    (_cases, _diagnostic, observed) => {
+      details = observed;
+    },
+  );
   expect(lines).toEqual([
     "failed shared week (pilot.spec.ts:151) 15ms",
     `  Shared-week save evidence ${evidence}`,
@@ -183,7 +197,19 @@ test("the hosted report preserves only the redacted save evidence from a failed 
   expect(cases).toEqual([
     { id: "shared week", status: "failed", durationMs: 15 },
   ]);
-  expect(JSON.stringify({ lines, cases })).not.toContain("fixture-private");
+  expect(details).toEqual({
+    failures: [
+      {
+        id: "shared week",
+        locations: [{ file: "pilot.spec.ts", line: 151 }],
+        coach: [],
+      },
+    ],
+    cleanupUnconfirmed: ["shared week"],
+  });
+  expect(JSON.stringify({ lines, cases, details })).not.toContain(
+    "fixture-private",
+  );
 });
 
 test("a failed pilot case reports ordered tool statuses and proposal state without private fields", () => {
@@ -192,6 +218,7 @@ test("a failed pilot case reports ordered tool statuses and proposal state witho
     description: JSON.stringify(value),
   });
   const stage = "forty-five-minute-fallback";
+  let details: unknown;
   const { lines, cases, passed } = assessBrowserCases(
     [
       {
@@ -317,6 +344,9 @@ test("a failed pilot case reports ordered tool statuses and proposal state witho
       },
     ],
     ["45-minute week"],
+    (_cases, _diagnostic, observed) => {
+      details = observed;
+    },
   );
   expect(lines).toEqual([
     "failed 45-minute week 42ms",
@@ -330,7 +360,30 @@ test("a failed pilot case reports ordered tool statuses and proposal state witho
   expect(cases).toEqual([
     { id: "45-minute week", status: "failed", durationMs: 42 },
   ]);
-  expect(JSON.stringify({ lines, cases })).not.toContain("fixture-private");
+  expect(details).toMatchObject({
+    failures: [
+      {
+        id: "45-minute week",
+        coach: [
+          {
+            stage,
+            phase: "initial",
+            calls: [
+              { name: "readWeek", status: "ok", stepIndex: 0 },
+              { name: "offer", status: "unavailable", stepIndex: 1 },
+            ],
+          },
+          { stage: "twelve-week-review" },
+          { stage: "shared-week-review" },
+          { stage: "twelve-week-partial", gatewayStatus: 429 },
+          { stage, proposal: "substitution" },
+        ],
+      },
+    ],
+  });
+  expect(JSON.stringify({ lines, cases, details })).not.toContain(
+    "fixture-private",
+  );
 });
 
 test("one final attempt qualifies, two tests with the same title do not", () => {

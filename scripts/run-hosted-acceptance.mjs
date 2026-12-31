@@ -11,7 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -1364,6 +1364,7 @@ async function main() {
       "check-config": { type: "boolean" },
       "browser-workers": { type: "string", default: "1" },
       "evidence-file": { type: "string" },
+      "failure-diagnostic-file": { type: "string" },
       "prompt-evidence-file": { type: "string" },
       "reminder-evidence-file": { type: "string" },
       "consent-evidence-file": { type: "string" },
@@ -1379,12 +1380,55 @@ async function main() {
       "review-minutes": { type: "string" },
     },
   });
+  const file = values["failure-diagnostic-file"];
+  if (file !== undefined) {
+    const { GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
+    if (
+      !file.trim() ||
+      values["check-config"] ||
+      values["build-only"] ||
+      values["verify-staged"] ||
+      values["smoke-local"] ||
+      values["comparison-evidence-file"] !== undefined ||
+      values["consent-evidence-file"] !== undefined ||
+      values["reminder-evidence-file"] !== undefined ||
+      [values["evidence-file"], values["prompt-evidence-file"]].some(
+        (path) => path && resolve(path) === resolve(file),
+      )
+    ) {
+      throw new Error(
+        "--failure-diagnostic-file requires a separate path for hosted browser acceptance.",
+      );
+    }
+    const runAttempt = Number(GITHUB_RUN_ATTEMPT);
+    const failure = {
+      version: 1,
+      attemptId: randomUUID(),
+      ...(/^[1-9][0-9]*$/.test(GITHUB_RUN_ID ?? "") &&
+      /^[1-9][0-9]*$/.test(GITHUB_RUN_ATTEMPT ?? "") &&
+      Number.isSafeInteger(runAttempt)
+        ? { runId: GITHUB_RUN_ID, runAttempt }
+        : {}),
+      cleanup: {},
+    };
+    try {
+      return await runHosted(values, undefined, failure);
+    } catch (error) {
+      await writeFile(file, `${JSON.stringify(failure)}\n`, {
+        flag: "wx",
+        mode: 0o600,
+      }).catch(() =>
+        console.error("Could not save hosted failure diagnostic."),
+      );
+      throw error;
+    }
+  }
   if (values["comparison-evidence-file"] !== undefined)
     return hostedComparison(values);
   return runHosted(values);
 }
 
-async function runHosted(values, comparison) {
+async function runHosted(values, comparison, failure) {
   if (values["consent-evidence-file"] !== undefined) {
     return hostedConsent(values);
   }
@@ -1465,9 +1509,16 @@ async function runHosted(values, comparison) {
     throw new Error("Candidate selection requires hosted acceptance.");
   const setupStart = performance.now();
   const revision = project ? selectHostedRevision(root, candidate) : undefined;
+  if (failure && revision) {
+    failure.appCommit = revision.appCommit;
+    if (/^[a-f0-9]{40}$/.test(revision.source ?? "")) {
+      failure.promptSource = revision.source;
+    }
+  }
   const directory = await mkdtemp(
     join(tmpdir(), "coach-jack-hosted-acceptance-"),
   );
+  if (failure) failure.cleanup.runnerDirectory = "unconfirmed";
   let diagnostic;
   let closing;
   let revisionId;
@@ -1562,7 +1613,7 @@ async function runHosted(values, comparison) {
         revision.source !== comparison.request.promptSource)
     )
       throw new Error("Comparison revision mismatch.");
-    const runId = randomUUID();
+    const runId = failure?.attemptId ?? randomUUID();
     const deployStart = performance.now();
     const { baseUrl, cloudUrl, key, deployment } = await provision(
       directory,
@@ -1590,6 +1641,7 @@ async function runHosted(values, comparison) {
     if (rehearsal) rehearsal.deployment = deployment;
     if (verifyFixtureCleanup) {
       if (comparison) comparison.result.cleanup = "unconfirmed";
+      if (failure) failure.cleanup.fixturePurge = "unconfirmed";
       cleanupInvoke = (name, args) => invokeHostedFunction(convex, name, args);
     }
     await configureHostedDeployment(
@@ -1663,6 +1715,7 @@ async function runHosted(values, comparison) {
           "./hosted-backfill.mts"
         );
         if (comparison || rehearsal) scenarioCleanupConfirmed = false;
+        if (failure) failure.cleanup.legacyFixture = "unconfirmed";
         const fixture = invoke("acceptanceDecisions:seedLegacyDecline", {});
         try {
           backfill = rehearseHostedBackfill(
@@ -1682,6 +1735,7 @@ async function runHosted(values, comparison) {
             if (!clean) await delay(1000);
           }
           if (comparison || rehearsal) scenarioCleanupConfirmed = clean;
+          if (failure && clean) failure.cleanup.legacyFixture = "confirmed";
           if (!clean) {
             // biome-ignore lint/correctness/noUnsafeFinally: Acceptance requires confirmed fixture purge.
             throw new Error("Could not confirm legacy fixture cleanup.");
@@ -1723,6 +1777,10 @@ async function runHosted(values, comparison) {
             JSON.stringify({ email, enabled }),
           ]);
         try {
+          if (failure && !verifyFixtureCleanup) {
+            failure.cleanup.invitationRevocation = "unconfirmed";
+            if (capture) failure.cleanup.privateEvidence = "unconfirmed";
+          }
           for (const email of addresses) setInvite(email, true);
           if (capture || cleanup) {
             for (const accountId of fixtures.values())
@@ -1769,8 +1827,19 @@ async function runHosted(values, comparison) {
               {
                 workers,
                 observeCases:
-                  rehearsal || comparison
-                    ? (cases, browserDiagnostic) => {
+                  rehearsal || comparison || failure
+                    ? (cases, browserDiagnostic, details) => {
+                        if (failure) {
+                          failure.browser = {
+                            cases,
+                            ...browserDiagnostic,
+                            failureDetails: details.failures,
+                          };
+                          if (details.cleanupUnconfirmed.length > 0) {
+                            failure.cleanup.browserCasesUnconfirmed =
+                              details.cleanupUnconfirmed;
+                          }
+                        }
                         if (rehearsal)
                           Object.assign(rehearsal, {
                             cases,
@@ -1832,16 +1901,22 @@ async function runHosted(values, comparison) {
           if (capture && !verifyFixtureCleanup) {
             try {
               purgePromptEvidence(invoke);
+              if (failure) failure.cleanup.privateEvidence = "confirmed";
             } catch {
               cleanupError = new Error("Private evidence purge unconfirmed.");
             }
           }
+          let revoked = true;
           for (const email of verifyFixtureCleanup ? [] : addresses) {
             try {
               setInvite(email, false);
             } catch (error) {
               cleanupError = error;
+              revoked = false;
             }
+          }
+          if (failure && !verifyFixtureCleanup && revoked) {
+            failure.cleanup.invitationRevocation = "confirmed";
           }
           remoteCleanupMs = performance.now() - inviteCleanupStart;
           // biome-ignore lint/correctness/noUnsafeFinally: Failed invite cleanup must fail the run even when the browser check also failed.
@@ -1913,11 +1988,13 @@ async function runHosted(values, comparison) {
       fixtureCleanup =
         clean && scenarioCleanupConfirmed ? "confirmed" : "unconfirmed";
       if (comparison) comparison.result.cleanup = fixtureCleanup;
+      if (failure) failure.cleanup.fixturePurge = fixtureCleanup;
     }
     diagnostic?.close();
     const directoryCleanupStart = performance.now();
     try {
       await rm(directory, { recursive: true, force: true });
+      if (failure) failure.cleanup.runnerDirectory = "confirmed";
     } catch (error) {
       if (comparison) comparison.result.cleanup = "unconfirmed";
       if (rehearsal && fixtureCleanup === "confirmed")
