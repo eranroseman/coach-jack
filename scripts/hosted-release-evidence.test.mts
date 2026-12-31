@@ -56,7 +56,7 @@ test("accepts exact evidence and refuses previous attempts or missing and duplic
     { cases: [login, { ...week, attachments: [] }] },
     { cases: [login, { ...week, durationMs: Number.POSITIVE_INFINITY }] },
     { finishedAt: "2025-01-01T00:00:00.000Z" },
-    { unexpected: true },
+    { browserDiagnostic: { failures: [], gaps: [] } },
     {
       backfill: {
         ...valid.backfill,

@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
-import { newPilot, startFixtureRecord } from "./test.setup";
+import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
 import { validateLocalDate, weekBounds, weekOf } from "./domain/calendar";
 import { seedWeek45 } from "./weekFixtures";
 
@@ -143,7 +143,7 @@ test("an invalid link on the second activity rolls back the batch and preserves 
   const recordId = await startFixtureRecord(alice);
   const { fridayId } = await seedWeek45(t, await startFixtureRecord(bob));
   const turn = { recordId, conversationId: "tab", turnId: "first" };
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     consentVersion: 1,
     sequence: 1,
@@ -182,7 +182,7 @@ test("batch entry numbers survive a note edit that invalidates deletion and pres
   const { alice } = await newPilot();
   const recordId = await startFixtureRecord(alice);
   const turn = { recordId, conversationId: "tab", turnId: "first" };
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     consentVersion: 1,
     sequence: 1,
@@ -228,7 +228,7 @@ test("batch entry numbers survive a note edit that invalidates deletion and pres
     schedule: "Morning",
   };
   const second = { ...turn, turnId: "second" };
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...second,
     sequence: 2,
     consentVersion: 1,
@@ -450,7 +450,7 @@ test("reviewed batch conflicts roll back and retries recover removed entries", a
   const recordId = await startFixtureRecord(alice);
   const { fridayId } = await seedWeek45(t, recordId);
   const turn = { recordId, conversationId: "tab", turnId: "one" };
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     consentVersion: 1,
     sequence: 1,
@@ -494,7 +494,7 @@ test("reviewed batch conflicts roll back and retries recover removed entries", a
   const saved = await alice.mutation(save, batch);
   expect(new Set(saved.map((r) => r.activityId)).size).toBe(2);
   expect(await alice.mutation(save, batch)).toEqual(saved);
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     turnId: "two",
     consentVersion: 1,
@@ -527,7 +527,7 @@ test("reviewed replay checks surviving matches and terminal item keys", async ()
   const recordId = await startFixtureRecord(alice);
   const { fridayId } = await seedWeek45(t, recordId);
   const turn = { recordId, conversationId: "tab", turnId: "linked" };
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     consentVersion: 1,
     sequence: 1,

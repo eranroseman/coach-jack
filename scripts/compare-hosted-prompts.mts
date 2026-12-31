@@ -3,6 +3,10 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { decodeCoachPrompt } from "../convex/domain/coachPrompt.ts";
 import {
+  redactBrowserDiagnostic,
+  type BrowserDiagnostic,
+} from "./hosted-acceptance-report.mts";
+import {
   caseFailureReasons,
   requiredCaseIds,
   validateCaseAssignments,
@@ -34,6 +38,7 @@ export type PromptPairInput = {
   baselineSource: string;
   revisedSource: string;
   selection: Selection;
+  requiredBrowserCases: readonly string[];
 };
 export type PromptArmInput = {
   appCommit: string;
@@ -50,6 +55,7 @@ export type PromptArmResult = {
   selection?: Selection;
   deployment?: string;
   browser: CheckStatus;
+  browserDiagnostic?: BrowserDiagnostic;
   backfill: CheckStatus;
   closing: CheckStatus;
   cleanup: "confirmed" | "unconfirmed" | "not-needed";
@@ -187,9 +193,12 @@ function redactConductCases(rows: ConductCase[]): ConductCase[] {
 function assessArm(
   request: PromptArmInput,
   raw: PromptArmResult,
-  attempt: Pick<PromptPairInput, "runId" | "runAttempt">,
+  attempt: Pick<
+    PromptPairInput,
+    "runId" | "runAttempt" | "requiredBrowserCases"
+  >,
   verify: typeof verifyPromptEvidence,
-): PromptArmEvidence {
+): { evidence: PromptArmEvidence; uncertain: boolean } {
   const arm = pendingArm(request);
   let status: CheckStatus = "blocked";
   const inventory = validateCaseAssignments(raw.cases.map((row) => row.caseId));
@@ -228,17 +237,40 @@ function assessArm(
       model: raw.selection.model,
       providers: [...raw.selection.providers].sort(),
     };
-  if (sha.test(raw.appCommit)) arm.appCommit = raw.appCommit;
-  if (sha.test(raw.promptSource)) arm.promptSource = raw.promptSource;
-  if (fingerprint.test(raw.fingerprint)) arm.fingerprint = raw.fingerprint;
+  const appCommit = sha.test(raw.appCommit) ? raw.appCommit : undefined;
+  const source = sha.test(raw.promptSource) ? raw.promptSource : undefined;
+  const observedFingerprint = fingerprint.test(raw.fingerprint)
+    ? raw.fingerprint
+    : undefined;
+  if (appCommit) arm.appCommit = appCommit;
+  if (source) arm.promptSource = source;
+  if (observedFingerprint) arm.fingerprint = observedFingerprint;
   arm.cleanup =
     raw.cleanup === "confirmed" || raw.cleanup === "not-needed"
       ? raw.cleanup
       : "unconfirmed";
-  for (const key of ["browser", "backfill", "closing"] as const) {
+  for (const key of ["backfill", "closing"] as const) {
     const value = raw[key];
     arm[key] = value === "passed" || value === "failed" ? value : "blocked";
   }
+  if (raw.browserDiagnostic)
+    arm.browserDiagnostic = redactBrowserDiagnostic(
+      attempt.requiredBrowserCases,
+      raw.browserDiagnostic,
+    );
+  if (arm.browserDiagnostic?.failures.length) arm.browser = "failed";
+  else if (raw.browser === "passed" && !arm.browserDiagnostic?.gaps.length)
+    arm.browser = "passed";
+  const uncertain =
+    !appCommit ||
+    !source ||
+    !observedFingerprint ||
+    !arm.deployment ||
+    !arm.revisionId ||
+    !arm.activationId ||
+    !arm.selection ||
+    arm.cleanup !== "confirmed" ||
+    arm.closing === "blocked";
   const deterministic: CheckStatus =
     arm.closing !== "passed"
       ? "blocked"
@@ -269,6 +301,7 @@ function assessArm(
   let review: ReturnType<ProjectConduct> | undefined;
   if (
     status !== "failed" &&
+    !uncertain &&
     deterministic === "passed" &&
     arm.browser === "passed" &&
     arm.backfill === "passed" &&
@@ -304,13 +337,11 @@ function assessArm(
       // Missing calibration, route approval or a mismatched opening blocks conduct.
     }
   }
-  if (
-    !inventory ||
-    arm.cleanup === "unconfirmed" ||
-    (arm.activationId && arm.closing === "blocked")
-  )
-    status = "blocked";
-  return { ...arm, deterministic, status, ...(review ? { review } : {}) };
+  if (!inventory || uncertain) status = "blocked";
+  return {
+    evidence: { ...arm, deterministic, status, ...(review ? { review } : {}) },
+    uncertain,
+  };
 }
 
 export async function compareHostedPrompts(
@@ -329,26 +360,22 @@ export async function compareHostedPrompts(
   for (const request of arms) {
     let raw = pendingArm(request);
     try {
-      if (results.at(-1)?.cleanup !== "unconfirmed")
+      if (results.at(-1)?.evidence.cleanup !== "unconfirmed")
         raw = await runArm(request);
     } catch {
       raw = { ...pendingArm(request), cleanup: "unconfirmed" as const };
     }
     results.push(assessArm(request, raw, input, verify));
   }
-  const [baseline, revised] = results;
+  const [baseline, revised] = results.map(({ evidence }) => evidence);
   const reused =
     !!baseline.deployment && baseline.deployment === revised.deployment;
-  const uncertain = results.some(
-    (arm) =>
-      arm.cleanup === "unconfirmed" ||
-      (arm.activationId && arm.closing === "blocked"),
-  );
+  const uncertain = results.some((result) => result.uncertain);
   const status =
     !uncertain &&
-    (reused || results.some((result) => result.status === "failed"))
+    (reused || results.some(({ evidence }) => evidence.status === "failed"))
       ? "failed"
-      : results.every((arm) => arm.status === "passed")
+      : results.every(({ evidence }) => evidence.status === "passed")
         ? "passed"
         : "blocked";
   return { status, baseline, revised };

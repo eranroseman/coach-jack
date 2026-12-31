@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   mkdirSync,
@@ -19,11 +19,8 @@ import {
   type PromptOperator,
   type PromptRevision,
 } from "./promote-prompt.mts";
-import {
-  classifyRelease,
-  promoteRelease,
-  type ReleaseOperations,
-} from "./promote-release.mts";
+import { promoteRelease, type ReleaseOperations } from "./promote-release.mts";
+import { classifyRelease } from "./release-changes.mts";
 import type {
   AppAttempt,
   StoredAttempt,
@@ -145,7 +142,9 @@ function fixture(paths = ["app", "prompts/coach-system.md"]) {
     }),
     summarizeBackfill: vi.fn(),
     summarizePromptFailure: vi.fn(),
-    getMainHead: vi.fn(async () => appCommit),
+    assertReleaseCurrent: vi
+      .fn<ReleaseOperations["assertReleaseCurrent"]>()
+      .mockResolvedValue(undefined),
     changedPaths: async () => paths,
     deployApp: vi.fn(async (sha: string) => {
       state.appCommit = sha;
@@ -263,16 +262,18 @@ test("recovery rechecks a published activation with fresh evidence", async () =>
 
 test("a superseded queued release writes nothing", async () => {
   const { live, untouched } = fixture();
-  live.getMainHead.mockResolvedValue("d".repeat(40));
+  live.assertReleaseCurrent.mockRejectedValue(new Error("Release superseded"));
   await expect(promoteRelease(input, live, target)).rejects.toThrow(
     "Release superseded",
   );
   untouched();
 });
 test("a prompt-only release retains the deployed app SHA", async () => {
-  const { live } = fixture(["prompts/coach-system.md"]);
-  expect(classifyRelease([])).toEqual("app");
-  expect(classifyRelease(["prompts/coach-system.md", "other"])).toEqual("app");
+  const { live } = fixture([
+    "prompts/coach-system.md",
+    "docs/coach-jack-pilot.md",
+    "GLOSSARY.md",
+  ]);
   expect(
     await promoteRelease({ ...input, transition: null }, live, target),
   ).toMatchObject({
@@ -282,6 +283,75 @@ test("a prompt-only release retains the deployed app SHA", async () => {
   });
   expect(live.deployApp).not.toHaveBeenCalled();
   expect(live.runRequiredBackfill).not.toHaveBeenCalled();
+});
+test.each([
+  [[], "none"],
+  [["README.md", "docs/superpowers/plans/plan.md"], "none"],
+  [["prompts/coach-system.md", "docs/architecture.md"], "prompt"],
+  [["prompts/coach-system.md", "other"], "app"],
+  [["docs/architecture.md", ".github/workflows/release.yml"], "app"],
+  [["docs/example.json"], "app"],
+  [["prompts/other.md"], "app"],
+] as const)("classifies %j as %s", (paths, kind) => {
+  expect(classifyRelease(paths)).toBe(kind);
+});
+test("the release gate skips documentation and keeps the queued candidate current until a release change", () => {
+  const directory = mkdtempSync(join(tmpdir(), "release-changes-"));
+  try {
+    const options = { cwd: directory, encoding: "utf8" as const };
+    function git(...args: string[]) {
+      return execFileSync("git", args, options).trim();
+    }
+    function commit(file: string, contents: string) {
+      writeFileSync(join(directory, file), contents);
+      git("add", file);
+      git("commit", "--quiet", "-m", contents);
+      return git("rev-parse", "HEAD");
+    }
+    function release(...args: string[]) {
+      return spawnSync(
+        process.execPath,
+        [resolve("scripts/release-changes.mts"), ...args],
+        options,
+      );
+    }
+    git("init", "--quiet", "--initial-branch=main");
+    git("config", "user.email", "fixture@example.invalid");
+    git("config", "user.name", "Fixture");
+    git("remote", "add", "origin", directory);
+    const base = commit("app", "baseline");
+    const candidate = commit("app", "new application");
+    const docs = commit("README.md", "new documentation");
+    expect(release("classify", candidate, docs)).toMatchObject({
+      status: 0,
+      stdout: "none\n",
+    });
+    expect(release("classify", base, docs)).toMatchObject({
+      status: 0,
+      stdout: "app\n",
+    });
+    expect(release("verify-current", candidate).status).toBe(0);
+    mkdirSync(join(directory, "prompts"));
+    const prompt = commit("prompts/coach-system.md", "new prompt");
+    expect(release("classify", docs, prompt)).toMatchObject({
+      status: 0,
+      stdout: "prompt\n",
+    });
+    expect(release("verify-current", candidate)).toMatchObject({
+      status: 1,
+      stderr: "Release superseded\n",
+    });
+    git("reset", "--quiet", "--hard", base);
+    commit("app", "new application");
+    git("commit", "--amend", "--quiet", "-m", "rewritten application commit");
+    commit("README.md", "amended documentation");
+    expect(release("verify-current", candidate)).toMatchObject({
+      status: 1,
+      stderr: "Release superseded\n",
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 test("app-only release retains actual prior prompt provenance", async () => {
   const { live } = fixture(["app"]);
@@ -532,7 +602,6 @@ test("interrupted backend deployment with old marker blocks every other app and 
     appCommit,
   });
   const other = "c".repeat(40);
-  live.getMainHead.mockResolvedValue(other);
   for (const mixed of [true, false]) {
     live.changedPaths = async () =>
       mixed ? ["app"] : ["prompts/coach-system.md"];
@@ -561,7 +630,6 @@ test("interrupted backend deployment with old marker blocks every other app and 
   expect(live.operator.stage).not.toHaveBeenCalled();
   expect(live.operator.publish).not.toHaveBeenCalled();
   expect(live.recordVerified).not.toHaveBeenCalled();
-  live.getMainHead.mockResolvedValue(appCommit);
   live.changedPaths = async () => ["app"];
   const result = await promoteRelease(input, live, target);
   expect(live.deployApp).toHaveBeenCalledTimes(2);

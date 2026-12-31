@@ -2,7 +2,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BackfillAssertionError } from "./hosted-backfill.mts";
-import type { HostedCase } from "./hosted-acceptance-report.mts";
+import type {
+  BrowserDiagnostic,
+  HostedCase,
+} from "./hosted-acceptance-report.mts";
 import type { HostedEvidence } from "./hosted-release-evidence.mts";
 
 type Identity = Pick<HostedEvidence, "runId" | "runAttempt" | "appCommit"> & {
@@ -50,12 +53,16 @@ export function requireChecks(jobs: readonly Job[], identity: Identity) {
 type Cleanup = "confirmed" | "unconfirmed" | "failed";
 export function hostedDiagnostic({
   cases = [],
+  browserDiagnostic,
+  identityVerified = false,
   cleanup = "unconfirmed",
   backfill,
   closing,
   complete = false,
 }: {
-  cases?: HostedCase[];
+  cases?: readonly HostedCase[];
+  browserDiagnostic?: BrowserDiagnostic;
+  identityVerified?: boolean;
   cleanup?: Cleanup;
   backfill?: string;
   closing?: string;
@@ -67,16 +74,19 @@ export function hostedDiagnostic({
     durationMs,
   }));
   const failed =
-    rows.some((row) => row.status === "failed" || row.status === "timedOut") ||
+    Boolean(browserDiagnostic?.failures.length) ||
     backfill === "failed" ||
     closing === "failed" ||
     cleanup === "failed";
   return {
     cases: rows,
+    ...(browserDiagnostic ? { browserDiagnostic } : {}),
     backfill,
     closing,
     cleanup,
     outcome:
+      !identityVerified ||
+      (closing !== "passed" && closing !== "failed") ||
       cleanup === "unconfirmed"
         ? "blocked"
         : failed

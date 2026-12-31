@@ -4,7 +4,14 @@ import {
   successfulMarkerSchema,
 } from "../e2e/fixtures/hostedDiagnostics.ts";
 import { HostedTiming } from "../e2e/fixtures/hostedTiming.ts";
-import { assessBrowserCases } from "./hosted-acceptance-report.mjs";
+import { assessBrowserCases } from "./hosted-acceptance-report.mts";
+
+const spec = (
+  title: string,
+  ...results: Parameters<
+    typeof assessBrowserCases
+  >[0][number]["specs"][number]["tests"][number]["results"]
+) => ({ title, file: "pilot.spec.ts", tests: [{ results }] });
 
 test("only the activity date trace accepts the ambiguous date refusal", () => {
   const call = {
@@ -328,11 +335,6 @@ test("a failed pilot case reports ordered tool statuses and proposal state witho
 
 test("one final attempt qualifies, two tests with the same title do not", () => {
   const run = (status: string) => ({ status, duration: 3 });
-  const spec = (title: string, ...results: ReturnType<typeof run>[]) => ({
-    title,
-    file: "pilot.spec.ts",
-    tests: [{ results }],
-  });
   const first = spec("week", run("failed"), run("passed"));
   const report = (specs: (typeof first)[]) =>
     assessBrowserCases([{ specs }], ["week"]);
@@ -383,7 +385,74 @@ test("smoke can judge a final status without a publishable duration", () => {
   expect(report("fixture-private status", 3)).toEqual({
     passed: false,
     retries: 0,
-    lines: ["missing week 3ms"],
+    lines: ["missing week"],
     cases: null,
+    diagnostic: {
+      failures: [],
+      gaps: [{ id: "week", reason: "invalid-status" }],
+    },
   });
 });
+
+test("required failures survive without a usable duration", () => {
+  for (const duration of [undefined, -1, NaN, Infinity]) {
+    const assessment = assessBrowserCases(
+      [{ specs: [spec("week", { status: "timedOut", duration })] }],
+      ["week"],
+    );
+    expect(assessment).toMatchObject({
+      passed: false,
+      cases: null,
+      lines: ["timedOut week"],
+      diagnostic: {
+        failures: [{ id: "week", status: "timedOut" }],
+        gaps: [{ id: "week", reason: "invalid-duration" }],
+      },
+    });
+  }
+});
+
+test("only final attempts count and a duplicate differs from a missing title", () => {
+  const pass = { status: "passed", duration: 0 };
+  const assessment = assessBrowserCases(
+    [
+      {
+        specs: [spec("week", { status: "failed", duration: 1 }, pass)],
+        suites: [{ specs: [spec("week", pass)] }],
+      },
+    ],
+    ["week", "login"],
+  );
+  expect(assessment).toMatchObject({
+    passed: false,
+    retries: 1,
+    diagnostic: {
+      failures: [],
+      gaps: [
+        { id: "week", reason: "duplicate" },
+        { id: "login", reason: "missing" },
+      ],
+    },
+  });
+});
+
+test.each(["skipped", "interrupted"])(
+  "%s leaves a gap without a failure",
+  (status) => {
+    const raw = {
+      status,
+      duration: 3,
+      attachments: [{ name: "fixture-private" }],
+    };
+    const assessment = assessBrowserCases(
+      [{ specs: [spec("week", raw), spec("fixture-private", raw)] }],
+      ["week"],
+    );
+    expect(assessment.passed).toBe(false);
+    expect(assessment.diagnostic).toEqual({
+      failures: [],
+      gaps: [{ id: "week", reason: status }],
+    });
+    expect(JSON.stringify(assessment)).not.toContain("fixture-private");
+  },
+);

@@ -1,7 +1,7 @@
 import { convexTest } from "convex-test";
 import { vi } from "vitest";
 import schema from "./schema";
-import type { Auth } from "convex/server";
+import type { Auth, FunctionArgs } from "convex/server";
 import { api, internal } from "./_generated/api";
 import type { GenericId } from "convex/values";
 
@@ -100,4 +100,20 @@ export async function startFixtureRecord(
 ) {
   const { selection } = await actor.query(api.records.current);
   return actor.mutation(api.records.start, { timeZone, selection });
+}
+
+export async function startFixtureWork(
+  actor: Awaited<ReturnType<typeof newPilot>>["alice"],
+  args: FunctionArgs<typeof internal.coachTurns.reserve>,
+) {
+  const reservation = await actor.mutation(internal.coachTurns.reserve, args);
+  if (!("result" in reservation)) {
+    const { recordId, conversationId, turnId } = args;
+    await actor.mutation(internal.coachTurns.grantWork, {
+      recordId,
+      conversationId,
+      turnId,
+    });
+  }
+  return reservation;
 }

@@ -4,7 +4,7 @@ import { ACTIVITY_RECEIPT_BATCH_SIZE } from "./domain/activityLimits";
 import type { ActivityDraft } from "./activities";
 import type { PendingRead } from "./coachTurns";
 import schema from "./schema";
-import { newPilot, startFixtureRecord } from "./test.setup";
+import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
 import { seedWeek45 } from "./weekFixtures";
 import * as weekly from "./weekly";
 
@@ -180,7 +180,7 @@ test.each([
   ).toEqual(before);
 });
 
-test("an unanswered draft expires on reservation and an identical later outing is distinct", async () => {
+test("a new grant supersedes an unanswered draft and identical later outings stay distinct", async () => {
   const { alice, send, turn } = await setup();
   const save = api.coachTurns.confirmActivities;
   script(log, "Review.", log, "Review.");
@@ -206,6 +206,40 @@ test("an unanswered draft expires on reservation and an identical later outing i
   expect(one.activityId).not.toBe(two.activityId);
   expect(await alice.mutation(save, { ...next, ...log.args })).toEqual([one]);
 });
+
+test.each(["STALE_TURN", "CONSENT_REQUIRED"])(
+  "a refused grant preserves the earlier draft (%s)",
+  async (reason) => {
+    const { alice, send, turn } = await setup();
+    script(log, "Review the walk.");
+    await expect(send()).resolves.toMatchObject({ draft: log.args });
+    const next = { ...turn, turnId: "second" };
+    await alice.mutation(internal.coachTurns.reserve, {
+      ...next,
+      sequence: 2,
+      consentVersion: 1,
+    });
+    if (reason === "STALE_TURN") {
+      await alice.mutation(internal.coachTurns.reserve, {
+        ...turn,
+        turnId: "third",
+        sequence: 3,
+        consentVersion: 1,
+      });
+    } else {
+      vi.stubEnv("COACH_MODEL", "changed-model");
+    }
+    await expect(
+      alice.mutation(internal.coachTurns.grantWork, next),
+    ).rejects.toThrow(reason);
+    await expect(
+      alice.mutation(api.coachTurns.confirmActivities, {
+        ...turn,
+        activities: [walk],
+      }),
+    ).resolves.toEqual([{ activityId: expect.any(String), status: "saved" }]);
+  },
+);
 
 test("a status-only reply leaves the earlier activity draft available to save", async () => {
   const { alice, send, t, turn } = await setup();
@@ -1572,7 +1606,7 @@ test("renewal by another device while waiting suppresses an already requested re
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
-test("a newer turn retires the unanswered card and prevents the older final reply", async () => {
+test("a newer grant retires the unanswered card and prevents the older final reply", async () => {
   const { send, turn, t, alice } = await setup();
   const fetch = script(offer, "Private stale reply");
   const next = fetch.getMockImplementation()!;
@@ -1581,6 +1615,10 @@ test("a newer turn retires the unanswered card and prevents the older final repl
       ...turn,
       consentVersion: 1,
       sequence: 2,
+      turnId: "newer",
+    });
+    await alice.mutation(internal.coachTurns.grantWork, {
+      ...turn,
       turnId: "newer",
     });
     return next(...args);
@@ -1767,7 +1805,7 @@ test("a sixth tool call ends generation without offering a draft", async () => {
 
 test("a valid turn ID in another conversation grants no tool access", async () => {
   const { alice, turn, bob } = await setup();
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     consentVersion: 1,
     sequence: 1,
@@ -2075,7 +2113,7 @@ test("a fresh deployment without an active prompt fails before inference", async
 
 test("a legacy completed turn without activity IDs cannot confirm a new batch", async () => {
   const { alice, turn, t } = await setup("", null);
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     consentVersion: 1,
     sequence: 1,
@@ -2092,7 +2130,7 @@ test("a legacy completed turn without activity IDs cannot confirm a new batch", 
 
 test("an old receipt stays recoverable after strict cutover", async () => {
   const { alice, send, turn, t } = await setup("", null);
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     consentVersion: 1,
     sequence: 1,
@@ -2126,7 +2164,7 @@ test("an old receipt stays recoverable after strict cutover", async () => {
 
 test("identical reflections are idempotent within a turn but independent across turns", async () => {
   const { alice, turn, t } = await setup();
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     consentVersion: 1,
     sequence: 1,
@@ -2145,7 +2183,7 @@ test("identical reflections are idempotent within a turn but independent across 
     ).counts.coachingFacts,
   ).toBe(1);
   const next = { ...args, turnId: "next" };
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     turnId: "next",
     consentVersion: 1,
@@ -2161,7 +2199,7 @@ test("an abandoned running turn expires and reveals its proposal after access re
   vi.useFakeTimers();
   try {
     const { alice, turn, t } = await setup();
-    await alice.mutation(internal.coachTurns.reserve, {
+    await startFixtureWork(alice, {
       ...turn,
       consentVersion: 1,
       sequence: 1,
@@ -2252,7 +2290,7 @@ test("a linked activity batch recalculates reminders once after all saves", asyn
     const existing = await weekly.plannedLink(ctx, turn.recordId, wednesdayId);
     await ctx.db.delete("activityLinks", existing!._id);
   });
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     consentVersion: 1,
     sequence: 1,
@@ -2559,7 +2597,7 @@ test("a refusal repeated between read and offer requires a fresh read", async ()
   const fetch = script(summary, offer(), "No review.");
   const next = fetch.getMockImplementation()!;
   fetch.mockImplementationOnce(next).mockImplementationOnce(async (...args) => {
-    await alice.mutation(internal.coachTurns.reserve, {
+    await startFixtureWork(alice, {
       ...other,
       sequence: 1,
       consentVersion: 1,
@@ -2671,7 +2709,7 @@ test.each([true, false])(
     ];
     const reads = [{ ...summary, name: "readWeek" as const }];
     const args = { ...turn, messages, reads };
-    await alice.mutation(internal.coachTurns.reserve, {
+    await startFixtureWork(alice, {
       ...turn,
       sequence: 1,
       consentVersion: 1,
@@ -2728,7 +2766,7 @@ test("continuations bind the indexed reads and retry only unfinished reads in an
     },
   ];
   const args = { ...turn, reads, messages };
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     sequence: 1,
     consentVersion: 1,
@@ -2780,6 +2818,13 @@ test("continuations bind the indexed reads and retry only unfinished reads in an
     sequence: 2,
     consentVersion: 1,
   });
+  await expect(
+    alice.query(internal.coachTurns.continuationAccess, args),
+  ).resolves.toMatchObject({ sequence: 1 });
+  await alice.mutation(internal.coachTurns.grantWork, {
+    ...turn,
+    turnId: "next",
+  });
   await expect(resume()).rejects.toThrow("STALE_TURN");
   expect((await alice.query(api.coachTurns.receipt, turn))?.receipts).toEqual(
     saved,
@@ -2793,7 +2838,7 @@ test("reviewed progress resumes when the model makes the default adherence flag 
     { role: "user" as const, content: "Save my walk and show my progress." },
   ];
   const continuation = { reads, messages };
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     sequence: 1,
     consentVersion: 1,
@@ -2838,7 +2883,7 @@ test("continuation keeps the reservation date across a time-zone and week bounda
         { role: "user" as const, content: "Log the walk and show my week." },
       ],
     };
-    const reserved = await alice.mutation(internal.coachTurns.reserve, {
+    const reserved = await startFixtureWork(alice, {
       ...turn,
       sequence: 1,
       consentVersion: 1,

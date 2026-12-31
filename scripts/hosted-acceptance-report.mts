@@ -15,6 +15,46 @@ export type HostedCase = {
   durationMs: number;
 };
 
+const gapReasons = [
+  "missing",
+  "duplicate",
+  "invalid-status",
+  "invalid-duration",
+  "skipped",
+  "interrupted",
+] as const;
+
+type GapReason = (typeof gapReasons)[number];
+type FailureStatus = Extract<HostedCase["status"], "failed" | "timedOut">;
+
+export type BrowserDiagnostic = {
+  failures: { id: string; status: FailureStatus }[];
+  gaps: { id: string; reason: GapReason }[];
+};
+
+function isFailure(status: unknown): status is FailureStatus {
+  return status === "failed" || status === "timedOut";
+}
+
+export function redactBrowserDiagnostic(
+  required: readonly string[],
+  diagnostic: BrowserDiagnostic,
+): BrowserDiagnostic {
+  const titles = new Set(required);
+  return {
+    failures: diagnostic.failures.flatMap((row) =>
+      titles.has(row?.id) && isFailure(row.status)
+        ? [{ id: row.id, status: row.status }]
+        : [],
+    ),
+    gaps: diagnostic.gaps.flatMap((row) =>
+      titles.has(row?.id) && gapReasons.includes(row.reason)
+        ? [{ id: row.id, reason: row.reason }]
+        : [],
+    ),
+  };
+}
+
 type Result = {
   status: string;
   duration?: number;
@@ -72,47 +112,72 @@ export function requiredCasesPassed(
 export function assessBrowserCases(
   suites: Suite[],
   required: readonly string[],
-  observeCases?: (rows: readonly HostedCase[]) => void,
+  observeCases?: (
+    rows: readonly HostedCase[],
+    diagnostic: BrowserDiagnostic,
+  ) => void,
 ): {
   passed: boolean;
   retries: number;
   lines: string[];
   cases: HostedCase[] | null;
+  diagnostic: BrowserDiagnostic;
 } {
-  const titles = new Set(required);
+  const titles = new Map<string, Set<GapReason>>(
+    required.map((title) => [title, new Set()]),
+  );
+  const seen = new Set<string>();
   const results: { id: string; status: string | undefined }[] = [];
   const projected: HostedCase[] = [];
-  let complete = true;
+  const failures: BrowserDiagnostic["failures"] = [];
   const lines: string[] = [];
   let retries = 0;
   for (const current of cases(suites)) {
     const { spec, result } = current;
-    if (!titles.has(spec.title)) continue;
+    const id = spec.title;
+    const gaps = titles.get(id);
+    if (!gaps) continue;
+    if (seen.has(id)) gaps.add("duplicate");
+    seen.add(id);
     const status = hostedCaseStatuses.find(
       (status) => status === result?.status,
     );
-    const durationMs = result?.duration;
-    results.push({ id: spec.title, status });
+    results.push({ id, status });
     retries += current.retries;
-    appendCaseLines(lines, current, status);
-    if (
-      status === undefined ||
-      typeof durationMs !== "number" ||
-      !Number.isFinite(durationMs) ||
-      durationMs < 0
-    ) {
-      complete = false;
+    let durationMs: number | undefined;
+    if (status === undefined) {
+      gaps.add(result ? "invalid-status" : "missing");
     } else {
-      projected.push({ id: spec.title, status, durationMs });
+      if (isFailure(status)) failures.push({ id, status });
+      if (status === "skipped" || status === "interrupted") gaps.add(status);
+      const duration = result?.duration;
+      if (
+        typeof duration === "number" &&
+        Number.isFinite(duration) &&
+        duration >= 0
+      ) {
+        durationMs = duration;
+        projected.push({ id, status, durationMs });
+      } else {
+        gaps.add("invalid-duration");
+      }
     }
+    appendCaseLines(lines, current, status, durationMs);
   }
-  // An incomplete report can still contain confirmed failures.
-  observeCases?.(projected);
+  const diagnostic: BrowserDiagnostic = {
+    failures,
+    gaps: [...titles].flatMap(([id, reasons]) => {
+      if (!seen.has(id)) reasons.add("missing");
+      return [...reasons].map((reason) => ({ id, reason }));
+    }),
+  };
+  observeCases?.(projected, diagnostic);
   return {
     passed: requiredCasesPassed(required, results),
     retries,
     lines,
-    cases: complete ? projected : null,
+    cases: results.length === projected.length ? projected : null,
+    diagnostic,
   };
 }
 
@@ -120,6 +185,7 @@ function appendCaseLines(
   lines: string[],
   { spec, result }: TestCase,
   status: string | undefined,
+  durationMs: number | undefined,
 ): void {
   const location = result?.errors?.[0]?.location;
   const failure =
@@ -128,8 +194,7 @@ function appendCaseLines(
     /^(pilot|hosted-styles|coach|smoke)\.spec\.ts$/.test(spec.file)
       ? ` (${spec.file}:${location.line})`
       : "";
-  const timing =
-    typeof result?.duration === "number" ? ` ${result.duration}ms` : "";
+  const timing = durationMs === undefined ? "" : ` ${durationMs}ms`;
   lines.push(`${status ?? "missing"} ${spec.title}${failure}${timing}`);
   for (const { type, description } of result?.annotations ?? []) {
     if (

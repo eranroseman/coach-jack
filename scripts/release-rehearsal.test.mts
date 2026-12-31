@@ -1,6 +1,13 @@
 // @vitest-environment node
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, mkdir, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdtemp,
+  readFile,
+  rm,
+  mkdir,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, vi } from "vitest";
@@ -15,6 +22,7 @@ import {
   type VerifiedRelease,
 } from "./release-receipt.mts";
 import { verifyPromptEvidence } from "./verify-prompt-evidence.mts";
+import { readMixedBrowserReport } from "./browser-report.fixture.mts";
 import {
   bootstrap,
   selectFault,
@@ -139,7 +147,7 @@ function fixture(baseline: VerifiedRelease | null = prior) {
       attempt = { id: (attempt?.id ?? 0) + 1, attempt: value };
       return attempt;
     },
-    getMainHead: async () => appCommit,
+    assertReleaseCurrent: async () => {},
     changedPaths: async () => ["app", "prompts/coach-system.md"],
     async deployApp(commit) {
       writes.push("deploy");
@@ -337,7 +345,9 @@ test("wrong evidence performs zero writes", async () => {
       ),
     ).rejects.toThrow("Missing or invalid transition evidence");
   }
-  operations.getMainHead = async () => old;
+  operations.assertReleaseCurrent = async () => {
+    throw new Error("Release superseded");
+  };
   await expect(
     rehearseRelease(binding, input(), operations, "none"),
   ).rejects.toThrow("superseded");
@@ -818,68 +828,37 @@ test("read-only static assertion failure is failed while absent proof stays bloc
   expect(writes).toEqual([]);
 });
 
-test("a failed browser case survives teardown as a redacted diagnostic only", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "rehearsal-browser-"));
-  try {
-    await mkdir(join(directory, "e2e"));
-    await writeFile(
-      join(directory, "e2e/required-cases.json"),
-      JSON.stringify(["login", "missing"]),
-    );
-    const executable = join(directory, "browser");
-    const suites = [
-      {
-        specs: [
-          { title: "missing", file: "pilot.spec.ts", tests: [{ results: [] }] },
-          {
-            title: "login",
-            file: "pilot.spec.ts",
-            tests: [
-              {
-                results: [
-                  {
-                    duration: 10,
-                    status: "failed",
-                    errors: [{ message: "private fixture" }],
-                  },
-                ],
-              },
-            ],
-          },
+test("rehearsal retains a failure while requiring identity, closing readback and cleanup", async () => {
+  const { cases, diagnostic: browserDiagnostic } = await readMixedBrowserReport(
+    { empty: true },
+  );
+  for (const [identityVerified, closing, cleanup, outcome] of [
+    [true, "passed", "confirmed", "failed"],
+    [true, "blocked", "confirmed", "blocked"],
+    [true, "failed", "confirmed", "failed"],
+    [false, "passed", "confirmed", "blocked"],
+    [true, "passed", "unconfirmed", "blocked"],
+  ] as const) {
+    const diagnostic = hostedDiagnostic({
+      cases,
+      browserDiagnostic,
+      identityVerified,
+      closing,
+      cleanup,
+    });
+    expect(diagnostic).toMatchObject({
+      outcome,
+      cleanup,
+      cases: [],
+      browserDiagnostic: {
+        failures: [{ id: "login", status: "failed" }],
+        gaps: [
+          { id: "login", reason: "invalid-duration" },
+          { id: "week", reason: "missing" },
         ],
       },
-    ];
-    await writeFile(
-      executable,
-      `#!/bin/sh
-echo '${JSON.stringify({ suites })}' > "$PLAYWRIGHT_JSON_OUTPUT_FILE"
-exit 1
-`,
-      { mode: 0o700 },
-    );
-    const runner = "./run-hosted-acceptance.mjs";
-    const { browserSmoke } = await import(runner);
-    const project = vi.fn();
-    const observe = vi.fn();
-    await expect(
-      browserSmoke(directory, {}, executable, [], {
-        collectEvidence: project,
-        observeCases: observe,
-      }),
-    ).rejects.toThrow("did not pass");
-    expect(project).not.toHaveBeenCalled();
-    const cases = observe.mock.calls[0][0];
-    for (const cleanup of ["confirmed", "unconfirmed"] as const) {
-      const diagnostic = hostedDiagnostic({ cases, cleanup });
-      expect(diagnostic).toMatchObject({
-        outcome: cleanup === "confirmed" ? "failed" : "blocked",
-        cleanup,
-        cases: [{ id: "login", status: "failed", durationMs: 10 }],
-      });
-      expect(JSON.stringify(diagnostic)).not.toContain("private fixture");
-    }
-  } finally {
-    await rm(directory, { recursive: true, force: true });
+    });
+    expect(JSON.stringify(diagnostic)).not.toContain("private fixture");
   }
 });
 
@@ -913,7 +892,13 @@ esac
 `,
       { mode: 0o700 },
     );
-    const cli = resolve("scripts/rehearsal-evidence.mts");
+    // The workflow reads checks before installing packages and reports in a fresh job.
+    const cli = join(directory, "rehearsal-evidence.mts");
+    await copyFile(resolve("scripts/rehearsal-evidence.mts"), cli);
+    await copyFile(
+      resolve("scripts/hosted-backfill.mts"),
+      join(directory, "hosted-backfill.mts"),
+    );
     const env = {
       PATH: directory,
       GITHUB_REPOSITORY: repository,
@@ -925,13 +910,21 @@ esac
       WRITER: "skipped",
     };
     execFileSync(process.execPath, [cli, "checks"], { env });
+    const { cases, diagnostic: browserDiagnostic } =
+      await readMixedBrowserReport({
+        empty: true,
+        duration: 10,
+      });
     for (const cleanup of ["confirmed", "unconfirmed"] as const) {
       const temp = join(directory, cleanup);
       await mkdir(temp);
-      const cases = [
-        { id: "login", status: "failed" as const, durationMs: 10 },
-      ];
-      const diagnostic = hostedDiagnostic({ cases, cleanup });
+      const diagnostic = hostedDiagnostic({
+        cases,
+        browserDiagnostic,
+        cleanup,
+        identityVerified: true,
+        closing: "passed",
+      });
       await writeFile(
         join(temp, "hosted.json.diagnostic.json"),
         JSON.stringify({ ...diagnostic, ...expected }),
@@ -952,7 +945,15 @@ esac
           writer: "skipped",
         },
         writes: { app: 0, publish: 0 },
-        diagnostics: [{ cases }],
+        diagnostics: [
+          {
+            cases: [{ id: "login", status: "failed", durationMs: 10 }],
+            browserDiagnostic: {
+              failures: [{ id: "login", status: "failed" }],
+              gaps: [{ id: "week", reason: "missing" }],
+            },
+          },
+        ],
       });
     }
   } finally {

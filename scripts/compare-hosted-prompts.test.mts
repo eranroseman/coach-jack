@@ -17,6 +17,7 @@ import {
   promptGate,
 } from "./verify-prompt-evidence.mts";
 import { requiredCaseIds } from "./prompt-evals.mts";
+import { readMixedBrowserReport } from "./browser-report.fixture.mts";
 
 let repo: string;
 let input: PromptPairInput;
@@ -58,6 +59,7 @@ beforeAll(async () => {
     baselineSource,
     approvedBaseline: baselineSource,
     selection: { model: "model/fixture", providers: ["azure"] },
+    requiredBrowserCases: ["login", "week"],
   };
 });
 afterAll(async () => {
@@ -399,7 +401,15 @@ test.each(["passed", "failed", "blocked"] as const)(
     expect(closure).toHaveBeenCalledExactlyOnceWith(expected);
     const result = await compareHostedPrompts(input, async (request) => {
       const observed = arm(request);
-      return { ...observed, browser: "failed", closing: expected };
+      return {
+        ...observed,
+        browser: "blocked",
+        browserDiagnostic: {
+          failures: [{ id: "login", status: "failed" }],
+          gaps: [],
+        },
+        closing: expected,
+      };
     });
     expect(result.revised).toMatchObject({
       browser: "failed",
@@ -412,6 +422,69 @@ test.each(["passed", "failed", "blocked"] as const)(
     );
   },
 );
+
+test.each([false, true])(
+  "comparison preserves a required browser failure next to missing evidence (empty result: %s)",
+  async (empty) => {
+    const { diagnostic } = await readMixedBrowserReport({ empty });
+    const pair = await compareHostedPrompts(input, async (request) => ({
+      ...arm(request),
+      browser: "blocked",
+      browserDiagnostic: diagnostic,
+      activationId:
+        request.promptSource === input.baselineSource
+          ? "activation"
+          : undefined,
+    }));
+    expect(pair.baseline).toMatchObject({
+      browser: "failed",
+      status: "failed",
+      browserDiagnostic: {
+        failures: [{ id: "login", status: "failed" }],
+        gaps: [
+          { id: "login", reason: "invalid-duration" },
+          { id: "week", reason: "missing" },
+        ],
+      },
+    });
+    expect(pair.revised).toMatchObject({
+      browser: "failed",
+      status: "blocked",
+    });
+    expect(pair.status).toBe("blocked");
+    expect(JSON.stringify(pair)).not.toContain("private fixture");
+  },
+);
+
+test("comparison publishes only allowlisted browser diagnostics", async () => {
+  const { diagnostic } = await readMixedBrowserReport({
+    empty: true,
+    duration: 10,
+  });
+  const browserDiagnostic = {
+    ...diagnostic,
+    gaps: [
+      ...diagnostic.gaps,
+      { id: "login", reason: "private fixture" },
+      { id: "private fixture", reason: "missing" },
+    ],
+    failures: [
+      ...diagnostic.failures,
+      { id: "private fixture", status: "failed" },
+    ],
+  } as typeof diagnostic;
+  const pair = await compareHostedPrompts(input, async (request) => ({
+    ...arm(request),
+    browser: "blocked",
+    browserDiagnostic,
+  }));
+  expect(pair.status).toBe("failed");
+  expect(pair.revised?.browserDiagnostic).toEqual({
+    failures: [{ id: "login", status: "failed" }],
+    gaps: [{ id: "week", reason: "missing" }],
+  });
+  expect(JSON.stringify(pair)).not.toContain("private fixture");
+});
 
 test.each([
   "both",

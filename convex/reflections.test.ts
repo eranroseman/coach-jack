@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
-import { newPilot, startFixtureRecord } from "./test.setup";
+import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
 
 async function fixture({ pending = false } = {}) {
   const pilot = await newPilot({ initialPrompt: null });
@@ -13,7 +13,7 @@ async function fixture({ pending = false } = {}) {
     submissionId: "walk",
     activity: { date, type: "Walk", minutes: 20 },
   });
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...turn,
     consentVersion: 1,
     sequence: 1,
@@ -174,7 +174,7 @@ test("a removal decrements the count once and preserves other facts", async () =
   const { t, alice, recordId, saved, activityId, list, preview, remove } =
     await fixture();
   const next = { recordId, conversationId: "tab", turnId: "second" };
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...next,
     consentVersion: 1,
     sequence: 2,
@@ -214,7 +214,7 @@ test("week pagination reaches an older reflection with a removed activity", asyn
     expectedVersion: 1,
   });
   const nextTurn = { recordId, conversationId: "tab", turnId: "second" };
-  await alice.mutation(internal.coachTurns.reserve, {
+  await startFixtureWork(alice, {
     ...nextTurn,
     consentVersion: 1,
     sequence: 2,

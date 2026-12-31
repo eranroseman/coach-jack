@@ -561,7 +561,6 @@ export const sendTurn = action({
       reviewSnapshotId,
       sequence,
       consentVersion,
-      readOnly: true,
     });
     if (reservation.result) {
       if (reservation.state === "running") {

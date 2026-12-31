@@ -277,7 +277,6 @@ function validateRequiredTitles(titles, allowEmpty = false) {
   }
 }
 
-class HostedBrowserFailure extends Error {}
 class CandidateDrift extends Error {}
 
 export async function browserSmoke(
@@ -331,14 +330,8 @@ export async function browserSmoke(
   );
   for (const line of lines) console.log(line);
   if (retries > 0) console.log(`Required browser retries ${retries}`);
-  if (result.status !== 0 || !passed) {
-    const ErrorType = cases?.some((row) =>
-      ["failed", "timedOut"].includes(row.status),
-    )
-      ? HostedBrowserFailure
-      : Error;
-    throw new ErrorType("Hosted browser acceptance did not pass.");
-  }
+  if (result.status !== 0 || !passed)
+    throw new Error("Hosted browser acceptance did not pass.");
   if (collectEvidence) {
     if (cases === null)
       throw new Error("Invalid required hosted browser case result.");
@@ -1311,6 +1304,7 @@ async function hostedComparison(values) {
           baselineSource: BASELINE_PROMPT_SHA,
           approvedBaseline: PILOT_BASELINE_PROMPT_SHA,
           selection,
+          requiredBrowserCases: await readRequiredTitles(root),
         },
         async (request) => {
           const result = pendingArm(request);
@@ -1608,6 +1602,10 @@ async function runHosted(values, comparison) {
             sourceCommit: candidate.sourceCommit,
             model: candidate.model,
             providers: candidate.providers,
+            identityVerified:
+              candidate.deployment === deployment &&
+              candidate.appCommit === revision.appCommit &&
+              candidate.sourceCommit === revision.source,
           });
         const hooks = diagnostic?.hooks({
           ...candidate,
@@ -1747,11 +1745,19 @@ async function runHosted(values, comparison) {
               requiredTitles,
               {
                 workers,
-                observeCases: rehearsal
-                  ? (cases) => {
-                      rehearsal.cases = cases;
-                    }
-                  : undefined,
+                observeCases:
+                  rehearsal || comparison
+                    ? (cases, browserDiagnostic) => {
+                        if (comparison)
+                          comparison.result.browserDiagnostic =
+                            browserDiagnostic;
+                        if (rehearsal)
+                          Object.assign(rehearsal, {
+                            cases,
+                            browserDiagnostic,
+                          });
+                      }
+                    : undefined,
                 collectEvidence: collectBrowserEvidence
                   ? (cases, requiredCases) => {
                       browserEvidence = { cases, requiredCases };
@@ -1762,8 +1768,6 @@ async function runHosted(values, comparison) {
           } catch (error) {
             if (!capture || promptFile) throw error;
             browserFailure = error;
-            if (comparison && error instanceof HostedBrowserFailure)
-              comparison.result.browser = "failed";
           } finally {
             browserMs = Math.round(performance.now() - browserStart);
           }

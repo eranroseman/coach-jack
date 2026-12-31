@@ -311,12 +311,6 @@ async function verifyPair(
       ),
   );
 }
-async function checkHead(operations: ReleaseOperations, appCommit: string) {
-  requireMatch(
-    (await operations.getMainHead()) === appCommit,
-    "Release superseded",
-  );
-}
 export async function bootstrap(
   binding: Binding,
   approval: PromptApproval,
@@ -346,7 +340,7 @@ export async function bootstrap(
     await verifyPair(binding, operations, existing);
     return confirm(operations, existing);
   }
-  await checkHead(operations, appCommit);
+  await operations.assertReleaseCurrent(appCommit);
   await operations.deployApp(appCommit);
   await operations.verifyStatic(appCommit);
   const { revisionId, activationId } = await promotePrompt(
@@ -408,7 +402,7 @@ export async function rollback(
   );
   await confirm(operations, current);
   await verifyPair(binding, operations, current);
-  await checkHead(operations, appCommit);
+  await operations.assertReleaseCurrent(appCommit);
   const restored = await restore({
     expect: current.prompt.activationId,
     revisionId: pair.prompt.revisionId,
@@ -445,7 +439,7 @@ export async function rollback(
     ...receipt,
     deployedAppCommit: current.deployedAppCommit,
   });
-  await checkHead(operations, appCommit);
+  await operations.assertReleaseCurrent(appCommit);
   const pending = await operations.saveAttempt({
     version: 1,
     appCommit: pair.deployedAppCommit,
@@ -744,7 +738,7 @@ async function main() {
   const prior = await ops.readPrior();
   const snapshot = { identity, target, prior };
   if (action === "snapshot") {
-    await checkHead(ops, appCommit);
+    await ops.assertReleaseCurrent(appCommit);
     requireMatch(prior || mode === "bootstrap");
     if (!prior) requireMatch(!(await ops.readAttempt()));
     write("prior.json", snapshot);
@@ -777,7 +771,7 @@ async function main() {
   };
   let checkout: string | undefined;
   try {
-    await checkHead(ops, appCommit);
+    await ops.assertReleaseCurrent(appCommit);
     requireMatch(equal(snapshot, read("prior.json")));
     const hosted = verifyHostedEvidence(read("hosted.json"), {
       ...expected,
@@ -805,7 +799,7 @@ async function main() {
     const operations: ReleaseOperations = {
       ...checkedOperations(ops),
       async deployApp(sha) {
-        await checkHead(ops, appCommit);
+        await ops.assertReleaseCurrent(appCommit);
         writes.app++;
         await ops.deployApp(sha);
       },
@@ -818,19 +812,19 @@ async function main() {
         await ops.recordVerified(value);
       },
       async runRequiredBackfill() {
-        await checkHead(ops, appCommit);
+        await ops.assertReleaseCurrent(appCommit);
         writes.backfill++;
         return ops.runRequiredBackfill();
       },
       operator: {
         ...ops.operator,
         async stage(source) {
-          await checkHead(ops, appCommit);
+          await ops.assertReleaseCurrent(appCommit);
           writes.stage++;
           return ops.operator.stage(source);
         },
         async publish(request) {
-          await checkHead(ops, appCommit);
+          await ops.assertReleaseCurrent(appCommit);
           writes.publish++;
           const response = await ops.operator.publish(request);
           if (mode === "publish-mismatch" && runAttempt === 1) {

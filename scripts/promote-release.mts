@@ -20,12 +20,17 @@ import {
   type PromptOperator,
 } from "./promote-prompt.mts";
 import {
+  assertReleaseCurrent,
+  changedPaths,
+  classifyRelease,
+  coachPromptPath,
+} from "./release-changes.mts";
+import {
   type AppAttempt,
   type StoredAttempt,
   readAppAttempt,
   saveAppAttempt,
   githubDeploymentApi,
-  githubEnvironment,
   readVerifiedRelease,
   receiptSchema,
   recordVerifiedRelease,
@@ -36,7 +41,6 @@ import {
   type PromptApproval,
 } from "./verify-prompt-evidence.mts";
 
-const path = "prompts/coach-system.md";
 type Backfill = NonNullable<VerifiedRelease["backfill"]>;
 type PromptIncident = Pick<
   PromptPromotionError,
@@ -58,7 +62,7 @@ export interface ReleaseOperations {
   summarizeBackfill(proof: Backfill): void;
   summarizePromptFailure(incident: PromptIncident): void;
   readPrior(): Promise<VerifiedRelease | null>;
-  getMainHead(): Promise<string>;
+  assertReleaseCurrent(candidate: string): Promise<void>;
   changedPaths(from: string, to: string): Promise<readonly string[]>;
   readAppCommit(): Promise<string>;
   operator: PromptOperator;
@@ -66,11 +70,6 @@ export interface ReleaseOperations {
   runRequiredBackfill(): Promise<Omit<Backfill, "runId" | "runAttempt">>;
   verifyStatic(appCommit: string): Promise<void>;
   recordVerified(receipt: VerifiedRelease): Promise<void>;
-}
-export function classifyRelease(changedPaths: readonly string[]) {
-  return changedPaths.length === 1 && changedPaths[0] === path
-    ? "prompt"
-    : "app";
 }
 function check(ok: unknown, message = "Release state mismatch"): asserts ok {
   if (!ok) throw new Error(message);
@@ -102,7 +101,7 @@ export function planRelease(
       approval.reviewReference === `gh-run-${runId}-${runAttempt}`,
   );
   const deployed =
-    classifyRelease(paths) === "prompt" ? prior.deployedAppCommit : appCommit;
+    classifyRelease(paths) === "app" ? appCommit : prior.deployedAppCommit;
   if (
     deployed !== prior.deployedAppCommit &&
     fingerprint !== prior.prompt.fingerprint
@@ -191,7 +190,7 @@ export async function promoteRelease(
     "Unattributed app deployment",
   );
   if (!deploy) await live.verifyStatic(deployedAppCommit);
-  check((await live.getMainHead()) === appCommit, "Release superseded");
+  await live.assertReleaseCurrent(appCommit);
   if (deploy) {
     pending ??= await live.saveAttempt({
       version: 1,
@@ -277,23 +276,9 @@ function command(
 ) {
   return execFileSync(bin, args, { env, stdio: ["ignore", "pipe", "ignore"] });
 }
-function changedPaths(from: string, to: string) {
-  return command("git", [
-    "diff",
-    "--no-renames",
-    "--name-only",
-    "-z",
-    from,
-    to,
-    "--",
-  ])
-    .toString()
-    .split("\0")
-    .filter(Boolean);
-}
 export function fingerprint(source: string) {
   return createHash("sha256")
-    .update(command("git", ["show", `${source}:${path}`]))
+    .update(command("git", ["show", `${source}:${coachPromptPath}`]))
     .digest("hex");
 }
 function read(file: string | undefined): unknown {
@@ -362,19 +347,8 @@ export function releaseOperations(
         `Prompt promotion failed\n\n${JSON.stringify(incident)}\n`,
       );
     },
-    async getMainHead() {
-      return command(
-        "gh",
-        [
-          "api",
-          `repos/${repository}/git/ref/heads/main`,
-          "--jq",
-          ".object.sha",
-        ],
-        githubEnvironment(),
-      )
-        .toString()
-        .trim();
+    async assertReleaseCurrent(candidate) {
+      assertReleaseCurrent(candidate);
     },
     async changedPaths(from, to) {
       return changedPaths(from, to);
