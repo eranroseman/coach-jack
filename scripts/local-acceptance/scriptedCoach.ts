@@ -98,7 +98,10 @@ function step({ messages, tools }: z.infer<typeof request>) {
       return `Rating hits ${ratingHits}, echo hits ${echoHits}`;
     }
   }
-  const draft = sharing ?? draftRequest.exec(user.content);
+  const walk = new RegExp(`^Just log a 20-minute walk on ${date}\\.$`).exec(
+    user.content,
+  );
+  const draft = walk ?? sharing ?? draftRequest.exec(user.content);
   const range = sharing
     ? [sharing[1], sharing[1]]
     : draft?.[2]
@@ -184,7 +187,7 @@ function completion(body: z.infer<typeof request>) {
           ],
         };
   return Response.json({
-    id: "local",
+    id: crypto.randomUUID(),
     model: body.model,
     created: 0,
     object: "chat.completion",

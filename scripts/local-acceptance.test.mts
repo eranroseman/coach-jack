@@ -158,6 +158,10 @@ test("isolates concurrent acceptance runs, checks reports and cleans up on inter
     await mkdir(join(fixture, "node_modules/.bin"));
     for (const path of [
       "scripts/local-acceptance.mts",
+      "scripts/prompt-playwright.mts",
+      "scripts/prompt-evals.mts",
+      "scripts/prompt-suite.mts",
+      "scripts/prompt-case-coverage.mts",
       "scripts/run-hosted-acceptance.mjs",
       "scripts/hosted-acceptance-report.mts",
       "e2e/fixtures/hostedDiagnostics.ts",

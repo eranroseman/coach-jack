@@ -1576,6 +1576,7 @@ async function runHosted(values, comparison, failure) {
       await runLocalAcceptance({
         directory,
         provisionAccounts,
+        promptPilot: Boolean(values["prompt-evals"]),
         requiredCases: [
           "plan entries exclude the separate status list",
           "an invited account shares a saved activity across sessions and keeps it private",

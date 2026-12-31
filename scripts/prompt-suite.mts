@@ -31,7 +31,7 @@ export type SuiteResult = {
   reviewCompleted: boolean;
 };
 
-async function caseEvidence(
+export async function caseEvidence(
   ctx: EvalContext,
   { caseId, turns, failures }: ScenarioResult,
 ) {

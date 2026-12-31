@@ -21,6 +21,7 @@ import {
   nextCapture,
   progressRoute,
   type CaseId,
+  type BrowserCaseId,
   type CaseFailure,
   type ScenarioResult,
   type CapturedTurn,
@@ -63,7 +64,7 @@ const profile: Route = { required: ["saveAnswers"], optional: ["readAnswers"] };
 export class Scenario {
   ctx: EvalContext;
   browser: Browser;
-  caseId: CaseId;
+  caseId: BrowserCaseId;
   accountId: string;
   recordId?: string;
   page!: Page;
@@ -76,7 +77,7 @@ export class Scenario {
   turns: BrowserTurn[] = [];
   conversations = new Map<Page, string>();
 
-  constructor(ctx: EvalContext, browser: Browser, caseId: CaseId) {
+  constructor(ctx: EvalContext, browser: Browser, caseId: BrowserCaseId) {
     this.ctx = ctx;
     this.browser = browser;
     this.caseId = caseId;
@@ -630,7 +631,7 @@ export async function withPrivateBrowser<T>(
   }
 }
 
-async function discardScenario(s: Scenario, signal: AbortSignal) {
+export async function discardScenario(s: Scenario, signal: AbortSignal) {
   async function discard(page: Page) {
     await discardRecord(page);
     expect(s.snapshot()).toBeNull();
@@ -646,6 +647,45 @@ async function discardScenario(s: Scenario, signal: AbortSignal) {
   await discard(await s.session());
 }
 
+export async function observeBrowserCase(
+  scenario: Scenario,
+  signal?: AbortSignal,
+): Promise<ScenarioResult> {
+  const { caseId } = scenario;
+  const failures: CaseFailure[] = [];
+  let stage: CaseFailure["stage"] = "setup";
+  try {
+    await scenario.start();
+    signal?.throwIfAborted();
+    stage = "scenario";
+    await cases[caseId](scenario);
+  } catch (error) {
+    const observedFailure = hasFailedAssertion(scenario.turns);
+
+    // Playwright assertion errors carry matcherResult. Transport and capture errors do not.
+    const assertion =
+      observedFailure ||
+      error instanceof ScenarioAssertionError ||
+      (error instanceof Error &&
+        "matcherResult" in error &&
+        !!error.matcherResult);
+    failures.push({
+      caseId,
+      stage,
+      outcome: assertion ? "failed" : "blocked",
+      reason:
+        error instanceof ScenarioAssertionError
+          ? error.reason
+          : observedFailure
+            ? "case-assertion"
+            : assertion
+              ? "browser-assertion"
+              : "browser-operation",
+    });
+  }
+  return { caseId, failures, turns: scenario.turns };
+}
+
 export async function runScenarios(
   ctx: EvalContext,
   browser: Browser,
@@ -657,7 +697,7 @@ export async function runScenarios(
     const failures: CaseFailure[] = [];
     let turns: BrowserTurn[] = [];
     let scenario: Scenario | undefined;
-    let stage: CaseFailure["stage"] = "setup";
+
     const cancel = () => {
       for (const context of browser.contexts())
         void context.close().catch(() => {});
@@ -665,33 +705,16 @@ export async function runScenarios(
     signal.addEventListener("abort", cancel, { once: true });
     try {
       scenario = new Scenario(ctx, browser, caseId);
-      await scenario.start();
-      signal.throwIfAborted();
-      stage = "scenario";
-      await cases[caseId](scenario);
-      turns = scenario.turns;
-    } catch (error) {
-      const observedFailure = scenario && hasFailedAssertion(scenario.turns);
-
-      // Playwright assertion errors carry matcherResult. Transport and capture errors do not.
-      const assertion =
-        observedFailure ||
-        error instanceof ScenarioAssertionError ||
-        (error instanceof Error &&
-          "matcherResult" in error &&
-          !!error.matcherResult);
+      const result = await observeBrowserCase(scenario, signal);
+      // The legacy suite consumes complete case turns only.
+      if (!result.failures.length) turns = result.turns;
+      failures.push(...result.failures);
+    } catch {
       failures.push({
         caseId,
-        stage,
-        outcome: assertion ? "failed" : "blocked",
-        reason:
-          error instanceof ScenarioAssertionError
-            ? error.reason
-            : observedFailure
-              ? "case-assertion"
-              : assertion
-                ? "browser-assertion"
-                : "browser-operation",
+        stage: "setup",
+        outcome: "blocked",
+        reason: "browser-operation",
       });
     } finally {
       signal.removeEventListener("abort", cancel);

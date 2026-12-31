@@ -18,6 +18,14 @@ import { parseEnv } from "node:util";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { preview } from "vite";
+import { z } from "zod";
+import {
+  invokeCoachingCli,
+  runPromptPlaywright,
+  type PromptPlaywrightInput,
+} from "./prompt-playwright.mts";
+import { caseVerdict, type EvalContext } from "./prompt-evals.mts";
+import { caseEvidence } from "./prompt-suite.mts";
 import { assessBrowserCases } from "./hosted-acceptance-report.mts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -308,14 +316,16 @@ export async function runLocalAcceptance({
   directory,
   provisionAccounts,
   requiredCases,
+  promptPilot = false,
 }: {
   directory: string;
+  promptPilot?: boolean;
   provisionAccounts: (
     cloudUrl: string,
     bindProfile: (userId: string, username: string) => Promise<void>,
-    roles: typeof personas,
+    roles: Record<string, string>,
     request: typeof fetch,
-  ) => Promise<Record<keyof typeof personas, Account>>;
+  ) => Promise<Record<string, Account>>;
   requiredCases: readonly string[];
 }): Promise<void> {
   if (process.platform === "win32") {
@@ -353,7 +363,7 @@ export async function runLocalAcceptance({
         async (userId, username) => {
           profiles.push({ userId, username });
         },
-        personas,
+        promptPilot ? { "consent-first-log": "alice" } : personas,
         (input, options) =>
           fetch(input, {
             ...options,
@@ -386,6 +396,112 @@ export async function runLocalAcceptance({
       register(() => app.close());
       const address = app.httpServer.address();
       if (!address || typeof address === "string") throw new Error(failure);
+
+      if (promptPilot) {
+        const caseId = "consent-first-log";
+        const accountId = profiles[0].userId;
+        const invoke = (name: string, args: object) =>
+          invokeCoachingCli(directory, toolEnv, name, args);
+        invoke("acceptanceEvidence:register", { accountId });
+        const status = invoke("coachPrompts:status", {
+          targetUrl: cloudUrl,
+        }) as {
+          targetUrl: string;
+          active: {
+            revision: {
+              revisionId: string;
+              fingerprint: string;
+              sourceCommit: string;
+            };
+          };
+          selection: { model: string };
+        };
+        if (status.targetUrl !== cloudUrl || profiles.length !== 1)
+          throw new Error(failure);
+        const { revisionId, fingerprint, sourceCommit } =
+          status.active.revision;
+        const context: PromptPlaywrightInput = {
+          caseIds: [caseId],
+          candidate: {
+            revisionId,
+            fingerprint,
+            appCommit: sourceCommit,
+            model: status.selection.model,
+          },
+          accounts,
+          baseUrl: `http://127.0.0.1:${address.port}`,
+          fixtures: [[caseId, accountId]],
+          mode: "strict",
+        };
+        const run = await runPromptPlaywright({
+          directory,
+          context,
+          signal,
+          env: {
+            ...toolEnv,
+            PLAYWRIGHT_BROWSERS_PATH:
+              process.env.PLAYWRIGHT_BROWSERS_PATH ??
+              join(
+                process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"),
+                "ms-playwright",
+              ),
+          },
+        });
+        const [result] = run.cases;
+        if (
+          run.status !== "completed" ||
+          !run.drained ||
+          !result?.cleanupConfirmed ||
+          result.verdict.outcome !== "passed"
+        )
+          throw new Error(failure);
+        const ctx: EvalContext = {
+          ...context,
+          fixtures: new Map(context.fixtures),
+          invoke,
+        };
+        const { evidence, failures } = await caseEvidence(ctx, result);
+        const verdict = caseVerdict({
+          ...result,
+          failures,
+          rows: evidence?.observations,
+        });
+        const facts = result.turns[0]?.facts;
+        const walk = z
+          .object({
+            before: z.object({
+              summary: z.object({ totalActivities: z.literal(0) }),
+            }),
+            after: z.object({
+              summary: z.object({
+                totalActivities: z.literal(1),
+                activities: z.tuple([
+                  z.object({
+                    date: z.iso.date(),
+                    type: z.string().regex(/walk/i),
+                    minutes: z.literal(20),
+                  }),
+                ]),
+              }),
+            }),
+          })
+          .safeParse(facts);
+        if (
+          verdict.outcome !== "passed" ||
+          !walk.success ||
+          walk.data.after.summary.activities[0].date !== facts.date ||
+          facts.reviewed !== true ||
+          facts.receipts !== 1 ||
+          facts.knownMinutes !== 20 ||
+          result.turns[0].writes !== 1 ||
+          invoke("acceptanceEvidence:removed", {
+            accountId,
+            recordId: result.turns[0].recordId,
+          }) !== true
+        )
+          throw new Error(failure);
+        return 0;
+      }
 
       const report = join(directory, "report.json");
       // Playwright writes its report even when an assertion fails. Only print
@@ -427,6 +543,12 @@ export async function runLocalAcceptance({
       signal.throwIfAborted();
       return assessment.retries;
     });
+    if (promptPilot) {
+      console.log(
+        "Local coaching consent-first-log passed. Cleanup confirmed.",
+      );
+      return;
+    }
     for (const title of requiredCases) console.log(`passed ${title}`);
     if (retries > 0) console.log(`Required browser retries ${retries}`);
   } catch {

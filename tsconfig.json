@@ -17,6 +17,7 @@
     "e2e",
     "scripts/**/*.mts",
     "playwright.config.ts",
+    "playwright.coaching.config.ts",
     "playwright.local.config.ts",
     "vite.config.ts",
     "vitest.config.ts"

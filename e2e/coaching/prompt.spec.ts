@@ -1,0 +1,68 @@
+import { test } from "@playwright/test";
+import {
+  Scenario,
+  browserCaseIds,
+  discardScenario,
+  observeBrowserCase,
+} from "../../scripts/prompt-browser.mts";
+import { caseVerdict } from "../../scripts/prompt-evals.mts";
+import { caseEvidence } from "../../scripts/prompt-suite.mts";
+import {
+  parseCoachingInput,
+  workerContext,
+} from "../../scripts/prompt-playwright.mts";
+
+const input = parseCoachingInput(
+  JSON.parse(process.env.COACHING_RUN ?? "null"),
+);
+test.afterEach(({}, info) => {
+  for (const error of info.errors) {
+    const frame = error.stack
+      ?.split("\n")
+      .find((line) => line.includes("prompt.spec.ts:") && /^\s+at /.test(line));
+    error.message = "Coaching scenario did not pass.";
+    error.stack = frame ? `${error.message}\n${frame}` : error.message;
+    delete error.value;
+    delete error.errorContext;
+    delete error.cause;
+  }
+});
+for (const caseId of browserCaseIds.filter((id) =>
+  input.caseIds.includes(id),
+)) {
+  test(caseId, async ({ browser }, info) => {
+    const ctx = workerContext(input, caseId);
+    const scenario = new Scenario(ctx, browser, caseId);
+    try {
+      try {
+        const result = await observeBrowserCase(scenario);
+        const { evidence, failures } = await caseEvidence(ctx, result);
+        const verdict = caseVerdict({
+          ...result,
+          failures,
+          rows: evidence?.observations,
+        });
+        await info.attach("coaching-case", {
+          contentType: "application/json",
+          body: Buffer.from(JSON.stringify({ ...result, verdict })),
+        });
+        if (input.mode === "strict" && verdict.outcome !== "passed")
+          throw Error();
+      } finally {
+        try {
+          await discardScenario(scenario, new AbortController().signal);
+        } finally {
+          await Promise.all(
+            browser.contexts().map((context) => context.close()),
+          );
+        }
+        info.annotations.push({
+          type: "coaching-cleanup",
+          description: "confirmed",
+        });
+      }
+    } catch {
+      throw new Error("Coaching scenario did not pass.");
+    }
+  });
+}
