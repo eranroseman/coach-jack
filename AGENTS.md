@@ -1,50 +1,44 @@
 # Agent instructions
 
-This repository contains the Coach Jack web app and its Convex backend. Use fictional accounts and disposable records for development and evaluation. Keep coaching data, captured model requests and replies, credentials and browser session files out of Git and review artifacts.
+Use fictional accounts and disposable records to develop and evaluate Coach Jack. Keep coaching data, captured model requests and replies, credentials, and browser session files out of Git and review artifacts.
 
-Reserve `.local/` for files required by a documented workflow and the minimum private captures or exports an active task needs across runs. Remove those files when the dependent check or handoff is complete.
+Reserve `.local/` for files a documented workflow requires and the private captures or exports an active task needs across runs. Keep only the minimum. Remove them after the check or handoff.
 
 ## Git
 
-Merge branches locally into the base branch and push the base branch in the same motion; fetch before claiming something is absent from the remote.
+Merge into the base branch locally and push it in the same operation. Fetch before reporting that something is missing from the remote.
 
 ## Use existing access
 
-Retrieve logs, run IDs, deployment details, and test results through the authenticated CLI, CI, or connected tools. Resolve the live deployment from the app's configured target and confirm its exact name before writing. Use credentials in place through the service's secret store and report only setting names or status.
+Use the authenticated CLI, CI, or connected tools for logs, run IDs, deployment details, and test results. Before writing to the live deployment, resolve the app's configured target and confirm the deployment's exact name. Set up and access credentials through the service's secret store. Report only setting names or status.
 
-Run authorized release checks with disposable fixtures, monitor CI through completion, and collect the redacted evidence yourself. Automate repeatable verification that would otherwise require someone to sign in or relay a result.
+Run authorized release checks with disposable fixtures, monitor CI until it finishes, and collect redacted evidence yourself. Automate repeatable checks that depend on someone signing in or relaying results.
 
-Ask the user only for a decision, authorization, or access you still need after checking the available tools. Name the specific blocker and the smallest action that resolves it. Direct credential setup to the service's secret store.
+Check available tools first. Ask only for a decision, authorization, or access you still need. Name the blocker and the smallest action that resolves it.
 
 ## Design discipline
 
 Eliminate the problem > add a mechanism > add a rule.
 
-Climb from the top and stop at the first rung that holds. A rule nobody can
-enforce goes stale silently. When prose really is the last resort, **say which
-higher rungs you tried and why they were unavailable**, so the next reader can
-tell whether to re-attempt the climb.
+Use the first option that solves the problem. Unenforceable rules go stale silently. If prose is the only option, **say which approaches you tried and why they were unavailable** so the next reader can decide whether to try again.
 
 ## Task reports
 
-The SDD skill never commits its `.superpowers/sdd/` reports, and its Finish step
-deletes the workspace. When writing a report, name a durable destination for
-each Concern: an issue, a spec entry or a recorded decline. Close a plan's
-workspace only after every Concern's disposition has landed there.
+The subagent-driven development skill keeps reports in an uncommitted `.superpowers/sdd/` workspace and deletes it at Finish. For each Concern, name a durable destination such as an issue, a spec entry, or a recorded decline. Record each Concern's disposition at its destination before closing the workspace.
 
 ## Agent skills
 
 ### Issue tracker
 
-Issues live in this repo's GitHub Issues; use `gh`. See `docs/agents/issue-tracker.md`.
+Use `gh` to manage this repository's [GitHub Issues](docs/agents/issue-tracker.md).
 
 ### Triage labels
 
-Use the default label names. See `docs/agents/triage-labels.md`.
+Use the [default triage labels](docs/agents/triage-labels.md).
 
 ### Domain docs
 
-Single-context: one `GLOSSARY.md` at the root and ADRs in `docs/adr/`. See `docs/agents/domain.md`.
+Maintain one domain context with a root [glossary](GLOSSARY.md) and [ADRs](docs/adr/). Follow the [domain documentation instructions](docs/agents/domain.md).
 
 <!-- BEGIN:convex-agent-rules -->
 

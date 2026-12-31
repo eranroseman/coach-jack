@@ -1,99 +1,99 @@
 # Coach Jack architecture
 
-Coach Jack is an invite-only pilot for individual physical activity coaching. Convex Static Hosting serves the React and Vite app with three views, **Coach**, **Week** and **Settings**. Convex stores each person's private [coaching record](../GLOSSARY.md#coaching-record-and-consent) across devices. Native apps, shared coaching records, external MCP access and imports from CSV or connected health services are outside the pilot.
+Convex Static Hosting serves the React and Vite app. Convex controls access to each [coaching record](../GLOSSARY.md#coaching-record-and-consent), sends it to the browser, and applies approved changes. Coaching actions call Kilo AI Gateway. Scheduled jobs send reminders through Resend.
 
 ## Account access and consent
 
-[Convex Auth](../convex/auth.ts) stores the verified Google email on the user row. [Pilot admission](../convex/pilot.ts) matches that address to the server-managed invitation list. Record ownership uses the authenticated account ID. Each operation checks access to the active record, including coach tools, proposal decisions, and scheduled reminders. Revoking an invitation blocks an existing session's access and suppresses future mail.
+[Convex Auth](../convex/auth.ts) stores the verified Google email. [Pilot admission](../convex/pilot.ts) checks invitations by email. The authenticated account ID establishes record ownership. Revoking an invitation blocks record access in existing sessions and makes pending reminders ineligible.
 
-The [privacy notice](../web/Consent.tsx) explains hosted storage, tab-local chat, and the information sent to Kilo AI Gateway and its serving provider. The person confirms the displayed model and provider set along with their time zone before starting a record. A repeated start returns the same active record. A new record after deletion requires a new agreement and gets a new ID.
+Before starting a record, the person agrees to the [privacy notice](../web/Consent.tsx) and confirms their time zone. Retrying returns the same active record. Starting after deletion requires a new agreement and creates a new record ID.
 
-[The record module](../convex/records.ts) supplies the same model and provider selection to the notice and the [gateway adapter](../convex/coach.ts). A change to the model or the allowed provider set requires consent to continue coaching chat. Provider order alone has no effect. Consent is shared across devices, and **Week** and **Settings** remain available while chat waits for agreement.
+[The record module](../convex/records.ts) supplies the model and allowed providers to the notice and the [gateway adapter](../convex/coach.ts). Consent applies across devices. A change to the model or provider set requires consent to continue coaching chat. Reordering providers preserves consent. The app checks record access and chat consent separately.
 
-Gateway requests deny provider data collection and disable fallbacks. [Hosted acceptance](operations/hosted-acceptance.md#verify-provider-routing-and-retention) covers evidence for actual routing and retention. The privacy notice must also cover any configured [backup retention](https://docs.convex.dev/database/backup-restore).
+Gateway requests deny provider data collection and disable fallback routing. Verify actual routing and retention through [hosted acceptance](operations/run-hosted-tests-and-verify-releases.md#verify-provider-routing-and-retention). The privacy notice must cover any configured [backup retention](https://docs.convex.dev/database/backup-restore).
 
 ## Weekly action plan views
 
-The pilot [keeps planned and completed actions distinct](adr/0003-planned-and-completed-activities.md). [The weekly module](../convex/weekly.ts) applies the same [status rules](progress.md#planned-action-status) and [measures](progress.md#measures) across views. Each authorized operation selects the fields it needs.
+The pilot [keeps planned and completed actions distinct](adr/0003-planned-and-completed-activities.md). [The weekly module](../convex/weekly.ts) applies the same [counting rules](#how-progress-is-counted) to every view. Each authorized operation selects only the fields it needs.
 
-| View                       | Facts it exposes                                                    |
-| -------------------------- | ------------------------------------------------------------------- |
-| Week                       | The person's plan, moves out, outcomes, totals and editable outings |
-| Coach summary              | Totals, outcomes, move count and facts for plan and link decisions  |
-| Weekly check-in            | Activity totals, plan progress and changes to agreed timing         |
-| Planned activity follow-up | Planned activity ID, date, local time and outcome                   |
+| View                       | Facts it exposes                                                                         |
+| -------------------------- | ---------------------------------------------------------------------------------------- |
+| Week                       | Plan, rescheduled actions, totals, and editable activity details including private notes |
+| Coach summary              | Totals, outcomes, reschedule count, and facts for plan and link decisions                |
+| Weekly check-in            | Totals, plan progress, timing changes, and saved check-in responses                      |
+| Planned activity follow-up | Planned activity ID, date, local time, and outcome                                       |
 
-**Week** supplies private notes and editing details. Coach can report the same progress without receiving those notes. Follow-up reads the relevant plans and their linked outcomes without calculating activity totals.
+A [rescheduled action](../GLOSSARY.md#activity-and-progress) keeps its identity. The check-in shows the original timing when the agreed week or schedule changes, even if the new week leaves the day open. Restoring the original timing clears the field.
 
-A [rescheduled action](../GLOSSARY.md#activity-and-progress) keeps its identity and original schedule. The check-in includes saved responses and exposes `originalTiming` when the agreed week, date, local time or schedule differs from the original. Moving an action to another week counts as a timing change even with the day open. Changing duration alone leaves timing unchanged. Restoring the original timing clears the field.
+### How progress is counted
+
+#### Planned action status
+
+Each planned action counts once in its latest agreed week, even with an open day. The [outcome rules](../convex/domain/outcomes.ts) compare approved matches with the current criteria. An occurrence can satisfy a commitment to do something once. A weekly target accumulates qualifying occurrences. Timed actions use the agreed duration and any reported intensity. Strength actions use qualifying sets and repetitions. A fallback earns credit when its condition and action match the agreement. An approved substitution can fulfill a commitment without a reported duration.
+
+A commitment is partial when progress falls short, skipped when the person explicitly marks it skipped, and unknown when the record cannot establish an outcome. A missing or incompatible match calls for follow-up. A compatible attempt with missing minutes or repetitions settles follow-up while leaving the outcome unknown.
+
+#### Measures and date ranges
+
+Count each completed action once across all six pillars, including unplanned actions and entries with only a week. Physical activity totals count movement entries. Active days count distinct known dates with movement. Known minutes add reported movement durations, and the app counts missing durations separately. Repetitions contribute no inferred minutes.
+
+The progress query covers up to 84 consecutive local dates and includes empty weeks. A complete Monday–Sunday week includes entries with unknown dates. A partial week counts entries dated within the range and reports how many undated entries it excludes. A week is recorded if it has an original plan, an action assigned to it, or a logged action. On request, plan counts cover every full week that overlaps the range. The [weekly tests](../convex/weekly.test.ts) check totals independently of outcomes and cover partial weeks and the query limit.
 
 ## Conversation and recovery
 
-The browser keeps the transcript in tab memory. The [conversation hook](../web/useConversation.ts) sends bounded recent context from the current [coaching conversation](../GLOSSARY.md#coaching-conversations). It hides protected results during an access recheck and clears them on sign-out, revoked access, or replacement of the record. Another device starts its own conversation with access to the same saved coaching facts. Operational logs and release evidence exclude messages and coaching record contents.
+The [conversation hook](../web/useConversation.ts) keeps the transcript in tab memory and sends a limited amount of recent context with each message. It hides protected results while rechecking access and clears them on sign-out, revoked access, or record replacement.
 
 ### Prompt and tools
 
-The [Coach view](../web/Coach.tsx) sends each message to a [Convex action](../convex/coach.ts). The action loads the active [prompt revision](../convex/coachPrompts.ts), fills in the local date and week, and supplies tool instructions and the tools available for that turn. If it cannot load the prompt, chat pauses. [ADR 0006](adr/0006-expert-editable-coaching.md) explains which instructions a coaching expert can change through [prompt publishing](operations/prompt-publishing.md).
+The [coaching action](../convex/coach.ts) loads the active [prompt revision](../convex/coachPrompts.ts), fills in the local date and week, and provides the turn's instructions and tools. Chat pauses if the revision is unavailable. [ADR 0006](adr/0006-expert-editable-coaching.md) defines what coaching experts can edit.
 
 ### Turn ownership and consent
 
-[Turn reservation](../convex/coachTurns.ts) binds the record, conversation and turn IDs to the consent version and the active prompt revision. The tab gives each send an increasing sequence and reuses it on retry. The sequence prevents a delayed older send from displacing a newer one. Other tabs keep their own turns.
+[Turn reservation](../convex/coachTurns.ts) binds the record, conversation, and turn IDs to the consent version and prompt revision. Each send gets a higher sequence number. A retry reuses that number, so a delayed send cannot displace a newer one.
 
-Coach starts each turn read-only so a [log status question](../GLOSSARY.md#activity-and-progress) leaves any pending draft or proposal available. To draft or update the record, the model requests access. The server checks that the turn is the latest and consent is current, then grants access and supersedes any earlier review in the conversation in one transaction.
+Coach starts each turn read-only. A [log status question](../GLOSSARY.md#activity-and-progress) leaves pending drafts and proposals available. To draft or update the record, the model requests write access. The server checks for the latest turn and current consent. It grants access and supersedes any earlier review in the conversation in one transaction.
 
-Before each gateway call, the server checks the current invitation, record, turn, and consent against the selection it will use. Coach tools also require authorized access and a running turn. A consent change stops further requests and tool writes, and the app suppresses a late reply. While record access remains valid, the person can still see past log confirmations and any pending proposal. When consent resumes, earlier messages stay visible in the tab and the next send starts fresh model context in the same tab order.
+Before each gateway call, the server checks the invitation, record, turn, and consent for the intended selection. Tools require authorized access and a running turn. A consent change stops requests and tool writes and suppresses late replies. With record access, the person can still see past confirmations and a pending proposal. The next send after renewal starts fresh model context. Earlier messages stay visible in the tab.
 
 ### Reviewing a log draft
 
-Coach prepares an editable [log draft](../web/ActivityLogDraft.tsx) in the current tab. The pilot labels this **Activity log draft**. Reload, sign-out, loss of access or record deletion clears it. **Save activity** commits the reviewed rows together with any matches marked **Ordinary attempt**. Fallback and substitution links require separate approval. A changed match leaves the batch editable for correction or unlinking. An uncertain save locks the batch for an identical retry. After reload, check **Week**.
+Coach prepares an editable [log draft](../web/ActivityLogDraft.tsx) in the current tab. **Save activity** commits the reviewed rows and ordinary attempt links together. Fallback and substitution links require separate approval. A stale match leaves the batch editable. An uncertain save locks the batch for an identical retry. Reloading clears the draft.
 
-An active record can accept the reviewed save even if chat consent changes. With current consent, a requested progress report, plan review or check-in continues in a separate read-only phase using fresh facts, the same turn and its pinned revision. The answer replaces the invitation to review. A failed read retries only that phase. Renewing consent starts fresh context without replaying the earlier message.
+A reviewed save can succeed on an active record after chat consent changes. With current consent, a requested progress report, plan review, or check-in continues read-only with fresh facts and the same turn and revision. Retrying a failed read repeats only that phase.
 
 ### Recovering a reply
 
-The browser observes the reserved turn and shows each log confirmation once. A late removal updates any visible confirmation for that activity. A pending proposal becomes visible after the turn completes or fails. **Stop waiting** pauses observation and preserves visible confirmations while the turn continues.
+The browser observes the reserved turn and shows each log confirmation once. **Stop waiting** pauses observation while the turn continues.
 
-Retrying uses the original turn identity and requires the original consent. Only an unreserved send can start initial inference on retry. The receipt query and a duplicate send return the same saved effects. The original reply stays out of storage and can appear once if it still matches the tab's latest send.
+A retry uses the original turn and requires the original consent. Only an unreserved send can start initial inference on retry. A duplicate send or receipt query returns the same saved effects. The original reply stays out of storage and can appear once if it still belongs to the tab's latest send.
 
 ## Proposals and record changes
 
-[The proposal module](../convex/proposals.ts) stores the exact change, reason and versions of affected weeks. A running turn with access to update the record can offer one change. Repeating the same offer returns it. The person can decide on the pending proposal after the reply succeeds or fails.
+[The proposal module](../convex/proposals.ts) stores the exact change, reason, and versions of affected weeks. A running turn with write access can offer one change. Repeating the offer returns the same proposal. The person can decide once the turn succeeds or fails.
 
-The receipt subscription checks the proposal against the current facts. A stale card remains visible with a message asking for a fresh review and its decision controls removed. The proposal can remain pending in storage until superseded or decided.
+The receipt subscription disables decisions on a stale card. Before applying a change, the decision transaction rechecks ownership, the turn that owns the review, proposal state, and freshness. A decision submitted against stale facts records a stale outcome and leaves the plan intact. Repeating a decision returns the saved outcome.
 
-The browser sends the proposal ID and the person's decision. The decision transaction checks record ownership, the turn that owns the pending review, proposal state and the same freshness conditions before applying the change and closing the proposal. A decision that arrives after the facts change records a stale outcome and leaves the plan intact. A repeated decision returns the saved outcome.
-
-When the browser observes that a newer turn has been granted access, it removes the superseded card even if log confirmations are identical. Decision feedback stays on the card while it is visible and moves to the originating turn if the card is superseded. A newer proposal keeps its own status.
-
-An unconfirmed decision offers an explicit retry with the same proposal ID, choice and any reviewed change kind. The conversation keeps the attempt and outcome in tab memory, separate from model context. When a focused choice or retry control disappears from the visible card, focus moves to its feedback. See [plan decisions across tabs](evals.md#plan-decisions-across-tabs) for acceptance cases.
+When the browser removes a superseded card, it keeps the decision feedback on the originating turn. The person can retry an unconfirmed decision with the same proposal ID and choice. See the [card tests](../web/ProposalCard.test.tsx) and [cross-tab cases](../scripts/prompt-record-cases.mts#L1074).
 
 ## Shared record operations
 
-The **Week** form and [reviewed saves in Coach](../convex/coachTurns.ts) both use [`saveCompleted`](../convex/activities.ts). Saves, proposals and [weekly views](#weekly-action-plan-views) use the same [outcome rules](../convex/domain/outcomes.ts). Given the same approved match, Coach and Week report the same planned action status.
-
-Each save writes a normalized entry and the submission record in one transaction. Retrying a submission returns the same log confirmation. Two submissions for identical outings get distinct entries and stable entry numbers, even within one batch. An edit preserves the entry's identity and checks its version. The [coaching instructions](../prompts/coach-system.md#match-a-saved-entry-or-change-a-plan) describe when a person can link an outing or decide on a substitution. Replacing or removing a plan link keeps the completed activity.
-
-The [six-pillar design](superpowers/specs/2026-12-31-lifestyle-coaching-design.md#counting-progress) extends these operations to logging, matching, correcting and removing completed actions across all pillars.
+The **Week** form and [reviewed saves in Coach](../convex/coachTurns.ts) use [`saveCompleted`](../convex/activities.ts) to write the normalized entry and submission together. Retrying returns the same log confirmation. Separate submissions create distinct entries even for identical outings. Edits check the entry's version and preserve its identity. Unlinking keeps the completed activity.
 
 ### Deleting a record
 
-The record module updates the deletion revision and counts in the same transaction as a record change. Changed coaching facts, preferences, postponements, consent and proposal decisions invalidate an earlier deletion preview. Identical retries and reminder delivery updates leave the preview valid. Week versions are independent, so a private note edit can invalidate the deletion preview while leaving a proposal actionable.
-
-In **Settings**, confirmation checks the active record ID and preview revision before retiring the record and scheduling bounded cleanup. A stale confirmation refreshes the preview and waits for another explicit confirmation. Retirement makes prior approvals, submissions and reminder jobs ineligible immediately.
+Confirming deletion in **Settings** checks the active record ID and preview revision. Record changes can invalidate the preview independently of week versions, even for a private note edit. A stale confirmation refreshes the preview and requires another explicit approval. A valid confirmation retires the record immediately and schedules bounded cleanup.
 
 ## Reminders
 
-Both kinds of [email reminders](../README.md#reminders) start disabled. The [scheduler](../convex/reminderSchedule.ts) applies the two preferences independently in the record's time zone.
+The [scheduler](../convex/reminderSchedule.ts) applies each [email reminder preference](../README.md#reminders) independently in the record's time zone. Both start disabled.
 
-- **Weekly check-in** uses the chosen day and local time. Completing the check-in suppresses its invitation.
-- **Planned activities** reminders apply to dated activities that [need follow-up](progress.md#planned-action-status). The scheduler uses the agreed local time, or the fallback reminder time if the plan leaves the time open. Without either time it skips that invitation.
+- **Weekly check-in** uses the chosen day and local time. Completing the check-in suppresses the invitation.
+- **Planned activities** reminders cover dated activities that [need follow-up](#planned-action-status). The agreed time takes precedence over the fallback time.
 
-A daylight-saving gap advances the slot by the gap, and a repeated hour uses its first occurrence. [Postponing a reminder](../prompts/coach-system.md#reminder-postponement) changes one invitation and leaves the scheduled activity in place.
+If daylight saving creates a gap, the scheduler shifts the slot forward by the gap. It uses the first occurrence in a repeated hour. [Postponing a reminder](../prompts/coach-system.md#reminder-postponement) changes only that invitation.
 
-[The reminder cron](../convex/crons.ts) checks the due index every minute. Before sending, [delivery preparation](../convex/reminders.ts) checks the current invitation, verified address, active record, preferences, plan, outcome, and postponements. One generic email with an app link can cover coincident invitations. If a planned activity stops qualifying before reservation, an eligible weekly invitation can still be sent.
-
-[The delivery action](../convex/reminderDelivery.ts) sends the reserved request to Resend with a stable idempotency key. A retry rechecks eligibility for that exact request and ends within the due slot and the provider's deduplication window. Provider acceptance marks the delivery sent. Ambiguous attempts that cannot be retried safely are recorded for review.
+[The reminder cron](../convex/crons.ts) checks the due index every minute. [Delivery preparation](../convex/reminders.ts) rechecks eligibility before reserving an email. One email can cover invitations due together. The [delivery action](../convex/reminderDelivery.ts) sends through Resend with a stable idempotency key. Retries recheck eligibility within the due slot and deduplication window. The app records ambiguous attempts for review if it cannot retry them safely.
 
 ## Verification
 
-See [local setup and deterministic checks](../CONTRIBUTING.md) for tests with fictional records and simulated services. [Hosted acceptance](operations/hosted-acceptance.md) and [coaching release checks](evals.md#recommended-release-checks) describe the evidence needed for release. Operators use separate procedures for [deployment and recovery](operations/deployment-and-recovery.md) and [prompt publishing](operations/prompt-publishing.md).
+Use the [local verification steps](../CONTRIBUTING.md#verify-locally) for deterministic checks and [hosted release verification](operations/run-hosted-tests-and-verify-releases.md#verify-a-release-attempt) for release evidence.
