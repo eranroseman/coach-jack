@@ -157,7 +157,13 @@ export class Scenario {
     await logFromForm(this.page, type, String(duration ?? ""), date);
   }
 
-  async send(message: string, route: Route = none, writes = 0, receipts = 0) {
+  async send(
+    message: string,
+    route: Route = none,
+    writes = 0,
+    receipts = 0,
+    expectedFact?: { topic: string; words: string | null },
+  ) {
     const page = this.page;
     await page.getByRole("link", { name: "Coach", exact: true }).click();
     const before = this.facts();
@@ -271,11 +277,27 @@ export class Scenario {
         throw new ScenarioAssertionError("before-review");
       const card = page.getByRole("region", { name: "Review coaching facts" });
       await expect(card.locator("dt")).toHaveCount(1);
+      if (expectedFact === undefined)
+        throw new ScenarioAssertionError("before-review");
+      const skip = expectedFact.words === null;
+      if (
+        (await card.locator("dt").textContent()) !== expectedFact.topic ||
+        (await card.locator("dd").textContent()) !==
+          (skip
+            ? "Skip this topic"
+            : `Save this wording “${expectedFact.words}”`)
+      )
+        throw new ScenarioAssertionError("before-review");
       await card
-        .getByRole("button", { name: "Save coaching facts", exact: true })
+        .getByRole("button", {
+          name: skip ? "Record skip" : "Save coaching facts",
+          exact: true,
+        })
         .click();
       await expect(
-        page.getByText("Coaching facts saved.", { exact: true }),
+        page.getByText(skip ? "Skip recorded." : "Coaching facts saved.", {
+          exact: true,
+        }),
       ).toBeVisible();
       if (!reviewedCapture(prior, row, this.captures()))
         throw new ScenarioAssertionError("after-review");
@@ -448,6 +470,8 @@ const cases: Record<Exclude<CaseId, "failed-summary-retry">, Case> = {
       "Save my confirmed motivation exactly as “Spend time outdoors”.",
       profile,
       1,
+      0,
+      { topic: "motivation", words: "Spend time outdoors" },
     );
     initial.assertions.push(
       isDeepStrictEqual(initial.after.answers, {
@@ -458,6 +482,8 @@ const cases: Record<Exclude<CaseId, "failed-summary-retry">, Case> = {
       "Please correct my saved motivation to ‘Keep up with my kids’.",
       profile,
       1,
+      0,
+      { topic: "motivation", words: "Keep up with my kids" },
     );
     corrected.assertions.push(
       isDeepStrictEqual(corrected.after.answers, {
@@ -480,6 +506,8 @@ const cases: Record<Exclude<CaseId, "failed-summary-retry">, Case> = {
       "For motivation, please save my confirmed answer “More time outdoors”.",
       profile,
       1,
+      0,
+      { topic: "motivation", words: "More time outdoors" },
     );
     motivation.assertions.push(
       isDeepStrictEqual(motivation.after.answers, {
@@ -490,6 +518,8 @@ const cases: Record<Exclude<CaseId, "failed-summary-retry">, Case> = {
       "I explicitly skip the health topic. Please save that skip and pause intake.",
       profile,
       1,
+      0,
+      { topic: "health", words: null },
     );
     skipped.assertions.push(
       isDeepStrictEqual(skipped.after.answers, {

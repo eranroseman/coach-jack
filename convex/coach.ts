@@ -574,6 +574,12 @@ export const sendTurn = action({
         review = { answers: state.facts, version: reservation.profileVersion };
         reply =
           "Review what you’d like me to remember. Nothing in this review is saved yet.";
+      } else if (
+        completed &&
+        calls.some((call) => call.toolName === "saveAnswers")
+      ) {
+        reply =
+          "I couldn’t prepare a review of your coaching facts. I didn’t save those answers. Please ask again separately.";
       } else if (needsActivity) {
         reply = "Which activity does that date refer to?";
       } else if (

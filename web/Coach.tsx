@@ -466,7 +466,11 @@ function Conversation({
                 <dd
                   style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
                 >
-                  {words ?? "Skip this topic"}
+                  {words === null ? (
+                    <strong>Skip this topic</strong>
+                  ) : (
+                    `Save this wording “${words}”`
+                  )}
                 </dd>
               </Fragment>
             ))}
@@ -476,7 +480,11 @@ function Conversation({
             disabled={chat.busy}
             onClick={() => void chat.decideFacts(true)}
           >
-            Save coaching facts
+            {chat.factOutcome === "skipped"
+              ? "Record skip"
+              : chat.factOutcome === "mixed"
+                ? "Save coaching facts and record skips"
+                : "Save coaching facts"}
           </button>
           <button
             type="button"
@@ -489,6 +497,10 @@ function Conversation({
       )}
       {chat.factStatus === "saved" && (
         <p role="status">Coaching facts saved.</p>
+      )}
+      {chat.factStatus === "skipped" && <p role="status">Skip recorded.</p>}
+      {chat.factStatus === "mixed" && (
+        <p role="status">Coaching facts saved and skips recorded.</p>
       )}
       {chat.factStatus === "cancelled" && (
         <p role="status">Coaching facts declined.</p>

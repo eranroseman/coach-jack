@@ -147,6 +147,8 @@ beforeEach(() => {
   focusGoal.mockReset();
   goalState = { goals: [], focusId: null, revision: 2 };
   confirm.mockReset();
+  confirmFacts.mockReset();
+  cancelFacts.mockReset();
   countReview.mockReset();
   respond.mockReset();
   resume.mockReset();
@@ -2578,14 +2580,16 @@ test("Coach shows exact facts and skips and binds the choice to the reviewed tur
   expect(container.textContent).not.toContain("Walk outside");
   await submit("Revisit");
   const { recordId, conversationId, turnId } = send.mock.calls[1][0];
-  await click("Save coaching facts");
+  await click("Save coaching facts and record skips");
   expect(confirmFacts).toHaveBeenCalledExactlyOnceWith({
     recordId,
     conversationId,
     turnId,
     ...factReview,
   });
-  expect(container.textContent).toContain("Coaching facts saved.");
+  expect(container.textContent).toContain(
+    "Coaching facts saved and skips recorded.",
+  );
 });
 
 test("a correction in another tab withdraws the old review and resets the next message", async () => {
@@ -2607,3 +2611,30 @@ test("a correction in another tab withdraws the old review and resets the next m
     { role: "user", content: "Fresh" },
   ]);
 });
+
+test.each([null, "Skip this topic"])(
+  "a skip has distinct review and confirmation from saved wording (%s)",
+  async (words) => {
+    const factReview = { version: 1, answers: { health: words } };
+    send.mockResolvedValueOnce({ text: "Review", receipts: [], factReview });
+    await render();
+    await submit();
+    const card = container.querySelector(
+      '[aria-label="Review coaching facts"]',
+    )!;
+    expect(card.querySelector("dd")?.textContent).toEqual(
+      words === null
+        ? "Skip this topic"
+        : "Save this wording “Skip this topic”",
+    );
+    await click(words === null ? "Record skip" : "Save coaching facts");
+    expect(container.textContent).toContain(
+      words === null ? "Skip recorded." : "Coaching facts saved.",
+    );
+    if (words === null)
+      expect(container.textContent).not.toContain("Coaching facts saved.");
+    expect(confirmFacts.mock.calls.at(-1)?.[0].answers).toEqual(
+      factReview.answers,
+    );
+  },
+);

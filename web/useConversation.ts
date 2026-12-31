@@ -103,7 +103,13 @@ function receiptDetail({
 }
 type Conversation = {
   factReview?: FunctionArgs<typeof api.coachingFacts.confirm>;
-  factStatus?: "saving" | "saved" | "cancelled" | "failed";
+  factStatus?:
+    | "saving"
+    | "saved"
+    | "skipped"
+    | "mixed"
+    | "cancelled"
+    | "failed";
   decisions: ReadonlyMap<string, Decision>;
   transcript: TranscriptTurn[];
   context: ContextMessage[];
@@ -930,6 +936,12 @@ export function useConversation(
     );
   }
 
+  const values = Object.values(chat.factReview?.answers ?? {});
+  const factOutcome = values.includes(null)
+    ? values.some((value) => value !== null)
+      ? "mixed"
+      : "skipped"
+    : "saved";
   async function decideFacts(save: boolean) {
     const review = chat.factReview;
     if (
@@ -942,7 +954,7 @@ export function useConversation(
       return;
     factAttempts.current.add(review);
     setChat((state) => ({ ...state, factStatus: "saving" }));
-    let status: Conversation["factStatus"] = save ? "saved" : "cancelled";
+    let status: Conversation["factStatus"] = save ? factOutcome : "cancelled";
     try {
       if (save) await confirmFacts(review);
       else {
@@ -965,6 +977,7 @@ export function useConversation(
   return {
     factReview: currentContext ? chat.factReview : undefined,
     factStatus: chat.factStatus,
+    factOutcome,
     decideFacts,
     goalDecision: (turnId: string) => chat.decisions.get(turnId)?.goal,
     draft: review?.draft,

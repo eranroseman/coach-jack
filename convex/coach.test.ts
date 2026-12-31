@@ -3992,3 +3992,42 @@ test("a shared rating cannot become profile memory by tool call or after withdra
   ).rejects.toThrow("STALE_CONTEXT");
   expect(await list()).toEqual([]);
 });
+
+test.each(["empty", "invalid", "before proposal", "after proposal"])(
+  "an unavailable fact review suppresses a premature claim (%s)",
+  async (mode) => {
+    const { alice, turn, send } = await setup();
+    const { recordId } = turn;
+    script(
+      { name: "saveAnswers", args: { answers: { preferences: "Morning" } } },
+      "Review",
+    );
+    const initial = await send();
+    await alice.mutation(api.coachingFacts.confirm, {
+      ...turn,
+      ...initial.factReview!,
+    });
+    const before = await alice.query(api.coachingFacts.list, { recordId });
+    const answers =
+      mode === "empty"
+        ? {}
+        : { preferences: mode === "invalid" ? " " : "Evening" };
+    const attempt = { name: "saveAnswers", args: { answers } };
+    script(
+      ...(mode === "after proposal"
+        ? [offer, attempt]
+        : mode === "before proposal"
+          ? [attempt, offer]
+          : [attempt]),
+      "Your preference is saved.",
+    );
+    const reply = await send("Update", { ...turn, turnId: "next" });
+    expect(reply.text).toContain("I couldn’t prepare a review");
+    expect(reply.factReview).toBeUndefined();
+    if (mode.includes("proposal"))
+      expect(reply.proposal).toMatchObject({ ...offer.args, state: "pending" });
+    expect(await alice.query(api.coachingFacts.list, { recordId })).toEqual(
+      before,
+    );
+  },
+);
