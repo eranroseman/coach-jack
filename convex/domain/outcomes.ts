@@ -150,6 +150,8 @@ export function assessOutcome(
   if (link.basis === "shared") {
     return planned.pillar !== "movement" &&
       planned.criteria.kind === "done" &&
+      link.targetPillar === planned.pillar &&
+      sameActivityType(link.targetType, planned.type) &&
       link.pillar === completed.pillar &&
       sameActivityType(link.type, completed.type) &&
       link.week ===

@@ -1,3 +1,4 @@
+import type { PlanChange } from "./planChanges";
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { newPilot, startFixtureRecord, startFixtureWork } from "./test.setup";
@@ -796,7 +797,7 @@ test("Sunday call moves, floats and returns", async () => {
   ]);
 });
 
-test("correcting a shared walk reopens only the commitments that no longer match", async () => {
+async function sharedWalk() {
   const { alice, turn, recordId, fridayId } = await setup();
   const week = "2026-W51";
   const date = "2026-12-18";
@@ -847,6 +848,77 @@ test("correcting a shared walk reopens only the commitments that no longer match
     decision: "accept",
   });
   expect(await eligible()).toEqual([]);
+  return {
+    alice,
+    recordId,
+    activityId,
+    activity,
+    eligible,
+    connectionId,
+    date,
+    week,
+  };
+}
+
+test.each([{ pillar: "nutrition" }, { type: "Eat beans" }] as const)(
+  "a shared match requires new approval after a target change %o",
+  async (patch) => {
+    const {
+      alice,
+      recordId,
+      activityId,
+      activity,
+      eligible,
+      connectionId,
+      date,
+      week,
+    } = await sharedWalk();
+    const summary = () => alice.query(api.weekly.get, { week, asOf: date });
+    async function revise(
+      change: Extract<PlanChange, { kind: "reviseActivity" }>["patch"],
+    ) {
+      await alice.mutation(api.planChanges.apply, {
+        recordId,
+        revision: (await summary()).revision,
+        change: {
+          kind: "reviseActivity",
+          plannedId: connectionId,
+          patch: change,
+        },
+      });
+      return (await summary()).planned.find((item) => item.id === connectionId)!
+        .outcome;
+    }
+    await alice.mutation(api.activities.correct, {
+      recordId,
+      activityId,
+      expectedVersion: 1,
+      activity: { ...activity, minutes: 10 },
+    });
+    expect(await revise({ schedule: "After lunch" })).toMatchObject({
+      status: "fulfilled",
+    });
+    expect(await eligible()).toEqual([]);
+    expect(await revise(patch)).toMatchObject({
+      status: "unknown",
+      reason: "incompatible_link",
+    });
+    expect(await eligible()).toMatchObject([
+      { occurrenceId: `daily:${connectionId}:${date}` },
+    ]);
+  },
+);
+
+test("correcting a shared walk reopens only the commitments that no longer match", async () => {
+  const {
+    alice,
+    recordId,
+    activityId,
+    activity,
+    eligible,
+    connectionId,
+    date,
+  } = await sharedWalk();
   await alice.mutation(api.activities.correct, {
     recordId,
     activityId,

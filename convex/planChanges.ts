@@ -249,6 +249,8 @@ export async function prepare(
         basis === "shared"
           ? {
               basis,
+              targetPillar: planned.effective.pillar,
+              targetType: planned.effective.type,
               pillar: activity.pillar,
               type: activity.type,
               week: activity.week,

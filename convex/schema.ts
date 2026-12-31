@@ -84,6 +84,8 @@ export const linkDecision = v.union(
   v.object({ basis: v.literal("attempt") }),
   v.object({
     basis: v.literal("shared"),
+    targetPillar: pillar,
+    targetType: v.string(),
     pillar,
     type: v.string(),
     week: v.string(),
