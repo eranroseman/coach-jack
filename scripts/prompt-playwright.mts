@@ -3,6 +3,8 @@ import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { pillars } from "../convex/domain/actions.ts";
+import type { readCoachWeek } from "../convex/weekly.ts";
 import {
   observedCoverage,
   requiredCaseIds,
@@ -10,6 +12,7 @@ import {
 } from "./prompt-case-coverage.mts";
 import {
   caseFailureReasons,
+  caseVerdict,
   type EvalContext,
   type ScenarioResult,
   type BrowserCaseId,
@@ -177,12 +180,106 @@ const route = z.strictObject({
   continuation: z.strictObject(routeFields).optional(),
 });
 const answers = z.record(z.string(), z.string().nullable());
+// Validate the serialized readCoachWeek projection at the report boundary.
+const criteria = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("done") }),
+  z.strictObject({
+    kind: z.literal("minutes"),
+    minutes: z.number(),
+    intensity: z.string().optional(),
+  }),
+  z.strictObject({ kind: z.literal("strength"), sets: count, reps: count }),
+]);
+const pillar = z.enum(pillars);
+const activity = z.strictObject({
+  id: nonempty,
+  entryLabel: nonempty,
+  type: nonempty,
+  pillar,
+  week,
+  date: date.nullable(),
+  minutes: z.number().nullable(),
+  repsBySet: z.array(z.number().nullable()).optional(),
+  intensity: z.string().optional(),
+});
+const planned = z.strictObject({
+  id: nonempty,
+  paused: z.boolean().optional(),
+  routineId: nonempty.optional(),
+  type: nonempty,
+  pillar,
+  goalIds: z.array(nonempty),
+  times: count,
+  criteria,
+  hopedFor: z.string().optional(),
+  date: date.nullable(),
+  schedule: z.string(),
+  localTime: z.string().optional(),
+  repeat: z
+    .discriminatedUnion("kind", [
+      z.strictObject({
+        kind: z.literal("routine"),
+        cue: z.string().optional(),
+        ongoing: z.boolean(),
+      }),
+      z.strictObject({
+        kind: z.literal("experiment"),
+        through: z.string(),
+        notice: z.string(),
+      }),
+    ])
+    .optional(),
+  fallback: z
+    .strictObject({ condition: z.string(), type: z.string(), criteria })
+    .optional(),
+  fulfilledCount: count,
+  outcome: z.strictObject({
+    status: z.enum(["fulfilled", "partial", "skipped", "unknown"]),
+    reason: z
+      .enum(["no_link", "untimed_attempt", "missing_reps", "incompatible_link"])
+      .optional(),
+    activityId: nonempty.optional(),
+    activityIds: z.array(nonempty).optional(),
+  }),
+});
+const summary = z.strictObject({
+  completedCount: count,
+  undatedCount: count,
+  excludedUndatedCount: count,
+  start: date,
+  end: date,
+  open: z.boolean(),
+  totalActivities: count,
+  activeDays: count,
+  knownMinutes: z.number().nonnegative(),
+  missingDurations: count,
+  recorded: z.boolean(),
+  week,
+  counts: z.strictObject({
+    fulfilled: count,
+    partial: count,
+    skipped: count,
+    unknown: count,
+  }),
+  hasPlan: z.boolean(),
+  rescheduled: count,
+  declinedSubstitutions: z.array(
+    z.strictObject({
+      plannedId: nonempty,
+      activityId: nonempty,
+      declineId: nonempty,
+      sourceTurnId: nonempty,
+    }),
+  ),
+  planned: z.array(planned),
+  activities: z.array(activity),
+} satisfies Record<keyof Awaited<ReturnType<typeof readCoachWeek>>, z.ZodType>);
 const snapshot = z.strictObject({
   recordId: nonempty,
   revision: count,
   weeklyReminder: z.boolean(),
   starts: z.array(z.string().nullable()),
-  summary: z.record(z.string(), z.json()),
+  summary,
   goals: z.array(
     z.strictObject({ words: z.string(), pillar: nonempty, status: nonempty }),
   ),
@@ -294,12 +391,20 @@ export function parsePromptPlaywrightReport(
         (["fixed", "clarified", "direct"] as const).some((branch) =>
           validCoverage(title, { turnCount, branch }),
         ),
-      ) ||
-      (data.verdict.outcome === "passed" &&
-        (data.verdict.stage ||
-          data.verdict.reason ||
-          data.failures.length ||
-          !observedCoverage(title, data.turns)))
+      )
+    )
+      throw Error();
+    const observed = caseVerdict(data);
+    if (observed.outcome === "failed" && data.verdict.outcome !== "failed") {
+      valid = false;
+      data.verdict = { ...observed, caseId: title };
+    }
+    if (
+      data.verdict.outcome === "passed" &&
+      (data.verdict.stage ||
+        data.verdict.reason ||
+        data.failures.length ||
+        !observedCoverage(title, data.turns))
     )
       throw Error();
     const cleanup = test.annotations.filter(

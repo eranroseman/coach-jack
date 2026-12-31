@@ -15,6 +15,7 @@ import {
 const input = parseCoachingInput(
   JSON.parse(process.env.COACHING_RUN ?? "null"),
 );
+// biome-ignore lint/correctness/noEmptyPattern: Playwright requires a destructured fixture parameter.
 test.afterEach(({}, info) => {
   for (const error of info.errors) {
     const frame = error.stack

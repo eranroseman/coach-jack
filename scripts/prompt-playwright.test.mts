@@ -53,6 +53,107 @@ function spec(caseId: string) {
 const first = "consent-first-log";
 const second = "strength-intake";
 describe("native coaching report", () => {
+  const summary = {
+    week: "2026-W01",
+    start: "2025-12-29",
+    end: "2026-01-04",
+    open: true,
+    recorded: true,
+    hasPlan: false,
+    completedCount: 1,
+    undatedCount: 0,
+    excludedUndatedCount: 0,
+    totalActivities: 1,
+    activeDays: 1,
+    knownMinutes: 20,
+    missingDurations: 0,
+    counts: { fulfilled: 0, partial: 0, skipped: 0, unknown: 0 },
+    declinedSubstitutions: [],
+    planned: [],
+    rescheduled: 0,
+    activities: [
+      {
+        id: "activity",
+        entryLabel: "Entry #1",
+        type: "Walk",
+        pillar: "movement",
+        date: "2025-12-30",
+        week: "2026-W01",
+        minutes: 20,
+      },
+    ],
+  };
+  function observed(summaryValue: unknown, assertion: boolean) {
+    const entry = spec(first);
+    const result = entry.tests[0].results[0];
+    result.status = "passed";
+    const snapshot = {
+      recordId: "record",
+      revision: 1,
+      weeklyReminder: false,
+      starts: [null],
+      summary: summaryValue,
+      goals: [],
+      profileVersion: 0,
+      answers: {},
+      review: null,
+      reflections: [],
+    };
+    const turn = {
+      caseId: first,
+      turn: 1,
+      recordId: "record",
+      conversationId: "conversation",
+      turnId: "turn",
+      user: "Log my walk",
+      assistant: "Review the walk.",
+      writes: 1,
+      assertions: [assertion],
+      facts: {
+        before: snapshot,
+        after: snapshot,
+        route: { required: ["draftActivities"] },
+        reviewed: true,
+        factsReviewed: false,
+        week: "2026-W01",
+        receipts: 1,
+        knownMinutes: 20,
+      },
+    };
+    result.attachments[0].body = Buffer.from(
+      JSON.stringify({
+        caseId: first,
+        turns: [turn],
+        failures: [],
+        verdict: { caseId: first, outcome: "passed" },
+      }),
+    ).toString("base64");
+    return parsePromptPlaywrightReport({ suites: [{ specs: [entry] }] }, [
+      first,
+    ]);
+  }
+  it("rejects incomplete summaries and nested capture data", () => {
+    expect(observed(summary, true).valid).toBe(true);
+    for (const bad of [
+      {},
+      { ...summary, activities: [{ ...summary.activities[0], steps: [] }] },
+      { ...summary, counts: { ...summary.counts, responseId: "fictional" } },
+    ]) {
+      expect(observed(bad, true)).toEqual({ valid: false, cases: [] });
+    }
+  });
+  it("preserves the observed failed assertion when the reported verdict contradicts it", () => {
+    expect(observed(summary, false)).toMatchObject({
+      valid: false,
+      cases: [
+        {
+          caseId: first,
+          verdict: { outcome: "failed", reason: "case-assertion" },
+          cleanupConfirmed: true,
+        },
+      ],
+    });
+  });
   it("accepts the synthetic coaching attachment and cleanup annotation", () => {
     expect(
       parsePromptPlaywrightReport({ suites: [{ specs: [spec(first)] }] }, [
@@ -103,7 +204,8 @@ describe("native coaching report", () => {
       if (change === "duplicate") result.attachments.push(attachment);
       if (change === "title") later.title = "unknown";
       if (change === "retry") result.retry = 1;
-      if (change === "json") attachment.body = "%%";
+      if (change === "json")
+        attachment.body = Buffer.from("{").toString("base64");
       if (change === "id" || change === "steps") {
         const data = JSON.parse(
           Buffer.from(attachment.body, "base64").toString(),
