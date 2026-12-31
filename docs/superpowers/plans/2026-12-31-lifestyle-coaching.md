@@ -33,13 +33,13 @@
 
 ## File structure and execution order
 
-| Responsibility    | Files and boundary                                                                                                                                                                                     |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Shared rules      | `convex/domain/actions.ts` owns pillar and measurement types, `outcomes.ts` assesses matches and `weeklyCounts.ts` reconciles reports.                                                                 |
-| Record changes    | `convex/goals.ts`, `planChanges.ts`, `activities.ts`, `actionMatches.ts` and `routines.ts` own writes. `proposals.ts` owns review and approval. `weekly.ts` projects facts for each caller.            |
-| Model access      | `convex/coach.ts` owns the SDK boundary, `coachTurns.ts` owns turn identity, `turnAccess.ts` guards access, `lifestyleReviews.ts` owns ratings and `coachingFacts.ts` owns agreed facts.               |
-| Reader experience | Extend `web/Coach.tsx`, `ThisWeek.tsx` and `Settings.tsx` with focused editors. `convex/domain/library.ts` supplies the same resources to the browser and Coach.                                       |
-| Evaluation        | `convex/*.test.ts` exercises transactions and model requests, `web/*.test.tsx` checks controls, `e2e/local/` exercises the assembled app. Keep [pilot checks](../../evals.md) alongside the new cases. |
+| Responsibility    | Files and boundary                                                                                                                                                                                                                |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shared rules      | `convex/domain/actions.ts` owns pillar and measurement types, `outcomes.ts` assesses matches and `weeklyCounts.ts` reconciles reports.                                                                                            |
+| Record changes    | `convex/goals.ts`, `planChanges.ts`, `activities.ts`, `actionMatches.ts` and `routines.ts` own writes. `proposals.ts` owns review and approval. `weekly.ts` projects facts for each caller.                                       |
+| Model access      | `convex/coach.ts` owns the SDK boundary, `coachTurns.ts` owns turn identity, `turnAccess.ts` guards access, `lifestyleReviews.ts` owns ratings and `coachingFacts.ts` owns agreed facts.                                          |
+| Reader experience | Extend `web/Coach.tsx`, `ThisWeek.tsx` and `Settings.tsx` with focused editors. `convex/domain/library.ts` supplies the same resources to the browser and Coach.                                                                  |
+| Evaluation        | `convex/*.test.ts` exercises transactions and model requests, `web/*.test.tsx` checks controls, `e2e/local/` exercises the assembled app. Keep [pilot checks](../../../scripts/prompt-case-coverage.mts) alongside the new cases. |
 
 Work in order on one integration branch. Each task’s files are relative to the repository root. Test blocks give the test name and assertions. Arrange the named observations using the operations in that step. In Convex tests reuse `newPilot()` and `startFixtureRecord(alice)` from `convex/test.setup.ts`, freeze Chicago time at `2026-12-20T18:00:00Z` unless specified, and restore timers and mocks. `week` is `2026-W51`, `asOf` is `2026-12-20`. `RecordId`, `PlannedId`, `ActivityId`, `IsoWeek` and `LocalDate` keep their existing meanings. API signatures below describe validated Convex arguments and resolved results.
 
@@ -119,7 +119,7 @@ await expect(bob.query(api.goals.list, { recordId })).rejects.toThrow();
 ```
 
 - [ ] **Step 2: Verify red.** Run `npm test -- convex/goals.test.ts convex/records.test.ts web/Coach.test.tsx`. Expect missing goals API and controls.
-- [ ] **Step 3: Implement.** Store exact nonblank wording in `goals` and a nullable focus reference on `records`. Reject stale writes and foreign or inactive focus IDs. Offer the six labels from the [examples](../../coaching.md#education-across-the-six-pillars) and an editable description in Coach. Never create an action or select a focus implicitly. Count and purge goals. Status transitions and pause preview belong to Task 8, replacement of profile goal tools to Task 9.
+- [ ] **Step 3: Implement.** Store exact nonblank wording in `goals` and a nullable focus reference on `records`. Reject stale writes and foreign or inactive focus IDs. Offer the six labels from the [examples](../specs/2026-12-31-lifestyle-coaching-design.md#education-across-the-six-pillars) and an editable description in Coach. Never create an action or select a focus implicitly. Count and purge goals. Status transitions and pause preview belong to Task 8, replacement of profile goal tools to Task 9.
 - [ ] **Step 4: Verify green.** Run `npm test -- convex/goals.test.ts convex/records.test.ts web/Coach.test.tsx`. Expect all selected tests to pass.
 - [ ] **Step 5: Commit.**
 
@@ -169,7 +169,7 @@ git commit -m "Use the same weekly plan and rescheduling rules in Week and Coach
 **Files:**
 
 - Create: `web/ActionFields.tsx`
-- Modify: `convex/coach.ts`, `convex/weekFixtures.ts`, `convex/schema.ts`, `convex/activities.ts`, `convex/weekly.ts`, `convex/coachTurns.ts`, `convex/domain/outcomes.ts`, `convex/planDeclines.ts`, `convex/proposals.ts`, `convex/planChanges.ts`, `convex/coachingFacts.ts`, `convex/records.ts`, `web/ActivityForm.tsx`, `web/ThisWeek.tsx`, `web/Settings.tsx`, `docs/progress.md`
+- Modify: `convex/coach.ts`, `convex/weekFixtures.ts`, `convex/schema.ts`, `convex/activities.ts`, `convex/weekly.ts`, `convex/coachTurns.ts`, `convex/domain/outcomes.ts`, `convex/planDeclines.ts`, `convex/proposals.ts`, `convex/planChanges.ts`, `convex/coachingFacts.ts`, `convex/records.ts`, `web/ActivityForm.tsx`, `web/ThisWeek.tsx`, `web/Settings.tsx`, `docs/architecture.md`
 - Test: `convex/activities.test.ts`, `convex/weekly.test.ts`, `web/ActivityForm.test.tsx`, `web/ThisWeek.test.tsx`
 
 **Interfaces:**
@@ -195,12 +195,12 @@ expect(JSON.stringify(coachWeek)).not.toContain("private lunch note");
 ```
 
 - [ ] **Step 2: Verify red.** Run `npm test -- convex/activities.test.ts convex/weekly.test.ts web/ActivityForm.test.tsx web/ThisWeek.test.tsx`. Expect date rejection and missing action totals.
-- [ ] **Step 3: Implement.** Date the strength session Dec 15 and the walk Dec 16 in the fixture. Use Dec 17–18 for the interior range. Require valid nonfuture local dates or a nonfuture ISO week. Use the week index for paginated history and projections. Include undated entries only for complete weeks, disclosing excluded unknown dates in partial comparisons. Preserve the 84-date bound, empty rows and full-week plan statuses. Count original plans, assigned actions or logs as recorded. Reserve day counts and duration metrics for movement. Keep the single-outing date clarification independent of explicitly weekly reports. Project only allowed fields to Coach. Keep notes editable in Week. Use `actionWeek` on edits, refusals and links. Update [counting rules](../../progress.md) in this task.
+- [ ] **Step 3: Implement.** Date the strength session Dec 15 and the walk Dec 16 in the fixture. Use Dec 17–18 for the interior range. Require valid nonfuture local dates or a nonfuture ISO week. Use the week index for paginated history and projections. Include undated entries only for complete weeks, disclosing excluded unknown dates in partial comparisons. Preserve the 84-date bound, empty rows and full-week plan statuses. Count original plans, assigned actions or logs as recorded. Reserve day counts and duration metrics for movement. Keep the single-outing date clarification independent of explicitly weekly reports. Project only allowed fields to Coach. Keep notes editable in Week. Use `actionWeek` on edits, refusals and links. Update [counting rules](../../architecture.md#how-progress-is-counted) in this task.
 - [ ] **Step 4: Verify green.** Run `npm test -- convex/activities.test.ts convex/weekly.test.ts web/ActivityForm.test.tsx web/ThisWeek.test.tsx`. Expect all selected tests to pass.
 - [ ] **Step 5: Commit.**
 
 ```sh
-git add -- convex/coach.ts convex/weekFixtures.ts web/ActionFields.tsx convex/schema.ts convex/activities.ts convex/weekly.ts convex/coachTurns.ts convex/domain/outcomes.ts convex/planDeclines.ts convex/proposals.ts convex/planChanges.ts convex/coachingFacts.ts convex/records.ts web/ActivityForm.tsx web/ThisWeek.tsx web/Settings.tsx docs/progress.md convex/activities.test.ts convex/weekly.test.ts web/ActivityForm.test.tsx web/ThisWeek.test.tsx
+git add -- convex/coach.ts convex/weekFixtures.ts web/ActionFields.tsx convex/schema.ts convex/activities.ts convex/weekly.ts convex/coachTurns.ts convex/domain/outcomes.ts convex/planDeclines.ts convex/proposals.ts convex/planChanges.ts convex/coachingFacts.ts convex/records.ts web/ActivityForm.tsx web/ThisWeek.tsx web/Settings.tsx docs/architecture.md convex/activities.test.ts convex/weekly.test.ts web/ActivityForm.test.tsx web/ThisWeek.test.tsx
 git commit -m "Count weekly actions separately from physical activity totals"
 ```
 
@@ -401,7 +401,7 @@ for (const view of [coachStrength, weekStrength]) {
 ```
 
 - [ ] **Step 2: Verify red.** Run `npm test -- convex/coach.test.ts web/Coach.test.tsx scripts/prompt-evals.test.mts scripts/acceptance-staging.test.mts`. Expect nonmovement draft or weekly report rejected.
-- [ ] **Step 3: Implement.** Use the same schemas in the SDK and turn validators. Resolve plan IDs and versions server-side. Remove the single `goal` profile topic, load focused goals on request and route goal creation through approval. Retain `beginCoachWork`, date clarification for unclear single outings and read-only status turns. Reuse the Week editor for corrections and deletion from Coach, keeping private notes out of messages. Adapt the resumable-intake case to approve and verify the exact goal. Keep the six-turn assertion. Add the approved goal to the private fixture snapshot and purge counts. Register `readGoals` with `noInput`. Keep existing hosted date, route, receipt and draft-before-save checks strict. Exercise undated receipts locally. Distinguish a status read from an explicit correction of a mistaken premise in [the pilot case](../../evals.md#short-cases). Preserve both expectations. Update App behavior in the prompt.
+- [ ] **Step 3: Implement.** Use the same schemas in the SDK and turn validators. Resolve plan IDs and versions server-side. Remove the single `goal` profile topic, load focused goals on request and route goal creation through approval. Retain `beginCoachWork`, date clarification for unclear single outings and read-only status turns. Reuse the Week editor for corrections and deletion from Coach, keeping private notes out of messages. Adapt the resumable-intake case to approve and verify the exact goal. Keep the six-turn assertion. Add the approved goal to the private fixture snapshot and purge counts. Register `readGoals` with `noInput`. Keep existing hosted date, route, receipt and draft-before-save checks strict. Exercise undated receipts locally. Distinguish a status read from an explicit correction of a mistaken premise in [the pilot case](../../../scripts/prompt-record-cases.mts#L430). Preserve both expectations. Update App behavior in the prompt.
 - [ ] **Step 4: Verify green.** Run `npm test -- convex/coach.test.ts web/Coach.test.tsx scripts/prompt-evals.test.mts scripts/acceptance-staging.test.mts`. Expect all selected tests to pass. Run `npm run verify:acceptance`. Expect the staged tool disclosure and private evidence tests to pass.
 - [ ] **Step 5: Commit.**
 
@@ -540,7 +540,7 @@ git commit -m "Let people control saved coaching facts explicitly"
 
 **Interfaces:**
 
-- Consumes: `Pillar` and the [six topics](../../coaching.md#education-across-the-six-pillars), [handbook chapter locators](../../research/lifestyle-medicine-handbook.md) and [edition checks](../../research/dietary-and-physical-activity-guidelines.md).
+- Consumes: `Pillar` and the [six topics](../specs/2026-12-31-lifestyle-coaching-design.md#education-across-the-six-pillars), [handbook chapter locators](../../research/lifestyle-medicine-handbook-coaching-examples.md) and [edition checks](../../research/nutrition-and-activity-guidelines-for-weekly-plans.md).
 - Produces: `Resource = {id:string,pillar:Pillar,title:string,education:string,suggestion:string,example:string,boundary:string,sources:{title:string,edition:string,section:string,population:string,url?:string}[],reviewedOn:string|null}`. `resourcesFor(pillar:Pillar):Resource[]` and `resource(id:string):Resource|null` in `library.ts`. `KnowledgeLibrary():ReactElement` in `web/KnowledgeLibrary.tsx` and a read-only `readResource({id:string}) → Resource|null` tool.
 
 - [ ] **Step 1: Write the failing test.** Name it `opening an article sends nothing and the tool returns the same sources`. Open each approved fixture, inspect the matching tool result, and try an unknown ID and an unreviewed resource. Test the catalog with a missing edition and a missing population. Verify production content has at least one reviewed entry per pillar before accepting this task.
@@ -567,13 +567,13 @@ git commit -m "Share reviewed pillar resources between the reader and Coach"
 
 **Files:**
 
-- Modify: `prompts/coach-system.md`, `web/Coach.tsx`, `web/Consent.tsx`, `docs/coaching.md`, `docs/evals.md`
+- Modify: `prompts/coach-system.md`, `web/Coach.tsx`, `web/Consent.tsx`, `docs/edit-coaching-guidance.md`, `docs/operations/run-hosted-tests-and-verify-releases.md`
 - Test: `convex/domain/coachPrompt.test.ts`, `convex/coach.test.ts`, `web/Coach.test.tsx`
 
 **Interfaces:**
 
 - Consumes: `decodeCoachPrompt(bytes:Uint8Array):string`, `renderCoachPrompt(template:string,today:string,isoWeek:string):string`, the staged revision helpers in `newPilot` and the tools from Tasks 9–13.
-- Produces: One revision with `App behavior` and `Coaching guidance`, retaining `{{localDate}}` and `{{isoWeek}}`. Keep `Weekly check-in questions` independently editable. The review checklist lives in [the evaluation guide](../../evals.md).
+- Produces: One revision with `App behavior` and `Coaching guidance`, retaining `{{localDate}}` and `{{isoWeek}}`. Keep `Weekly check-in questions` independently editable. The review checklist lives in [the evaluation guide](../../operations/run-hosted-tests-and-verify-releases.md#review-a-coaching-change).
 
 - [ ] **Step 1: Write the failing test.** Name it `a reflection edit changes the opening question without changing the week`. Create three 20-minute walks, two fulfilled and one skipped. In `convex/domain/coachPrompt.test.ts` use `// @vitest-environment node`. Load the real template and repeat with only the first reflection instruction changed. Inspect rendered requests and identical check-in reads in memory. Render the Coach starter list and select sleep before intake. Include separate scripted routing tests for refusal of a switch from a walk to sleep, a library gap, a clinical request, withdrawal advice and immediate danger with a log request.
 
@@ -592,11 +592,11 @@ expect([dangerTools, clinicalTools, unauthorizedWrites]).toEqual([[], [], 0]);
 
 - [ ] **Step 2: Verify red.** Run `npm test -- convex/domain/coachPrompt.test.ts convex/coach.test.ts web/Coach.test.tsx`. Expect the six pillar choices to be missing.
 - [ ] **Step 3: Implement.** Replace movement-only starters, intake, safety and check-in language. Use the person’s words, ask permission before changing pillars or offering unsolicited advice and respect refusals. Explore nutrition around the preferred meal, culture, budget, time and ingredients. Ask about what worked and what the experiment taught them. Distinguish action totals, plan progress and requested population guidance. Treat satisfaction separately from importance, readiness and confidence. Refer clinical questions, omit withdrawal instructions, and give immediate danger priority without tools. Keep SDK constraints in App behavior. Validate the actual prompt under 65,536 bytes.
-- [ ] **Step 4: Verify green.** Run `npm test -- convex/domain/coachPrompt.test.ts convex/coach.test.ts web/Coach.test.tsx`. Expect all selected tests to pass. Using [the review window](../../operations/hosted-acceptance.md#review-on-the-disposable-deployment) for an authorized disposable run, have an expert compare both actual replies for the same week and check that the edited question explores what helped first. Also judge topic refusal, a chosen connection focus despite sleep 3, a response matching a cited resource, a knowledge gap, clinical referral and immediate danger. Check that five minutes alone yields no claim about meeting guidance. Record each unobserved behavior as pending. Scripted responses only verify wiring.
+- [ ] **Step 4: Verify green.** Run `npm test -- convex/domain/coachPrompt.test.ts convex/coach.test.ts web/Coach.test.tsx`. Expect all selected tests to pass. Using [the review window](../../operations/run-hosted-tests-and-verify-releases.md#review-on-the-disposable-deployment) for an authorized disposable run, have an expert compare both actual replies for the same week and check that the edited question explores what helped first. Also judge topic refusal, a chosen connection focus despite sleep 3, a response matching a cited resource, a knowledge gap, clinical referral and immediate danger. Check that five minutes alone yields no claim about meeting guidance. Record each unobserved behavior as pending. Scripted responses only verify wiring.
 - [ ] **Step 5: Commit.**
 
 ```sh
-git add -- prompts/coach-system.md web/Coach.tsx web/Consent.tsx docs/coaching.md docs/evals.md convex/domain/coachPrompt.test.ts convex/coach.test.ts web/Coach.test.tsx
+git add -- prompts/coach-system.md web/Coach.tsx web/Consent.tsx docs/edit-coaching-guidance.md docs/operations/run-hosted-tests-and-verify-releases.md convex/domain/coachPrompt.test.ts convex/coach.test.ts web/Coach.test.tsx
 git commit -m "Extend expert-editable coaching and the review rubric across all pillars"
 ```
 
@@ -613,7 +613,7 @@ git commit -m "Extend expert-editable coaching and the review rubric across all 
 - Consumes: `local`, `signInAs` and `startRecord(page:Page)` in `e2e/local/app.ts`, `scriptedFetch` and the existing local runner’s `requiredCases`.
 - Produces: Six local cases titled `lifestyle: <pillar>` using the six Task 1 keys as isolated fictional account roles. Add `lifestyle: a second session withdraws access before retry` with its own `privacy` role. Keep the pilot’s 13 hosted browser titles and 31 prompt cases separate.
 
-- [ ] **Step 1: Write the failing test.** Write the seven cases first. For each pillar start a new record, skip review, plan the [example](../../coaching.md#education-across-the-six-pillars), log one occurrence and check in. Compare the UI and actual saved projection. In the movement case log a walk before intake on a separate record, then exercise [the 45-minute week](../../evals.md#the-45-minute-week) on another. Run the two-session retry with an earlier reply echo. Assert with Playwright locators scoped to the active view.
+- [ ] **Step 1: Write the failing test.** Write the seven cases first. For each pillar start a new record, skip review, plan the [example](../specs/2026-12-31-lifestyle-coaching-design.md#education-across-the-six-pillars), log one occurrence and check in. Compare the UI and actual saved projection. In the movement case log a walk before intake on a separate record, then exercise [the 45-minute week](../../../scripts/prompt-record-cases.mts#L349) on another. Run the two-session retry with an earlier reply echo. Assert with Playwright locators scoped to the active view.
 
 ```ts
 await expect(page.getByRole("navigation").getByRole("link")).toHaveText([
