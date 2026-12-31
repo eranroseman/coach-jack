@@ -45,6 +45,18 @@ let consentVersion: number | null;
 let record: { recordId: string; timeZone: string } | null;
 let deletionStatus: "deleting" | null;
 const queries = vi.fn((name: string) => {
+  if (name === "weekly:entry")
+    return {
+      timeZone: "America/Chicago",
+      activity: {
+        ...draft.activities[0],
+        version: 1,
+        pillar: "movement",
+        entryLabel: "Entry #1",
+        id: "a",
+        week: "2026-W51",
+      },
+    };
   if (name === "goals:list") return goalState;
   if (name === "pilot:viewer") return viewer;
   if (name === "records:deletionStatus") return deletionStatus;
@@ -2238,4 +2250,39 @@ test("Coach shows the exact goal and names a replacement supporting goal before 
   expect(container.querySelector(".proposal")?.textContent).toContain(
     `Supports ${words}`,
   );
+});
+
+test("a corrected receipt shows the new details and keeps edited notes out of the next request", async () => {
+  send
+    .mockResolvedValueOnce({
+      draft: { ...draft, reads: [] },
+      text: "Review.",
+      receipts: [],
+    })
+    .mockResolvedValueOnce({ text: "Yes", receipts: [] });
+  confirm.mockResolvedValueOnce([saved]);
+  await render();
+  await submit();
+  await click("Save activity");
+  const receipt = () => container.querySelector(".chat-receipt")?.textContent;
+  expect(receipt()).toMatch(/Walk.*20 minutes/);
+  await click("Review entry");
+  const entry = container.querySelector('[aria-label="Review saved entry"]')!;
+  for (const [name, value] of Object.entries({
+    type: "Ride",
+    minutes: "15",
+    date: "2026-12-19",
+    notes: "Private note",
+  })) {
+    const field = entry.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+    field.value = value;
+    await updateView(() => {
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  await click("Save changes");
+  expect(receipt()).toMatch(/Ride.*2026-12-19.*15 minutes/);
+  expect(container.textContent).not.toContain("Private note");
+  await submit("Did that save?");
+  expect(JSON.stringify(send.mock.calls[1][0])).not.toContain("Private note");
 });

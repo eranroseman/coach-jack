@@ -15,6 +15,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { ActivityId } from "../convex/activities";
 import { api } from "../convex/_generated/api";
 import { ACTIVITY_RECEIPT_BATCH_SIZE } from "../convex/domain/activityLimits";
 import type { ProposalReceipt } from "../convex/proposals";
@@ -82,6 +83,18 @@ type ContextMessage = Request["messages"][number] & {
   reviewedTurnId?: string;
   continued?: boolean;
 };
+type ReceiptDetail = Pick<
+  Draft["activities"][number],
+  "type" | "date" | "week" | "minutes"
+>;
+function receiptDetail({
+  type,
+  date,
+  week,
+  minutes,
+}: ReceiptDetail): ReceiptDetail {
+  return { type: type.trim(), date, week, minutes };
+}
 type Conversation = {
   decisions: ReadonlyMap<string, Decision>;
   transcript: TranscriptTurn[];
@@ -89,10 +102,7 @@ type Conversation = {
   reviewSnapshotId?: string;
   receipts: (Reply["receipts"][number] & {
     turnId: string;
-    detail?: Pick<
-      Draft["activities"][number],
-      "type" | "date" | "week" | "minutes"
-    >;
+    detail?: ReceiptDetail;
   })[];
   review?: Review;
   save?: PendingSave;
@@ -198,14 +208,7 @@ function mergeResult(
         ...receipt,
         turnId: source.turnId,
         detail:
-          item && receipt.status === "saved"
-            ? {
-                type: item.type.trim(),
-                date: item.date,
-                week: item.week,
-                minutes: item.minutes,
-              }
-            : undefined,
+          item && receipt.status === "saved" ? receiptDetail(item) : undefined,
       });
       changed = true;
     }
@@ -883,6 +886,17 @@ export function useConversation(
     retryRead: read?.failed ? () => finishRead(read) : undefined,
     transcript: chat.transcript,
     receipts: chat.receipts,
+    corrected(activityId: ActivityId, updated: ReceiptDetail) {
+      const detail = receiptDetail(updated);
+      setChat((state) => ({
+        ...state,
+        receipts: state.receipts.map((receipt) =>
+          receipt.activityId === activityId && receipt.status === "saved"
+            ? { ...receipt, detail }
+            : receipt,
+        ),
+      }));
+    },
     proposal: chat.proposal?.card,
     proposalDecision: proposalTurnId ? decisionView(proposalTurnId) : undefined,
     displacedDecision(turnId: string): DecisionView | undefined {

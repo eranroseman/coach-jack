@@ -208,6 +208,7 @@ test("real SDK preserves replies and privately projects registered progress read
       ?.steps.flatMap((step) => step.tools),
   ).toEqual(
     ["readGoals", "beginCoachWork", "offer"].map((name) => ({
+      ...(name === "beginCoachWork" && { workKind: "recordUpdate" }),
       name,
       code: "ok",
       dates: [],
@@ -409,7 +410,14 @@ test("consent witness and cleanup are scoped to the registered account and captu
     {
       ordinal: 1,
       responseId: "upstream-1",
-      tools: [{ name: "beginCoachWork", code: "ok", dates: [] }],
+      tools: [
+        {
+          name: "beginCoachWork",
+          workKind: "activityReport",
+          code: "ok",
+          dates: [],
+        },
+      ],
     },
     {
       ordinal: 2,

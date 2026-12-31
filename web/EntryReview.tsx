@@ -4,7 +4,7 @@ import { formatDate } from "./formatSchedule";
 import type { CompletedActivity } from "../convex/weekly";
 import { useConvex, useMutation, useQuery } from "convex/react";
 import { api } from "../convex/_generated/api";
-import type { ActivityId } from "../convex/activities";
+import type { ActivityId, ActivityDraft } from "../convex/activities";
 import type { RecordId } from "../convex/records";
 
 export function EntryReview({
@@ -42,14 +42,17 @@ export function confirmEntryRemoval(
     `Remove ${activity.entryLabel} · ${activity.type} ${activity.date ? `on ${formatDate(activity.date)}` : `in ${activity.week}`}?${impact}`,
   );
 }
+type Corrected = (id: ActivityId, updated: ActivityDraft) => void;
 export function ReceiptEditor({
   recordId,
   activityId,
   close,
+  corrected,
 }: {
   recordId: RecordId;
   activityId: ActivityId;
   close: () => void;
+  corrected: Corrected;
 }) {
   const target = { recordId, activityId };
   const entry = useQuery(api.weekly.entry, target);
@@ -68,6 +71,7 @@ export function ReceiptEditor({
       current={entry.activity}
       timeZone={entry.timeZone}
       close={close}
+      corrected={corrected}
     />
   );
 }
@@ -76,11 +80,13 @@ function EditReceipt({
   current,
   timeZone,
   close,
+  corrected,
 }: {
   target: { recordId: RecordId; activityId: ActivityId };
   current: CompletedActivity;
   timeZone: string;
   close: () => void;
+  corrected: Corrected;
 }) {
   const [activity] = useState(current);
   const correct = useMutation(api.activities.correct);
@@ -130,6 +136,7 @@ function EditReceipt({
               expectedVersion: activity.version,
               activity: updated,
             });
+            corrected(target.activityId, updated);
             close();
           } finally {
             setBusy(false);

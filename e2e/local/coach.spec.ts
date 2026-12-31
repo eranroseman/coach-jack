@@ -64,9 +64,11 @@ local(
     const review = latest.getByRole("button", { name: "Review entry" });
     await review.click();
     const entry = page.getByRole("region", { name: "Review saved entry" });
+    await entry.getByLabel("Activity type").fill("Lentil salad");
     await entry.getByLabel("Notes (optional)").fill("private lunch note");
     await entry.getByRole("button", { name: "Save changes" }).click();
     await expect(entry).toHaveCount(0);
+    await expect(latest.locator(".chat-receipt")).toContainText("Lentil salad");
     await review.click();
     await expect(entry.getByLabel("Notes (optional)")).toHaveValue(
       "private lunch note",

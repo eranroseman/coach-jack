@@ -1679,10 +1679,31 @@ test("goal lookups and weekly drafts disclose only approved calendar fields", ()
       }),
     ).toBe(false);
   }
-  const grant = projection("beginCoachWork", { kind: "recordUpdate" });
+  const grant = projection("beginCoachWork", {
+    kind: "recordUpdate",
+    statusAnswer: "private status",
+  });
   const end = { ...projectStep(step), ordinal: 2 };
   const correction = { required: ["beginCoachWork" as const], ordered: true };
   expect(matchesRoute([grant, end], correction)).toBe(true);
+  for (const kind of ["activityReport", "private value", undefined]) {
+    const wrong = projection("beginCoachWork", {
+      kind,
+      statusAnswer: "private status",
+    });
+    expect(matchesRoute([wrong, end], correction)).toBe(false);
+    expect(wrong.tools).toEqual([
+      {
+        name: "beginCoachWork",
+        code: "ok",
+        dates: [],
+        ...(kind === "activityReport" && { workKind: kind }),
+      },
+    ]);
+  }
+  expect(grant.tools).toEqual([
+    { name: "beginCoachWork", code: "ok", dates: [], workKind: "recordUpdate" },
+  ]);
   expect(matchesRoute([grant, end], { required: [] })).toBe(false);
   expect(matchesRoute([grant, offer, end], correction)).toBe(false);
 });

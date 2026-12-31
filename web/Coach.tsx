@@ -417,6 +417,7 @@ function Conversation({
           key={editing}
           recordId={recordId}
           activityId={editing}
+          corrected={chat.corrected}
           close={() => setEditing(undefined)}
         />
       )}

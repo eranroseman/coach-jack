@@ -10,6 +10,7 @@ export type ProgressRange = Infer<typeof progressFields>;
 
 type InputFields = Record<string, unknown>;
 type DisclosedInput = {
+  workKind?: "activityReport" | "recordUpdate";
   week?: string;
   dates: string[];
   progress?: ProgressRange;
@@ -83,7 +84,12 @@ function projectOffer(input: InputFields): DisclosedInput {
 
 const noInput = (): DisclosedInput => ({ dates: [] });
 const inputPolicy = {
-  beginCoachWork: noInput,
+  beginCoachWork: ({ kind }: InputFields): DisclosedInput => ({
+    dates: [],
+    ...((kind === "activityReport" || kind === "recordUpdate") && {
+      workKind: kind,
+    }),
+  }),
   eligibleReminders: noInput,
   postponeReminder: noInput,
   readWeek: projectWeekRead,
@@ -138,6 +144,9 @@ export const projectedStep = v.object({
         ...names.map((name) => v.literal(name)),
       ),
       code: v.union(v.literal("ok"), v.literal("error"), v.literal("missing")),
+      workKind: v.optional(
+        v.union(v.literal("recordUpdate"), v.literal("activityReport")),
+      ),
       week: v.optional(v.string()),
       dates: v.array(v.string()),
       progress: v.optional(progressFields),

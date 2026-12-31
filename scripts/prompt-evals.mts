@@ -407,6 +407,7 @@ export function matchesRoute(steps: ProjectedStep[], route: Route) {
       calls.length === 1 &&
       steps[0].finish === "tool-calls" &&
       steps[0].tools[0]?.name === "beginCoachWork" &&
+      steps[0].tools[0].workKind === "recordUpdate" &&
       steps[1].finish === "stop"
     );
   const gate = calls.findIndex((tool) => tool.name === "beginCoachWork");
