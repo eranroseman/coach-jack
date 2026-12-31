@@ -98,12 +98,15 @@ test("a fallback linked under an old condition needs follow-up", () => {
   expect(needsFollowUp(outcome)).toBe(true);
 });
 
-async function plannedWeek(date: string | null = asOf) {
+async function plannedWeek(
+  date: string | null = asOf,
+  overrides: Partial<PlannedDraft> = {},
+) {
   vi.useFakeTimers();
   onTestFinished(() => {
     vi.useRealTimers();
   });
-  vi.setSystemTime(new Date("2026-12-20T13:00:00Z"));
+  vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
   const { alice } = await newPilot();
   const recordId = await startFixtureRecord(alice);
   const turn = { recordId, conversationId: "weekly", turnId: "" };
@@ -135,6 +138,7 @@ async function plannedWeek(date: string | null = asOf) {
     schedule: "Morning",
     localTime: "09:00",
     fallback: { condition: "rain", type: "Indoor walk", minutes: 10 },
+    ...overrides,
   };
   await accept({ kind: "createWeek", week, activities: [original] });
   const details = (which = week) =>
@@ -353,6 +357,55 @@ test("logging a planned attempt cannot count an unconfirmed fallback", async () 
   ).rejects.toThrow("PLAN_MATCH_UNAVAILABLE");
   expect((await details()).totalActivities).toBe(0);
   expect(await eligible()).toHaveLength(1);
+});
+
+test("five minutes is partial for an attempt and fulfills an agreed fallback", async () => {
+  const targets = {
+    minutes: 30,
+    fallback: { condition: "rain", type: "Indoor walk", minutes: 5 },
+  };
+  const attemptFixture = await plannedWeek(asOf, targets);
+  await attemptFixture.alice.mutation(api.activities.log, {
+    recordId: attemptFixture.recordId,
+    plannedId: attemptFixture.plannedId,
+    requirePlannedMatch: true,
+    activity: { type: "Walk", minutes: 5, date: asOf },
+    submissionId: "short-attempt",
+  });
+  const attemptWeek = await attemptFixture.details();
+  const attempt = attemptWeek.planned[0].outcome;
+
+  const fallbackFixture = await plannedWeek(asOf, targets);
+  const { recordId, plannedId, accept, details } = fallbackFixture;
+  const { activityId } = await fallbackFixture.alice.mutation(
+    api.activities.log,
+    {
+      recordId,
+      activity: {
+        type: "Indoor walk",
+        minutes: 5,
+        intensity: "light",
+        date: asOf,
+      },
+      submissionId: "short-fallback",
+    },
+  );
+  const unconfirmed = (await details()).planned[0].outcome;
+  await accept({
+    kind: "linkActivity",
+    plannedId,
+    activityId,
+    basis: "fallback",
+  });
+  const fallbackWeek = await details();
+  const confirmed = fallbackWeek.planned[0].outcome;
+
+  expect([attempt.status, unconfirmed.status, confirmed.status]).toEqual([
+    "partial",
+    "unknown",
+    "fulfilled",
+  ]);
+  expect([attemptWeek.knownMinutes, fallbackWeek.knownMinutes]).toEqual([5, 5]);
 });
 
 test("correcting an attempt to a fallback restores follow-up until confirmed", async () => {

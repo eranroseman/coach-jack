@@ -3,6 +3,7 @@ import type { ActivityDraft, ActivityId } from "../activities";
 import type { Id } from "../_generated/dataModel";
 import type { linkDecision } from "../schema";
 import { plannedFields } from "../schema";
+import type { Criteria, Report } from "./actions";
 import { validateLocalDate } from "./calendar";
 
 export const plannedDraftValidator = v.object(plannedFields);
@@ -20,12 +21,7 @@ export type Outcome = {
 
 export function validatePlannedDraft(draft: PlannedDraft): PlannedDraft {
   const { type, intensity, minutes, date, localTime, fallback } = draft;
-  if (
-    !type.trim() ||
-    !intensity.trim() ||
-    !Number.isSafeInteger(minutes) ||
-    minutes <= 0
-  ) {
+  if (!type.trim() || !intensity.trim() || !positiveInteger(minutes)) {
     throw new ConvexError("INVALID_PLANNED_ACTIVITY");
   }
   if (
@@ -38,13 +34,16 @@ export function validatePlannedDraft(draft: PlannedDraft): PlannedDraft {
     fallback &&
     (!fallback.condition.trim() ||
       !fallback.type.trim() ||
-      !Number.isSafeInteger(fallback.minutes) ||
-      fallback.minutes <= 0)
+      !positiveInteger(fallback.minutes))
   ) {
     throw new ConvexError("INVALID_FALLBACK");
   }
   if (date !== null) validateLocalDate(date);
   return draft;
+}
+
+function positiveInteger(value: number): boolean {
+  return Number.isSafeInteger(value) && value > 0;
 }
 
 function comparisonValue(value: string) {
@@ -66,6 +65,49 @@ export function substitutionFingerprint(activity: CompletedFacts): string {
       : comparisonValue(activity.intensity),
     activity.start ?? null,
   ]);
+}
+
+export function assessCriteria(
+  goal: Criteria,
+  actual: Report,
+): Outcome["status"] {
+  if (goal.kind === "done") return "fulfilled";
+
+  if (goal.kind === "minutes") {
+    if (!positiveInteger(goal.minutes))
+      throw new ConvexError("INVALID_CRITERIA");
+    if (actual.minutes === null || actual.minutes === undefined)
+      return "unknown";
+
+    const matchingIntensity =
+      goal.intensity === undefined ||
+      actual.intensity === undefined ||
+      comparisonValue(actual.intensity) === comparisonValue(goal.intensity);
+    return matchingIntensity && actual.minutes >= goal.minutes
+      ? "fulfilled"
+      : "partial";
+  }
+
+  if (!positiveInteger(goal.sets) || !positiveInteger(goal.reps)) {
+    throw new ConvexError("INVALID_CRITERIA");
+  }
+  if (actual.repsBySet === undefined) return "unknown";
+
+  let qualifyingSets = 0;
+  let unknownSets = 0;
+  for (const reps of actual.repsBySet) {
+    if (reps === null) {
+      unknownSets++;
+    } else {
+      if (!Number.isSafeInteger(reps) || reps < 0) {
+        throw new ConvexError("INVALID_REPORTED_REPS");
+      }
+      if (reps >= goal.reps) qualifyingSets++;
+    }
+  }
+  if (qualifyingSets >= goal.sets) return "fulfilled";
+  if (qualifyingSets + unknownSets >= goal.sets) return "unknown";
+  return "partial";
 }
 
 export function assessOutcome(
@@ -97,15 +139,18 @@ export function assessOutcome(
     link.condition !== planned.fallback?.condition
   )
     return incompatible;
-  if (completed.minutes === null)
-    return { status: "unknown", reason: "untimed_attempt", activityId };
-
-  const matchingIntensity =
-    link.basis === "fallback" ||
-    completed.intensity === undefined ||
-    comparisonValue(completed.intensity) === comparisonValue(planned.intensity);
-  const qualifies = matchingIntensity && completed.minutes >= target.minutes;
-  return { status: qualifies ? "fulfilled" : "partial", activityId };
+  const status = assessCriteria(
+    {
+      kind: "minutes",
+      minutes: target.minutes,
+      intensity: link.basis === "fallback" ? undefined : planned.intensity,
+    },
+    completed,
+  );
+  if (status === "unknown") {
+    return { status, reason: "untimed_attempt", activityId };
+  }
+  return { status, activityId };
 }
 
 export function needsFollowUp(outcome: Outcome): boolean {
