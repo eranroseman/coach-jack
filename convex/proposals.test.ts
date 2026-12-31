@@ -1888,6 +1888,7 @@ test("both writers check every goal and approval rechecks its availability", asy
 
 test("replacing one pair preserves sibling matches in both directions", async () => {
   const {
+    t,
     alice,
     recordId,
     offer,
@@ -1898,7 +1899,10 @@ test("replacing one pair preserves sibling matches in both directions", async ()
     walkId,
     indoorId,
   } = await setup();
+  const plan = () =>
+    t.run(({ db }) => db.get("plannedActivities", link.plannedId));
   await respond(await offer(link));
+  expect((await plan())?.version).toBe(2);
   await advance("append");
   await respond(await offer({ ...link, activityId: walkId }, "append"));
   const matched = async (activityId: typeof walkId) =>
@@ -1919,6 +1923,7 @@ test("replacing one pair preserves sibling matches in both directions", async ()
       "replace",
     ),
   );
+  expect((await plan())?.version).toBe(4);
   expect(await matched(link.activityId)).toEqual([]);
   expect(await matched(walkId)).toHaveLength(2);
   expect(await matched(indoorId)).toHaveLength(2);
@@ -1931,6 +1936,7 @@ test("replacing one pair preserves sibling matches in both directions", async ()
     "unlink",
   );
   await respond(unlink, "accept", "unlinkActivity");
+  expect((await plan())?.version).toBe(5);
   expect(await matched(walkId)).toHaveLength(1);
   expect(await matched(indoorId)).toHaveLength(2);
 });

@@ -969,15 +969,32 @@ test("batch matches are checked per pair before saving any row", async () => {
   );
   const saved = await save([match]);
   expect(saved).toHaveLength(2);
-  await t.run(({ db }) =>
-    db.patch("plannedActivities", fridayId, { version: 2 }),
-  );
+  const plan = () => t.run(({ db }) => db.get("plannedActivities", fridayId));
+  expect((await plan())?.version).toBe(2);
   expect(await save([match])).toEqual(saved);
+  expect((await plan())?.version).toBe(2);
+  const edit = {
+    recordId,
+    activityId: saved[0].activityId,
+    expectedVersion: 1,
+  };
+  await alice.mutation(api.activities.correct, {
+    ...edit,
+    activity: { ...activity, notes: "Private" },
+  });
+  expect((await plan())?.version).toBe(2);
+  await alice.mutation(api.activities.correct, {
+    ...edit,
+    expectedVersion: 2,
+    activity: { ...activity, minutes: 10 },
+  });
+  expect((await plan())?.version).toBe(3);
   await expect(save([])).rejects.toThrow("SUBMISSION_MISMATCH");
   const removed = await alice.mutation(
     api.activities.remove,
     await reviewRemoval(alice, { recordId, activityId: saved[1].activityId }),
   );
+  expect((await plan())?.version).toBe(4);
   expect(await save([match])).toEqual([saved[0], removed]);
   await expect(
     alice.mutation(api.activities.logBatch, {

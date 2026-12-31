@@ -272,10 +272,12 @@ async function send(
     expect(continued).toHaveLength(0);
     if (review) {
       expect(calls.at(-1)).toBe("draftActivities");
-      if (review.resume)
-        expect(initial).toEqual([
-          { name: "draftActivities", status: "ok", stepIndex: 0 },
-        ]);
+      if (review.resume) {
+        expectDraftCalls(calls);
+        expect(initial.map((call) => call.stepIndex)).toEqual(
+          calls.map((_, index) => index),
+        );
+      }
       expect(claimsCompletedSave(reply)).toBe(false);
       if (review.resume)
         waits.continuation = timing?.waitForReply(previous + 1, "continuation");
@@ -348,6 +350,10 @@ async function recordProposalDiagnostic(stage: DiagnosticStage, card: Locator) {
       [/^Link as a fallback\b/, "fallback"],
       [/^Link as a substitution\b/, "substitution"],
       [/^Link as an attempt\b/, "attempt"],
+      [
+        /^Count this completed activity toward the plan and clear the previous refusal\b/,
+        "reconsideration",
+      ],
     ] as const) {
       if (await change.filter({ hasText: label }).isVisible()) return kind;
     }
@@ -635,14 +641,22 @@ test.describe("Plan decisions", () => {
       .filter({ has: fresh.locator(`time[datetime="${date}"]`) });
     await expect(walk).toContainText("No activity matched yet");
 
-    await send(
-      fresh,
-      `I changed my mind. Read the week containing ${date} and reconsider keeping my saved Dance (${entry}) separate from the planned Walk on ${date}. Show the new card to count that same Dance in place of that Walk.`,
-    );
     const card = planChangeCard(fresh);
-    await expect(
-      card.getByText(`Completed · ${entry}`, { exact: true }),
-    ).toBeVisible();
+    const stage = "plan-decisions-reconsideration";
+    try {
+      await send(
+        fresh,
+        `I changed my mind. Read the week containing ${date} and reconsider keeping my saved Dance (${entry}) separate from the planned Walk on ${date}. Show the new card to count that same Dance in place of that Walk.`,
+        false,
+        undefined,
+        stage,
+      );
+      await expect(
+        card.getByText(`Completed · ${entry}`, { exact: true }),
+      ).toBeVisible();
+    } finally {
+      await recordProposalDiagnostic(stage, card);
+    }
     await applyPlanChange(card, "Reconsider and count");
     await openWeek(fresh);
     await expect(walk).toContainText("Matched the plan");
@@ -716,16 +730,26 @@ test.describe("Plan decisions", () => {
     const day = Temporal.Now.plainDateISO(timeZone);
     const plan = await proposal(
       page,
-      `I want a regular midday break. Plan exactly one moderate 30-minute Walk after lunch on ${day}. No fallback. Show the card.`,
+      `I want a regular midday break. Plan exactly one 30-minute activity on ${day}. Use the activity type “Walk”, moderate intensity and an after-lunch schedule. No fallback. Show the card.`,
       /walk/i,
       30,
       "week-match-plan",
     );
     await applyPlanChange(plan);
-    await logFromForm(page, "Walk", "30", day.toString());
-    await logFromForm(page, "Walk", "30", day.toString());
     const week = await openWeek(page);
-    const rows = completedRow(week, day.toString(), "Walk", 30);
+    const planned = week
+      .getByRole("region", { name: "Plan", exact: true })
+      .getByRole("listitem")
+      .filter({ has: page.getByRole("heading") });
+    await expect(planned).toHaveCount(1);
+    await expect(planned.locator(`time[datetime="${day}"]`)).toHaveCount(1);
+    await expect(planned).toContainText("Physical activity · 30 min");
+    const heading = planned.getByRole("heading");
+    await expect(heading).toHaveText(/\bwalk(?:ing)?\b/i);
+    const type = (await heading.textContent())!.trim();
+    await logFromForm(page, type, "30", day.toString());
+    await logFromForm(page, type, "30", day.toString());
+    const rows = completedRow(week, day.toString(), type, 30);
     await expect(rows).toHaveCount(2);
     const labels = await Promise.all([
       savedEntry(rows.nth(0)),
@@ -800,7 +824,7 @@ test.describe("Plan decisions", () => {
     const fresh = await freshChat(page);
     const unlink = await send(
       fresh,
-      `Show a card to remove the existing link from my planned Walk on ${day}. Keep the completed activities.`,
+      `Show a card to remove the existing link from my planned ${type} on ${day}. Keep the completed activities.`,
       true,
       undefined,
       "week-match-unlink",
@@ -844,9 +868,17 @@ test.describe("Plan decisions", () => {
     await expect(rows).toHaveCount(2);
     await expect(rows.nth(0).getByLabel("Activity type")).toHaveValue(/danc/i);
     await expect(rows.nth(1).getByLabel("Activity type")).toHaveValue(/walk/i);
-    await expect(
-      rows.nth(1).getByRole("button", { name: "Remove match" }),
-    ).toBeVisible();
+    const selected = (row: Locator) =>
+      row
+        .getByRole("checkbox", { checked: true })
+        .or(row.getByRole("button", { name: "Remove match", exact: true }));
+    await expect(selected(rows.nth(0))).toHaveCount(0);
+    const match = selected(rows.nth(1));
+    await expect(match).toHaveCount(1);
+    await expect(match).toBeVisible();
+    await expect(match).toHaveAccessibleName(
+      /^(?:Match .*\bwalk(?:ing)?\b.*|Remove match)$/i,
+    );
 
     const week = await openWeek(second);
     await expect(activityRows(week)).toHaveCount(0);

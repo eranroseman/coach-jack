@@ -119,7 +119,11 @@ const change = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("unskipActivity"), plannedId }),
   z.object({ kind: z.literal("unlinkActivity"), plannedId, activityId }),
   z.object({
-    kind: z.literal("reconsiderSubstitution"),
+    kind: z
+      .literal("reconsiderSubstitution")
+      .describe(
+        "For an explicit request to revisit a declined pair, use this change with the exact IDs from readWeek.declinedSubstitutions.",
+      ),
     plannedId,
     activityId,
   }),
@@ -131,7 +135,7 @@ const change = z.discriminatedUnion("kind", [
     basis: z
       .enum(["attempt", "fallback", "substitution", "shared"])
       .describe(
-        "For a clear request to link a specific pair, offer the confirmation card now. Use substitution only when explicitly requested.",
+        "For a clear request to link a pair without a refusal, offer the confirmation card now. Use substitution only when explicitly requested.",
       ),
     replaceActivityId: text.optional(),
   }),

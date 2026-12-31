@@ -1940,6 +1940,79 @@ test.each(["same", "conflict", "duplicate", "multiple", "mismatch"])(
   },
 );
 
+test("a Week link invalidates the entire reviewed Coach batch until a fresh review", async () => {
+  const { t, turn, send, alice, aliceId } = await setup();
+  const { recordId } = turn;
+  const { fridayId } = await seedWeek45(t, recordId);
+  const date = "2026-12-18";
+  const draft = async (scope: typeof turn) => {
+    script(
+      summary,
+      {
+        name: log.name,
+        args: {
+          activities: [
+            { type: "Dance", date, minutes: 15 },
+            { ...walk, date, minutes: 10, plannedIds: [fridayId] },
+          ],
+        },
+      },
+      "Review.",
+    );
+    const reply = await send(
+      "Draft Friday’s dance and my planned walk attempt.",
+      scope,
+    );
+    return { ...scope, activities: reply.draft!.activities };
+  };
+  const pending = await draft(turn);
+  expect(pending.activities[1].matches).toMatchObject([
+    { plannedId: fridayId, version: 1 },
+  ]);
+  const second = t.withIdentity({ subject: aliceId });
+  const saved = await second.mutation(api.activities.log, {
+    recordId,
+    submissionId: "week-tab",
+    plannedId: fridayId,
+    requirePlannedMatch: true,
+    activity: { ...walk, date, minutes: 30 },
+  });
+  const read = () =>
+    second.query(api.weekly.get, { ...summary.args, asOf: walk.date });
+  const receipts = () =>
+    t.run(({ db }) =>
+      db
+        .query("activityReceipts")
+        .withIndex("by_record_submission", (q) => q.eq("recordId", recordId))
+        .collect(),
+    );
+  const before = await read();
+  const priorReceipts = await receipts();
+  expect(before.planned.find((item) => item.id === fridayId)?.outcome).toEqual({
+    status: "fulfilled",
+    activityId: saved.activityId,
+  });
+  const confirm = api.coachTurns.confirmActivities;
+  await expect(alice.mutation(confirm, pending)).rejects.toMatchObject({
+    data: { code: "MATCH_CHANGED", index: 1 },
+  });
+  expect(await read()).toEqual(before);
+  expect(await receipts()).toEqual(priorReceipts);
+
+  const fresh = await draft({ ...turn, turnId: "fresh" });
+  expect(fresh.activities[1].matches).toMatchObject([
+    { plannedId: fridayId, version: 2 },
+  ]);
+  const result = await alice.mutation(confirm, fresh);
+  expect(result).toHaveLength(2);
+  expect(await alice.mutation(confirm, fresh)).toEqual(result);
+  const links = await t.run((ctx) => forPlan(ctx, recordId, fridayId));
+  expect(links.map((link) => link.activityId)).toEqual([
+    saved.activityId,
+    result[1].activityId,
+  ]);
+});
+
 test("an explicitly named planned attempt links on review confirmation", async () => {
   const { t, turn, send, alice } = await setup();
   const { fridayId } = await seedWeek45(t, turn.recordId);

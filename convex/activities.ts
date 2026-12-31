@@ -8,7 +8,12 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { sameActivityType, type PlannedId } from "./domain/outcomes";
-import { forEntry, checkMatches, type Match } from "./actionMatches";
+import {
+  advanceMatchVersion,
+  forEntry,
+  checkMatches,
+  type Match,
+} from "./actionMatches";
 import { bumpWeeks, completedIn, weekVersion } from "./weekly";
 import {
   localDateAt,
@@ -340,10 +345,13 @@ export async function saveBatch(
   const today = localDateAt(Date.now(), record.timeZone);
   const weeks: string[] = [];
   const prepared = [];
+  const linkedPlans = new Map<PlannedId, number>();
   for (const [i, item] of normalized.entries()) {
     checkActivityDate(item, today);
     const { matches, ...activity } = item;
     const checked = await checkMatches(ctx, recordId, item, i);
+    for (const match of matches)
+      linkedPlans.set(match.plannedId, match.version);
     if (single?.plannedId) {
       const planned = await ctx.db.get("plannedActivities", single.plannedId);
       if (planned?.recordId !== recordId)
@@ -358,6 +366,7 @@ export async function saveBatch(
       )
         throw new ConvexError("PLAN_MATCH_UNAVAILABLE");
       if (compatible) {
+        linkedPlans.set(planned._id, planned.version);
         checked.links.push({
           plannedId: planned._id,
           decision: { basis: "attempt" },
@@ -368,6 +377,9 @@ export async function saveBatch(
     weeks.push(item.week, ...checked.weeks);
     prepared.push({ activity, links: checked.links });
   }
+  // Several occurrences may share a plan and its original review version.
+  for (const [id, version] of linkedPlans)
+    await advanceMatchVersion(ctx, id, version);
   const receipts: ActivityReceipt[] = [];
   for (const [i, { activity, links }] of prepared.entries()) {
     if (i) record = await requireActiveRecord(ctx, recordId, "STALE_RECORD");
@@ -474,6 +486,7 @@ async function activityChanged(
       throw new ConvexError("INVALID_PLANNED_ACTIVITY");
     weeks.push(planned.originalWeek, planned.effectiveWeek);
     if (!newWeek) await ctx.db.delete("activityLinks", link._id);
+    await advanceMatchVersion(ctx, planned._id, planned.version);
   }
   await bumpWeeks(ctx, recordId, weeks);
 }

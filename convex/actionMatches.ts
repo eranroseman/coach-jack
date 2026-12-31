@@ -2,7 +2,7 @@ import { ConvexError } from "convex/values";
 import { matchFor } from "./domain/weeklyCounts";
 import type { Pillar } from "./domain/actions";
 import type { Doc } from "./_generated/dataModel";
-import type { QueryCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { ActivityId } from "./activities";
 import type { PlannedId } from "./domain/outcomes";
 import type { RecordId } from "./records";
@@ -13,6 +13,15 @@ export type Match = {
   version: number;
   decision: Link["decision"];
 };
+
+// A reviewed match covers both the agreement and the entries counting toward it.
+export function advanceMatchVersion(
+  ctx: MutationCtx,
+  plannedId: PlannedId,
+  version: number,
+) {
+  return ctx.db.patch("plannedActivities", plannedId, { version: version + 1 });
+}
 
 export function forPlan(
   ctx: QueryCtx,

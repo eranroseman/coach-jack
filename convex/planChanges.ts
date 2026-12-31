@@ -1,5 +1,5 @@
 import { startRoutine, validateRepeat, type RoutineId } from "./routines";
-import { forPlan, forPair } from "./actionMatches";
+import { advanceMatchVersion, forPlan, forPair } from "./actionMatches";
 import { ConvexError, v, type Infer } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -235,6 +235,7 @@ export async function prepare(
       sourceWeek: planned.effectiveWeek,
       apply: async (write) => {
         await write.db.delete("activityLinks", prior._id);
+        await advanceMatchVersion(write, plannedId, planned.version);
         return {};
       },
     };
@@ -319,6 +320,7 @@ export async function prepare(
           activityId,
           decision,
         });
+        await advanceMatchVersion(write, plannedId, planned.version);
         if (change.kind === "reconsiderSubstitution")
           await write.db.delete("declinedSubstitutions", change.declineId);
         return {};

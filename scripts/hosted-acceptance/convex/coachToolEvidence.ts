@@ -8,6 +8,7 @@ const failureCategory = z.enum([
   "INVALID_PLANNED_ACTIVITY",
   "INCOMPATIBLE_LINK",
   "STALE_ACTIVITY_LINK",
+  "STALE_SUBSTITUTION_DECLINE",
   "SUBSTITUTION_DECLINED",
 ]);
 const failures = new WeakMap<object, z.infer<typeof failureCategory>>();
