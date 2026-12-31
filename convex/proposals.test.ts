@@ -238,6 +238,26 @@ test("only the current turn can offer a change", async () => {
   await expect(respond(current)).resolves.toMatchObject({ state: "declined" });
 });
 
+test("a duplicate running send recovers without another grant", async () => {
+  const { alice, advance, turn, offer, link } = await setup();
+  const proposal = await offer(link);
+  await alice.mutation(internal.coachTurns.finish, { ...turn, failed: false });
+  await alice.mutation(internal.coachTurns.reserve, {
+    ...turn,
+    turnId: "second",
+    sequence: 2,
+    consentVersion: 1,
+  });
+  await expect(advance("second")).resolves.toEqual({
+    state: "running",
+    result: { receipts: [], preservesReview: true },
+  });
+  await expect(offer(link, "second")).rejects.toThrow("STALE_TURN");
+  await expect(
+    alice.query(api.coachTurns.receipt, turn),
+  ).resolves.toMatchObject({ proposal });
+});
+
 test("a delayed message cannot displace a newer turn or retire its proposal", async () => {
   const { alice, turn, offer, link, respond } = await setup();
   const latest = { ...turn, turnId: "third" };
@@ -423,22 +443,21 @@ test("renewal keeps an offer until the next authorized turn in its conversation"
     await expect(
       alice.mutation(internal.coachTurns.grantWork, freshTurn),
     ).resolves.toBeNull();
-    await expect(respond(proposal)).resolves.toMatchObject({
-      state: "retired",
-    });
+    const afterGrant = { ...before, revision: before.revision + 1 };
+    await expect(preview()).resolves.toEqual(afterGrant);
     await expect(
       alice.mutation(internal.coachTurns.reserve, fresh),
     ).resolves.toEqual({
       state: "running",
       result: { receipts: [] },
     });
+    await expect(respond(proposal)).resolves.toMatchObject({
+      state: "retired",
+    });
     await expect(
       alice.mutation(internal.coachTurns.grantWork, freshTurn),
     ).rejects.toThrow("TURN_CLOSED");
-    await expect(preview()).resolves.toEqual({
-      ...before,
-      revision: before.revision + 1,
-    });
+    await expect(preview()).resolves.toEqual(afterGrant);
   } finally {
     vi.unstubAllEnvs();
   }

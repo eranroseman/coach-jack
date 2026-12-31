@@ -55,6 +55,7 @@ export function hostedDiagnostic({
   cases = [],
   browserDiagnostic,
   identityVerified = false,
+  identityMismatch,
   cleanup = "unconfirmed",
   backfill,
   closing,
@@ -63,6 +64,7 @@ export function hostedDiagnostic({
   cases?: readonly HostedCase[];
   browserDiagnostic?: BrowserDiagnostic;
   identityVerified?: boolean;
+  identityMismatch?: boolean;
   cleanup?: Cleanup;
   backfill?: string;
   closing?: string;
@@ -74,7 +76,9 @@ export function hostedDiagnostic({
     durationMs,
   }));
   const failed =
+    identityMismatch ||
     Boolean(browserDiagnostic?.failures.length) ||
+    rows.some((row) => row.status === "failed" || row.status === "timedOut") ||
     backfill === "failed" ||
     closing === "failed" ||
     cleanup === "failed";
@@ -85,13 +89,13 @@ export function hostedDiagnostic({
     closing,
     cleanup,
     outcome:
-      !identityVerified ||
+      (!identityVerified && !identityMismatch) ||
       (closing !== "passed" && closing !== "failed") ||
       cleanup === "unconfirmed"
         ? "blocked"
         : failed
           ? "failed"
-          : complete
+          : complete && !browserDiagnostic?.gaps.length
             ? "passed"
             : "blocked",
   };

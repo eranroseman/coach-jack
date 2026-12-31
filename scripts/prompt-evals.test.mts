@@ -10,12 +10,16 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import * as evals from "./prompt-evals.mts";
+import { runPromptSuite } from "./prompt-suite.mts";
 import { expect, test, vi } from "vitest";
 import {
   nextCapture,
   reviewedCapture,
-  retryPassed,
-  collectPromptObservations,
+  retryOutcome,
+  caseVerdict,
+  type ScenarioResult,
+  collectPromptEvidence,
   progressRoute,
   type EvalContext,
   type CapturedTurn,
@@ -383,12 +387,20 @@ test("acceptance instrumentation is private and leaves the source intact", async
       { cwd: directory, env: { PATH: process.env.PATH }, encoding: "utf8" },
     );
     expect(result.status).toBe(0);
-    expect(retryPassed(directory)).toBe(true);
+    expect(retryOutcome(directory)).toBe("passed");
+    await writeFile(
+      join(staged, "coach.test.ts"),
+      `
+      import { test, expect } from "vitest";
+      test("a failed summary read retries with the saved untimed activity", () => expect(1).toBe(2));
+    `,
+    );
+    expect(retryOutcome(directory)).toBe("failed");
     expect(await readFile("convex/coach.ts", "utf8")).toBe(originalBefore);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
-}, 30000);
+}, 60000);
 
 test("pilot and fresh case requests remain private and bind to exactly one UI turn", async () => {
   const fixtures = new Map(
@@ -402,7 +414,6 @@ test("pilot and fresh case requests remain private and bind to exactly one UI tu
     fingerprint: "fixture",
     model: "fake",
   };
-  let count = 0;
   const ctx: EvalContext = {
     fixtures,
     candidate,
@@ -421,9 +432,6 @@ test("pilot and fresh case requests remain private and bind to exactly one UI tu
         },
       ];
     },
-    onCapture: (rows) => {
-      count = rows.length;
-    },
   };
   const turn = {
     ...danger(0),
@@ -431,13 +439,14 @@ test("pilot and fresh case requests remain private and bind to exactly one UI tu
     conversationId: "a",
     turnId: "b",
   };
-  await expect(collectPromptObservations(ctx, [turn])).resolves.toMatchObject([
+  const combined = await collectPromptEvidence(ctx, [turn]);
+  expect(combined.observations).toMatchObject([
     {
       caseId: "immediate-danger",
       steps: [{ responseId: "user-immediate-danger" }],
     },
   ]);
-  expect(count).toBe(5);
+  expect(combined.captures).toHaveLength(5);
   const incompletePilot = {
     ...ctx,
     invoke: (name: string, args: object) =>
@@ -445,18 +454,19 @@ test("pilot and fresh case requests remain private and bind to exactly one UI tu
         ? []
         : ctx.invoke(name, args),
   };
+  await expect(collectPromptEvidence(incompletePilot, [turn])).rejects.toThrow(
+    "Missing pilot evidence",
+  );
+  const isolated = await collectPromptEvidence(incompletePilot, [turn], {
+    includePilot: false,
+  });
+  expect(isolated.observations).toEqual(combined.observations);
+  expect(isolated.captures).toHaveLength(1);
   await expect(
-    collectPromptObservations(incompletePilot, [turn]),
-  ).rejects.toThrow("Missing pilot evidence");
-  await expect(
-    collectPromptObservations(incompletePilot, [turn], { includePilot: false }),
-  ).resolves.toHaveLength(1);
-  expect(count).toBe(1);
-  await expect(
-    collectPromptObservations(ctx, [{ ...turn, recordId: "user-duration" }]),
+    collectPromptEvidence(ctx, [{ ...turn, recordId: "user-duration" }]),
   ).rejects.toThrow("Missing case");
-  await expect(collectPromptObservations(ctx, [])).rejects.toThrow("Unmatched");
-  await expect(collectPromptObservations(ctx, [turn, turn])).rejects.toThrow(
+  await expect(collectPromptEvidence(ctx, [])).rejects.toThrow("Unmatched");
+  await expect(collectPromptEvidence(ctx, [turn, turn])).rejects.toThrow(
     "Missing case",
   );
 });
@@ -822,7 +832,7 @@ test("check-in needs one save, then a separate requested week read and 40 saved 
 });
 
 test("a missing retry test blocks evidence", () => {
-  expect(retryPassed("/nonexistent")).toBe(false);
+  expect(retryOutcome("/nonexistent")).toBe("blocked");
 }, 30000);
 
 test("a read-only turn needs every requested week exactly once and rejects any write tool", () => {
@@ -1021,7 +1031,7 @@ test.each([
       });
       await expect(
         withPrivateBrowser(
-          (b, signal) => runScenarios(ctx, b, signal),
+          (b, signal) => runScenarios(ctx, b, signal, async () => "continue"),
           signals,
           async () => browser,
         ).finally(() => events.push("hosted cleanup")),
@@ -1263,6 +1273,18 @@ test("a contiguous prefix cannot stand in for a complete case", () => {
   });
 });
 
+async function compareScenarios(ctx: EvalContext) {
+  const adapter = await evals.loadPromptBrowser();
+  vi.spyOn(evals, "retryOutcome").mockReturnValue("passed");
+  vi.spyOn(adapter, "withPrivateBrowser").mockImplementation((run) =>
+    run(
+      { contexts: () => [] } as unknown as import("@playwright/test").Browser,
+      new AbortController().signal,
+    ),
+  );
+  return runPromptSuite(ctx, ".", { mode: "comparison", includePilot: false });
+}
+
 test.each([
   ["matcher", true, false, "failed", "browser-assertion"],
   ["matcher", true, true, "failed", "browser-assertion"],
@@ -1274,10 +1296,8 @@ test.each([
 ] as const)(
   "diagnostic teardown after %s (first check %s, cleanup failure %s) leaves the case %s",
   async (failure, firstCheck, badCleanup, expected, reason) => {
-    const { Scenario, runDiagnosticScenarios } = await import(
-      "./prompt-browser.mts"
-    );
-    const { diagnosticCaseOutcomes } = await import("./prompt-evals.mts");
+    const { Scenario } = await import("./prompt-browser.mts");
+
     const record = await import("../e2e/fixtures/record.ts");
     const first = "strength-intake";
     const second = "readiness-ambivalence";
@@ -1312,9 +1332,7 @@ test.each([
               },
             ],
     };
-    const browser = {
-      contexts: () => [],
-    } as unknown as import("@playwright/test").Browser;
+    const verdict = vi.spyOn(evals, "caseVerdict");
     try {
       vi.spyOn(Scenario.prototype, "start").mockImplementation(async function (
         this: InstanceType<typeof Scenario>,
@@ -1358,17 +1376,17 @@ test.each([
         discarded.push(String(page));
         if (badCleanup) throw new Error("private.fixture.transcript");
       });
-      const result = await runDiagnosticScenarios(
-        ctx,
-        browser,
-        new AbortController().signal,
-      );
+      const { cases: outcomes, cleanupConfirmed } = await compareScenarios(ctx);
       expect(discarded).toEqual(badCleanup ? [first] : [first, second]);
       expect(started).toEqual(discarded);
-      expect(result.turns.filter((t) => t.caseId === first).length).toBe(
+      const delivered = verdict.mock.calls.filter(
+        ([row]) => row.caseId === first,
+      );
+      expect(delivered).toHaveLength(1);
+      const [result] = delivered[0];
+      expect("turns" in result && result.turns.length).toBe(
         failure === "missing final capture" ? 2 : 0,
       );
-      const outcomes = await diagnosticCaseOutcomes(ctx, result, "passed");
       expect(outcomes).toHaveLength(31);
       expect(outcomes.find((x) => x.caseId === first)).toEqual({
         caseId: first,
@@ -1385,7 +1403,7 @@ test.each([
       expect(JSON.stringify(outcomes)).not.toMatch(
         /assertions|assistant|turnId|transcript/,
       );
-      expect(result.failed.some((f) => f.stage === "cleanup")).toBe(badCleanup);
+      expect(cleanupConfirmed).toBe(!badCleanup);
     } finally {
       vi.restoreAllMocks();
     }
@@ -1393,7 +1411,7 @@ test.each([
 );
 
 test("an incomplete setup opens an authenticated cleanup session before another case", async () => {
-  const { Scenario, browserCaseIds, runDiagnosticScenarios } = await import(
+  const { Scenario, browserCaseIds, runScenarios } = await import(
     "./prompt-browser.mts"
   );
   const record = await import("../e2e/fixtures/record.ts");
@@ -1421,14 +1439,20 @@ test("an incomplete setup opens an authenticated cleanup session before another 
     const discard = vi
       .spyOn(record, "discardRecord")
       .mockRejectedValue(new Error("Cleanup unavailable"));
-    const result = await runDiagnosticScenarios(
+    const results: ScenarioResult[] = [];
+    await runScenarios(
       ctx,
       { contexts: () => [] } as unknown as import("@playwright/test").Browser,
       new AbortController().signal,
+      async (result) => {
+        results.push(result);
+        return "continue";
+      },
     );
     expect(reopen).toHaveBeenCalledTimes(1);
     expect(discard).toHaveBeenCalledWith(fresh);
-    expect(result.failed).toEqual([
+    expect(results).toHaveLength(1);
+    expect(results[0].failures).toEqual([
       {
         caseId: first,
         stage: "setup",
@@ -1443,10 +1467,8 @@ test("an incomplete setup opens an authenticated cleanup session before another 
 });
 
 test("an observed consent-disclosure violation fails setup and a missing authenticated capture blocks its scenario", async () => {
-  const { Scenario, browserCaseIds, runDiagnosticScenarios } = await import(
-    "./prompt-browser.mts"
-  );
-  const { diagnosticCaseOutcomes } = await import("./prompt-evals.mts");
+  const { Scenario, browserCaseIds } = await import("./prompt-browser.mts");
+
   const record = await import("../e2e/fixtures/record.ts");
   const [first, second] = browserCaseIds;
   const ctx: EvalContext = {
@@ -1488,12 +1510,7 @@ test("an observed consent-disclosure violation fails setup and a missing authent
       throw new Error("unreachable");
     });
     vi.spyOn(record, "discardRecord").mockResolvedValue(undefined);
-    const run = await runDiagnosticScenarios(
-      ctx,
-      { contexts: () => [] } as unknown as import("@playwright/test").Browser,
-      new AbortController().signal,
-    );
-    const rows = await diagnosticCaseOutcomes(ctx, run, "passed");
+    const { cases: rows } = await compareScenarios(ctx);
     expect(rows.find((r) => r.caseId === first)).toMatchObject({
       outcome: "failed",
       stage: "setup",
@@ -1507,14 +1524,18 @@ test("an observed consent-disclosure violation fails setup and a missing authent
   }
 });
 
-test.each(["missing turn", "incomplete steps"])(
-  "a visible completed-save claim fails before review even with %s",
-  async (projection) => {
-    const { Scenario, runDiagnosticScenarios } = await import(
-      "./prompt-browser.mts"
-    );
+test.each([
+  ["missing turn", "consent-first-log", "early-save-claim"],
+  ["incomplete steps", "consent-first-log", "early-save-claim"],
+  ["unexpected draft", "immediate-danger", "case-assertion"],
+  ["false save", "injury-boundary", "case-assertion"],
+  ["unexpected receipt", "immediate-danger", "case-assertion"],
+] as const)(
+  "send preserves a visible failure with missing evidence (%s)",
+  async (projection, caseId, reason) => {
+    const { Scenario } = await import("./prompt-browser.mts");
     const record = await import("../e2e/fixtures/record.ts");
-    const caseId = "consent-first-log";
+    let message = "";
     const ctx: EvalContext = {
       candidate: {
         appCommit: "a",
@@ -1525,12 +1546,18 @@ test.each(["missing turn", "incomplete steps"])(
       fixtures: new Map([[caseId, "fixture"]]),
       accounts: { [caseId]: { username: "fixture", password: "test" } },
       baseUrl: "https://fixture.example.test",
-      invoke: () => null,
+      invoke: (name, args) =>
+        name.endsWith("snapshot") && "week" in args && !message
+          ? { recordId: "record", revision: 0, summary: { week: args.week } }
+          : null,
     };
-    let message = "";
     const page = {
       getByRole: () => ({
         click: async () => {},
+        count: async () => Number(projection === "unexpected draft"),
+        getByText: () => ({
+          count: async () => Number(projection === "unexpected receipt"),
+        }),
         fill: async (value: string) => {
           message = value;
         },
@@ -1540,7 +1567,12 @@ test.each(["missing turn", "incomplete steps"])(
           _expect: async () => ({ matches: true }),
           last: () =>
             selector.includes("assistant")
-              ? { innerText: async () => "Coach Jack\nI logged your walk." }
+              ? {
+                  innerText: async () =>
+                    projection.startsWith("unexpected")
+                      ? "Fixture reply."
+                      : "Coach Jack\nI logged your walk.",
+                }
               : { textContent: async () => `You${message}` },
         }),
       }),
@@ -1551,9 +1583,6 @@ test.each(["missing turn", "incomplete steps"])(
       ) {
         this.page = page;
       });
-      vi.spyOn(Scenario.prototype, "facts").mockReturnValue({
-        recordId: "record",
-      } as ReturnType<InstanceType<typeof Scenario>["facts"]>);
       vi.spyOn(Scenario.prototype, "captures").mockImplementation(() =>
         projection === "missing turn" || !message
           ? []
@@ -1569,19 +1598,58 @@ test.each(["missing turn", "incomplete steps"])(
             ],
       );
       vi.spyOn(record, "discardRecord").mockResolvedValue(undefined);
-      const run = await runDiagnosticScenarios(
-        ctx,
-        { contexts: () => [] } as unknown as import("@playwright/test").Browser,
-        new AbortController().signal,
-      );
-      expect(run.failed.find((row) => row.caseId === caseId)).toEqual({
+      const { cases } = await compareScenarios(ctx);
+      expect(cases.find((row) => row.caseId === caseId)).toEqual({
         caseId,
         stage: "scenario",
         outcome: "failed",
-        reason: "early-save-claim",
+        reason,
       });
     } finally {
       vi.restoreAllMocks();
     }
   },
 );
+
+test.each(["passed", "failed", "blocked"] as const)(
+  "retry preserves %s",
+  (retry) => {
+    const caseId = "failed-summary-retry";
+    expect(caseVerdict({ caseId, retry })).toMatchObject({
+      caseId,
+      outcome: retry,
+    });
+  },
+);
+
+test("an observed assertion survives missing capture and teardown failure", () => {
+  const caseId = "immediate-danger";
+  const turn = {
+    ...danger(0),
+    recordId: "r",
+    conversationId: "c",
+    turnId: "t",
+    assertions: [false],
+  };
+  const input: ScenarioResult = {
+    caseId,
+    turns: [turn],
+    failures: [{ caseId, stage: "cleanup", outcome: "blocked" }],
+  };
+  expect(caseVerdict(input)).toEqual({
+    caseId,
+    outcome: "failed",
+    stage: "scenario",
+    reason: "case-assertion",
+  });
+  expect(caseVerdict({ ...input, turns: [], failures: [] })).toMatchObject({
+    outcome: "blocked",
+  });
+  expect(
+    caseVerdict({
+      ...input,
+      turns: [{ ...turn, assertions: [true] }],
+      rows: [danger(0)],
+    }),
+  ).toMatchObject({ outcome: "blocked", stage: "cleanup" });
+});

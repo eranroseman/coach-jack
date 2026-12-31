@@ -11,6 +11,7 @@ import type { RecordId } from "../convex/records";
 import { useConversation } from "./useConversation";
 import { ActivityLogDraft } from "./ActivityLogDraft";
 import { CoachReply } from "./CoachReply";
+import { ProposalDecisionStatus } from "./ProposalDecisionStatus";
 import "./Coach.css";
 
 const ProposalCard = lazy(() =>
@@ -70,7 +71,6 @@ function Conversation({
     message: string;
     consentVersion: number;
   }>();
-  const [decidedProposal, setDecidedProposal] = useState<string>();
   const [earliestRevealed, setEarliestRevealed] = useState<number>();
   const transcriptStart = Math.min(
     earliestRevealed ?? Infinity,
@@ -215,7 +215,7 @@ function Conversation({
     receiptsByTurn.set(receipt.turnId, receipts);
   }
   const pendingProposal =
-    chat.proposal?.state === "pending" && chat.proposal.id !== decidedProposal;
+    chat.proposal?.state === "pending" && !chat.proposalDecision;
   const invalid = invalidVersion === consentVersion;
   const waitingForReply =
     latestTurn &&
@@ -274,6 +274,7 @@ function Conversation({
       <div className="conversation" role="log" aria-label="Conversation">
         {visibleTurns.map((entry, index) => {
           const previous = chat.transcript[transcriptStart + index - 1];
+          const decision = chat.displacedDecision(entry.id);
           const latest = entry.id === latestTurn?.id;
           const firstRevealed = index === 0 && earliestRevealed !== undefined;
           return (
@@ -311,6 +312,7 @@ function Conversation({
                 {entry.reply !== undefined && (
                   <CoachReply reply={entry.reply} continued={entry.continued} />
                 )}
+                {decision && <ProposalDecisionStatus decision={decision} />}
                 {receiptsByTurn
                   .get(entry.id)
                   ?.map(({ activityId, status, detail }) => (
@@ -397,9 +399,9 @@ function Conversation({
         <div ref={proposalPosition} tabIndex={-1} className="chat-proposal">
           <Suspense fallback={<p role="status">Loading proposal…</p>}>
             <ProposalCard
-              recordId={recordId}
               proposal={chat.proposal}
-              onDecision={setDecidedProposal}
+              decision={chat.proposalDecision}
+              onDecide={chat.decide}
             />
           </Suspense>
         </div>

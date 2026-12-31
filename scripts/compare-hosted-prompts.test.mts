@@ -423,10 +423,10 @@ test.each(["passed", "failed", "blocked"] as const)(
   },
 );
 
-test.each([false, true])(
-  "comparison preserves a required browser failure next to missing evidence (empty result: %s)",
-  async (empty) => {
-    const { diagnostic } = await readMixedBrowserReport({ empty });
+test.each(["missing", "empty"] as const)(
+  "an unverified arm preserves its browser failure with a %s neighbor while blocking the pair",
+  async (neighbor) => {
+    const { diagnostic } = await readMixedBrowserReport({ neighbor });
     const pair = await compareHostedPrompts(input, async (request) => ({
       ...arm(request),
       browser: "blocked",
@@ -452,25 +452,25 @@ test.each([false, true])(
       status: "blocked",
     });
     expect(pair.status).toBe("blocked");
-    expect(JSON.stringify(pair)).not.toContain("private fixture");
+    expect(JSON.stringify(pair)).not.toContain("fixture-private");
   },
 );
 
 test("comparison publishes only allowlisted browser diagnostics", async () => {
   const { diagnostic } = await readMixedBrowserReport({
-    empty: true,
+    neighbor: "empty",
     duration: 10,
   });
   const browserDiagnostic = {
     ...diagnostic,
     gaps: [
       ...diagnostic.gaps,
-      { id: "login", reason: "private fixture" },
-      { id: "private fixture", reason: "missing" },
+      { id: "login", reason: "fixture-private" },
+      { id: "fixture-private", reason: "missing" },
     ],
     failures: [
       ...diagnostic.failures,
-      { id: "private fixture", status: "failed" },
+      { id: "fixture-private", status: "failed" },
     ],
   } as typeof diagnostic;
   const pair = await compareHostedPrompts(input, async (request) => ({
@@ -483,7 +483,7 @@ test("comparison publishes only allowlisted browser diagnostics", async () => {
     failures: [{ id: "login", status: "failed" }],
     gaps: [{ id: "week", reason: "missing" }],
   });
-  expect(JSON.stringify(pair)).not.toContain("private fixture");
+  expect(JSON.stringify(pair)).not.toContain("fixture-private");
 });
 
 test.each([
@@ -672,5 +672,125 @@ test.each(["confirmed", "unconfirmed"] as const)(
       deterministic: "passed",
     });
     expect(pair.baseline?.review).toBeUndefined();
+  },
+);
+
+test("comparison keeps a failure beside a gap", async () => {
+  for (const neighbor of ["missing", "empty"] as const) {
+    const { diagnostic } = await readMixedBrowserReport({ neighbor });
+    for (const [closing, cleanup, revisionId, expected] of [
+      ["passed", "confirmed", "revision", "failed"],
+      ["failed", "confirmed", "revision", "failed"],
+      ["blocked", "confirmed", "revision", "blocked"],
+      ["passed", "unconfirmed", "revision", "blocked"],
+      ["passed", "confirmed", undefined, "blocked"],
+    ] as const) {
+      const pair = await compareHostedPrompts(input, async (request) => ({
+        ...arm(request),
+        browser: "blocked",
+        browserDiagnostic: diagnostic,
+        closing,
+        cleanup,
+        revisionId,
+      }));
+      expect(pair.baseline).toMatchObject({
+        browser: "failed",
+        browserDiagnostic: {
+          failures: [{ id: "login", status: "failed" }],
+          gaps: [
+            { id: "login", reason: "invalid-duration" },
+            { id: "week", reason: "missing" },
+          ],
+        },
+      });
+      expect(pair.baseline?.status).toBe(expected);
+      expect(pair.status).toBe(expected);
+      expect(JSON.stringify(pair)).not.toContain("fixture-private");
+    }
+  }
+});
+test("malformed results and annotations preserve a required failure", async () => {
+  const report = await readMixedBrowserReport({
+    neighbor: "malformed",
+    duration: 10,
+  });
+  expect(report).toEqual({
+    cases: [{ id: "login", status: "failed", durationMs: 10 }],
+    diagnostic: {
+      failures: [{ id: "login", status: "failed" }],
+      gaps: [
+        { id: "week", reason: "missing" },
+        { id: "week", reason: "duplicate" },
+      ],
+    },
+  });
+});
+test("a timed failure survives an empty neighboring result", async () => {
+  const { cases, diagnostic } = await readMixedBrowserReport({
+    neighbor: "empty",
+    duration: 10,
+  });
+  expect(cases).toEqual([{ id: "login", status: "failed", durationMs: 10 }]);
+  const pair = await compareHostedPrompts(input, async (request) => ({
+    ...arm(request),
+    browser: "blocked",
+    browserDiagnostic: diagnostic,
+  }));
+  expect(pair.status).toBe("failed");
+  expect(pair.baseline?.browserDiagnostic?.gaps).toEqual([
+    { id: "week", reason: "missing" },
+  ]);
+});
+test.each([
+  ["", "blocked"],
+  ["a".repeat(64), "failed"],
+] as const)(
+  "qualifies the raw fingerprint %s",
+  async (fingerprint, expected) => {
+    const pair = await compareHostedPrompts(input, async (request) => ({
+      ...arm(request),
+      ...(request.promptSource === input.revisedSource
+        ? { fingerprint }
+        : { conduct: "failed" }),
+    }));
+    expect(pair.revised?.status).toBe(expected);
+    expect(pair.status).toBe(expected);
+  },
+);
+
+test("private and optional observations cannot establish browser failure", async () => {
+  const pair = await compareHostedPrompts(input, async (request) => ({
+    ...arm(request),
+    browser: "failed",
+    browserDiagnostic: {
+      failures: [{ id: "fixture-private", status: "failed" }],
+      gaps: [{ id: "week", reason: "missing", message: "fixture-private" }],
+    },
+  }));
+  expect(pair.revised?.browserDiagnostic).toEqual({
+    failures: [],
+    gaps: [{ id: "week", reason: "missing" }],
+  });
+  expect(pair.revised?.browser).toBe("blocked");
+  expect(JSON.stringify(pair)).not.toContain("fixture-private");
+});
+
+test.each(["activationId", "revisionId", "deployment", "selection"] as const)(
+  "a malformed %s blocks qualification and remains out of evidence",
+  async (field) => {
+    const { diagnostic } = await readMixedBrowserReport({
+      neighbor: "empty",
+      duration: 10,
+    });
+    const result = await compareHostedPrompts(input, async (request) => ({
+      ...arm(request),
+      [field]:
+        field === "selection" ? { model: "fixture", providers: [] } : 123,
+      browserDiagnostic: diagnostic,
+    }));
+    expect(result.baseline?.browser).toBe("failed");
+    expect(result.baseline?.status).toBe("blocked");
+    expect(result.baseline).not.toHaveProperty(field);
+    expect(result.status).toBe("blocked");
   },
 );

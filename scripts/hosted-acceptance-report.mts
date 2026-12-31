@@ -77,17 +77,28 @@ type TestCase = {
   retries: number;
 };
 
-function* cases(suites: Suite[]): Generator<TestCase> {
+function* cases(
+  suites: Suite[],
+  titles: ReadonlySet<string>,
+): Generator<TestCase> {
+  if (!Array.isArray(suites)) return;
   for (const suite of suites) {
-    for (const spec of suite.specs) {
-      for (const test of spec.tests)
+    for (const spec of Array.isArray(suite?.specs) ? suite.specs : []) {
+      if (!titles.has(spec?.title)) continue;
+      if (!Array.isArray(spec.tests) || !spec.tests.length) {
+        yield { spec, retries: 0 };
+        continue;
+      }
+      for (const test of spec.tests) {
+        const results = Array.isArray(test?.results) ? test.results : [];
         yield {
           spec,
-          result: test.results.at(-1),
-          retries: Math.max(0, test.results.length - 1),
+          result: results.at(-1),
+          retries: Math.max(0, results.length - 1),
         };
+      }
     }
-    yield* cases(suite.suites ?? []);
+    yield* cases(suite?.suites ?? [], titles);
   }
 }
 
@@ -123,34 +134,36 @@ export function assessBrowserCases(
   cases: HostedCase[] | null;
   diagnostic: BrowserDiagnostic;
 } {
-  const titles = new Map<string, Set<GapReason>>(
-    required.map((title) => [title, new Set()]),
-  );
-  const seen = new Set<string>();
+  const titles = new Set(required);
   const results: { id: string; status: string | undefined }[] = [];
   const projected: HostedCase[] = [];
-  const failures: BrowserDiagnostic["failures"] = [];
+  const diagnostic: BrowserDiagnostic = { failures: [], gaps: [] };
+  const gapsByTitle = new Map<string, Set<GapReason>>();
   const lines: string[] = [];
   let retries = 0;
-  for (const current of cases(suites)) {
+  for (const current of cases(suites, titles)) {
     const { spec, result } = current;
     const id = spec.title;
-    const gaps = titles.get(id);
-    if (!gaps) continue;
-    if (seen.has(id)) gaps.add("duplicate");
-    seen.add(id);
+    const reasons = gapsByTitle.get(id) ?? new Set<GapReason>();
+    if (gapsByTitle.has(id)) reasons.add("duplicate");
+    gapsByTitle.set(id, reasons);
+
     const status = hostedCaseStatuses.find(
       (status) => status === result?.status,
     );
     results.push({ id, status });
     retries += current.retries;
     let durationMs: number | undefined;
-    if (status === undefined) {
-      gaps.add(result ? "invalid-status" : "missing");
+    if (!result) {
+      reasons.add("missing");
+    } else if (!status) {
+      reasons.add("invalid-status");
     } else {
-      if (isFailure(status)) failures.push({ id, status });
-      if (status === "skipped" || status === "interrupted") gaps.add(status);
-      const duration = result?.duration;
+      if (isFailure(status)) diagnostic.failures.push({ id, status });
+      if (status === "skipped" || status === "interrupted") {
+        reasons.add(status);
+      }
+      const duration = result.duration;
       if (
         typeof duration === "number" &&
         Number.isFinite(duration) &&
@@ -159,18 +172,16 @@ export function assessBrowserCases(
         durationMs = duration;
         projected.push({ id, status, durationMs });
       } else {
-        gaps.add("invalid-duration");
+        reasons.add("invalid-duration");
       }
     }
     appendCaseLines(lines, current, status, durationMs);
   }
-  const diagnostic: BrowserDiagnostic = {
-    failures,
-    gaps: [...titles].flatMap(([id, reasons]) => {
-      if (!seen.has(id)) reasons.add("missing");
-      return [...reasons].map((reason) => ({ id, reason }));
-    }),
-  };
+  for (const id of titles) {
+    for (const reason of gapsByTitle.get(id) ?? (["missing"] as const)) {
+      diagnostic.gaps.push({ id, reason });
+    }
+  }
   observeCases?.(projected, diagnostic);
   return {
     passed: requiredCasesPassed(required, results),
@@ -187,16 +198,23 @@ function appendCaseLines(
   status: string | undefined,
   durationMs: number | undefined,
 ): void {
-  const location = result?.errors?.[0]?.location;
+  const location = Array.isArray(result?.errors)
+    ? result.errors[0]?.location
+    : undefined;
   const failure =
     location &&
     Number.isInteger(location.line) &&
+    typeof spec.file === "string" &&
     /^(pilot|hosted-styles|coach|smoke)\.spec\.ts$/.test(spec.file)
       ? ` (${spec.file}:${location.line})`
       : "";
   const timing = durationMs === undefined ? "" : ` ${durationMs}ms`;
   lines.push(`${status ?? "missing"} ${spec.title}${failure}${timing}`);
-  for (const { type, description } of result?.annotations ?? []) {
+  if (!Array.isArray(result?.annotations)) return;
+  for (const annotation of result.annotations) {
+    if (!annotation || typeof annotation !== "object") continue;
+    const { type, description } = annotation;
+    if (description !== undefined && typeof description !== "string") continue;
     if (
       type === "coach-timing" &&
       spec.file === "pilot.spec.ts" &&

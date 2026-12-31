@@ -1,19 +1,8 @@
-import { useMutation } from "convex/react";
-import {
-  Fragment,
-  useCallback,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
-import { api } from "../convex/_generated/api";
+import { Fragment, useCallback, useLayoutEffect, useRef } from "react";
+import { ProposalDecisionStatus } from "./ProposalDecisionStatus";
+import type { DecisionView } from "./useConversation";
 import type { PlannedDraft } from "../convex/domain/outcomes";
-import type {
-  PlanChange,
-  ProposalReceipt,
-  ProposalView,
-} from "../convex/proposals";
-import type { RecordId } from "../convex/records";
+import type { PlanChange, ProposalView } from "../convex/proposals";
 import { formatDate, formatTime, formatWeek } from "./formatSchedule";
 
 type DetailFields = Omit<Partial<PlannedDraft>, "localTime" | "fallback"> & {
@@ -136,13 +125,6 @@ function Change({ change }: { change: PlanChange }) {
   }
 }
 
-const messages = {
-  applied: "Plan updated.",
-  declined: "Proposal declined.",
-  stale: "The facts changed. Ask Coach Jack for a fresh review.",
-  retired: "A newer message closed this proposal.",
-};
-
 function ReviewLine({
   label,
   day,
@@ -171,27 +153,30 @@ function ReviewLine({
 }
 
 type Props = {
-  recordId: RecordId;
+  decision?: DecisionView;
   proposal: ProposalView;
-  onDecision?: (proposalId: string) => void;
+  onDecide(choice: "accept" | "decline"): void;
 };
 
 export function ProposalCard(props: Props) {
   return <Card key={props.proposal.id} {...props} />;
 }
 
-function Card({ recordId, proposal, onDecision }: Props) {
-  const respond = useMutation(api.proposals.respond);
-  const [receipt, setReceipt] = useState<ProposalReceipt>();
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const submitting = useRef(false);
+function Card({ proposal, decision, onDecide }: Props) {
+  const confirmed =
+    decision &&
+    ["applied", "declined", "retired", "stale"].includes(decision.state);
+  const displayed =
+    confirmed || proposal.state === "pending"
+      ? decision
+      : { state: proposal.state };
+  const state = displayed?.state;
+  const busy = state === "saving";
   const actions = useRef<HTMLDivElement>(null);
   const status = useRef<HTMLParagraphElement>(null);
   const focusResult = useRef(false);
-  const state = receipt?.state ?? proposal.state;
   const trackActions = useCallback((element: HTMLDivElement | null) => {
-    if (!element && submitting.current) {
+    if (!element) {
       focusResult.current =
         actions.current?.contains(document.activeElement) ?? false;
     }
@@ -199,7 +184,7 @@ function Card({ recordId, proposal, onDecision }: Props) {
   }, []);
 
   useLayoutEffect(() => {
-    if (state === "pending" || !focusResult.current) return;
+    if (!focusResult.current) return;
     focusResult.current = false;
     const result = status.current;
     if (
@@ -209,37 +194,7 @@ function Card({ recordId, proposal, onDecision }: Props) {
     ) {
       result.focus();
     }
-  }, [state]);
-
-  async function decide(decision: "accept" | "decline") {
-    if (submitting.current || state !== "pending") return;
-    submitting.current = true;
-    setBusy(true);
-    setFailed(false);
-    try {
-      const { kind } = proposal.change;
-      const receipt = await respond({
-        recordId,
-        proposalId: proposal.id,
-        decision,
-        ...(decision === "accept" &&
-          (kind === "unskipActivity" ||
-            kind === "unlinkActivity" ||
-            kind === "reconsiderSubstitution") && {
-            reviewedKind: kind,
-          }),
-      });
-      focusResult.current =
-        actions.current?.contains(document.activeElement) ?? false;
-      setReceipt(receipt);
-      onDecision?.(proposal.id);
-    } catch {
-      setFailed(true);
-    } finally {
-      submitting.current = false;
-      setBusy(false);
-    }
-  }
+  });
 
   return (
     <article className="proposal" aria-label="Proposed plan change">
@@ -255,37 +210,28 @@ function Card({ recordId, proposal, onDecision }: Props) {
           ))}
       <Change change={proposal.change} />
       <p>{proposal.reason}</p>
-      {state === "pending" && (
-        <>
-          <div ref={trackActions} className="proposal-actions">
-            <button
-              className="button-primary"
-              type="button"
-              aria-disabled={busy || undefined}
-              onClick={() => void decide("accept")}
-            >
-              {proposal.change.kind === "reconsiderSubstitution"
-                ? "Reconsider and count"
-                : "Accept"}
-            </button>
-            <button
-              type="button"
-              aria-disabled={busy || undefined}
-              onClick={() => void decide("decline")}
-            >
-              Decline
-            </button>
-          </div>
-          {failed && (
-            <p role="alert">Couldn’t confirm the decision. Please try again.</p>
-          )}
-        </>
+      {(!state || busy) && (
+        <div ref={trackActions} className="proposal-actions">
+          <button
+            className="button-primary"
+            type="button"
+            aria-disabled={busy || undefined}
+            onClick={() => !busy && onDecide("accept")}
+          >
+            {proposal.change.kind === "reconsiderSubstitution"
+              ? "Reconsider and count"
+              : "Accept"}
+          </button>
+          <button
+            type="button"
+            aria-disabled={busy || undefined}
+            onClick={() => !busy && onDecide("decline")}
+          >
+            Decline
+          </button>
+        </div>
       )}
-      <p ref={status} className="action-status" role="status" tabIndex={-1}>
-        {state === "pending"
-          ? busy && "Saving proposal decision…"
-          : messages[state]}
-      </p>
+      <ProposalDecisionStatus decision={displayed} statusRef={status} />
     </article>
   );
 }

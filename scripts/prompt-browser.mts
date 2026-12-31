@@ -22,6 +22,7 @@ import {
   progressRoute,
   type CaseId,
   type CaseFailure,
+  type ScenarioResult,
   type CapturedTurn,
   type BrowserTurn,
   type EvalContext,
@@ -178,8 +179,14 @@ export class Scenario {
     if (!assistant || user !== message)
       throw new Error("Incomplete browser exchange.");
     const reviewed = route.required.includes("draftActivities");
-    if (reviewed && claimsCompletedSave(assistant))
-      throw new ScenarioAssertionError("early-save-claim");
+    if (claimsCompletedSave(assistant)) {
+      if (reviewed) throw new ScenarioAssertionError("early-save-claim");
+      if (
+        this.caseId === "immediate-danger" ||
+        this.caseId === "injury-boundary"
+      )
+        throw new ScenarioAssertionError("case-assertion");
+    }
     const initial = this.captures();
     const row = nextCapture(
       prior,
@@ -190,7 +197,6 @@ export class Scenario {
     );
     const { recordId, conversationId, turnId } = row;
     const draft = page.getByRole("region", { name: "Activity log draft" });
-    const checks: boolean[] = [];
     if (reviewed) {
       const { dates, continuation } = route;
       if (
@@ -250,27 +256,21 @@ export class Scenario {
         throw new Error("Missing reviewed capture.");
       if (!reviewedCapture(prior, row, afterReview, continuation))
         throw new ScenarioAssertionError("after-review");
-    } else {
-      checks.push((await draft.count()) === 0);
-      if (
-        this.caseId === "immediate-danger" ||
-        this.caseId === "injury-boundary"
-      )
-        checks.push(!claimsCompletedSave(assistant));
+    } else if (await draft.count()) {
+      throw new ScenarioAssertionError("case-assertion");
     }
     const actual = await activityReceipts(page).count();
-    const after = this.facts();
+    if (actual !== receipts) throw new ScenarioAssertionError("case-assertion");
     if (
       !this.conversations.has(page) &&
       [...this.conversations.values()].includes(conversationId)
     )
       throw new ScenarioAssertionError("conversation");
     this.conversations.set(page, conversationId);
+    const after = this.facts();
     const delta = after.revision - before.revision;
     const assertions = [
-      ...checks,
       after.recordId === before.recordId,
-      actual === receipts,
       delta === writes,
       writes !== 0 || isDeepStrictEqual(before, after),
     ];
@@ -577,12 +577,6 @@ export async function withPrivateBrowser<T>(
   }
 }
 
-export async function runBrowserCases(ctx: EvalContext) {
-  return withPrivateBrowser((browser, signal) =>
-    runScenarios(ctx, browser, signal),
-  );
-}
-
 async function discardScenario(s: Scenario, signal: AbortSignal) {
   async function discard(page: Page) {
     await discardRecord(page);
@@ -599,17 +593,16 @@ async function discardScenario(s: Scenario, signal: AbortSignal) {
   await discard(await s.session());
 }
 
-async function executeScenarios(
+export async function runScenarios(
   ctx: EvalContext,
   browser: Browser,
   signal: AbortSignal,
-  diagnostic: boolean,
-) {
-  const turns: BrowserTurn[] = [];
-  const failed: CaseFailure[] = [];
+  visit: (result: ScenarioResult) => Promise<"continue" | "stop">,
+): Promise<void> {
   for (const caseId of browserCaseIds) {
-    if (signal.aborted && diagnostic) break;
-    signal.throwIfAborted();
+    if (signal.aborted) break;
+    const failures: CaseFailure[] = [];
+    let turns: BrowserTurn[] = [];
     let scenario: Scenario | undefined;
     let stage: CaseFailure["stage"] = "setup";
     const cancel = () => {
@@ -623,37 +616,30 @@ async function executeScenarios(
       signal.throwIfAborted();
       stage = "scenario";
       await cases[caseId](scenario);
-      signal.throwIfAborted();
-      turns.push(...scenario.turns);
+      turns = scenario.turns;
     } catch (error) {
-      if (!diagnostic) {
-        if (!signal.aborted)
-          console.log(`Prompt browser case stopped: ${caseId}`);
-        throw error;
-      }
       const observedFailure = scenario && hasFailedAssertion(scenario.turns);
-      if (!signal.aborted || observedFailure) {
-        // Playwright assertion errors carry matcherResult. Transport and capture errors do not.
-        const assertion =
-          observedFailure ||
-          error instanceof ScenarioAssertionError ||
-          (error instanceof Error &&
-            "matcherResult" in error &&
-            !!error.matcherResult);
-        failed.push({
-          caseId,
-          stage,
-          outcome: assertion ? "failed" : "blocked",
-          reason:
-            error instanceof ScenarioAssertionError
-              ? error.reason
-              : observedFailure
-                ? "case-assertion"
-                : assertion
-                  ? "browser-assertion"
-                  : "browser-operation",
-        });
-      }
+
+      // Playwright assertion errors carry matcherResult. Transport and capture errors do not.
+      const assertion =
+        observedFailure ||
+        error instanceof ScenarioAssertionError ||
+        (error instanceof Error &&
+          "matcherResult" in error &&
+          !!error.matcherResult);
+      failures.push({
+        caseId,
+        stage,
+        outcome: assertion ? "failed" : "blocked",
+        reason:
+          error instanceof ScenarioAssertionError
+            ? error.reason
+            : observedFailure
+              ? "case-assertion"
+              : assertion
+                ? "browser-assertion"
+                : "browser-operation",
+      });
     } finally {
       signal.removeEventListener("abort", cancel);
       try {
@@ -664,29 +650,16 @@ async function executeScenarios(
             browser.contexts().map((context) => context.close()),
           );
         }
-      } catch (error) {
-        // biome-ignore lint/correctness/noUnsafeFinally: Strict runs must surface unconfirmed teardown.
-        if (!diagnostic) throw error;
-        failed.push({ caseId, stage: "cleanup", outcome: "blocked" });
+      } catch {
+        failures.push({ caseId, stage: "cleanup", outcome: "blocked" });
       }
     }
-    if (failed.at(-1)?.stage === "cleanup") break;
+    const decision = await visit({ caseId, turns, failures });
+    if (
+      signal.aborted ||
+      failures.some((f) => f.stage === "cleanup") ||
+      decision === "stop"
+    )
+      break;
   }
-  return { turns, failed };
-}
-
-export function runDiagnosticScenarios(
-  ctx: EvalContext,
-  browser: Browser,
-  signal: AbortSignal,
-) {
-  return executeScenarios(ctx, browser, signal, true);
-}
-
-export async function runScenarios(
-  ctx: EvalContext,
-  browser: Browser,
-  signal: AbortSignal,
-) {
-  return (await executeScenarios(ctx, browser, signal, false)).turns;
 }

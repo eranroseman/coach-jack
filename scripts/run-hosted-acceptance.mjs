@@ -330,8 +330,9 @@ export async function browserSmoke(
   );
   for (const line of lines) console.log(line);
   if (retries > 0) console.log(`Required browser retries ${retries}`);
-  if (result.status !== 0 || !passed)
+  if (result.status !== 0 || !passed) {
     throw new Error("Hosted browser acceptance did not pass.");
+  }
   if (collectEvidence) {
     if (cases === null)
       throw new Error("Invalid required hosted browser case result.");
@@ -585,6 +586,13 @@ async function openCandidate({
   deploy,
   operator,
 }) {
+  const {
+    validCommit,
+    validFingerprint,
+    validId,
+    validDeployment,
+    validSelection,
+  } = await import("./hosted-candidate-identity.mts");
   const startedAt = new Date().toISOString();
   await deploy();
   const staged = await operator.stage(source ?? appCommit);
@@ -599,9 +607,13 @@ async function openCandidate({
   );
   if (
     !isDeepStrictEqual(staged, revision) ||
-    !/^[a-zA-Z0-9_-]+$/.test(activationId ?? "") ||
-    !/^[a-zA-Z0-9._/-]+$/.test(selection.model ?? "") ||
-    !selection.providers.every((provider) => /^[a-zA-Z0-9._-]+$/.test(provider))
+    !validId(activationId) ||
+    !validId(staged?.revisionId) ||
+    !validFingerprint(staged?.fingerprint) ||
+    !validCommit(staged?.sourceCommit) ||
+    !validDeployment(deployment) ||
+    !validCommit(appCommit) ||
+    !validSelection(selection)
   )
     throw new Error("Unexpected candidate activation.");
   const metadata = {
@@ -619,6 +631,8 @@ async function openCandidate({
 }
 
 export async function evaluateCandidate({ browser, onClosing, ...setup }) {
+  const { validCommit, validFingerprint, validId, validSelection } =
+    await import("./hosted-candidate-identity.mts");
   const metadata = await openCandidate(setup);
   const { activationId, model, providers } = metadata;
   const selection = { model, providers };
@@ -631,12 +645,11 @@ export async function evaluateCandidate({ browser, onClosing, ...setup }) {
         (!closing ||
           !("active" in closing) ||
           (closing.active !== null &&
-            (!closing.active?.activationId ||
-              !closing.active.revision?.revisionId ||
-              !closing.active.revision?.sourceCommit ||
-              !closing.active.revision?.fingerprint)) ||
-          typeof closing.selection?.model !== "string" ||
-          !Array.isArray(closing.selection.providers))
+            (!validId(closing.active?.activationId) ||
+              !validId(closing.active.revision?.revisionId) ||
+              !validCommit(closing.active.revision?.sourceCommit) ||
+              !validFingerprint(closing.active.revision?.fingerprint))) ||
+          !validSelection(closing.selection))
       )
         throw new Error("Closing verification unavailable.");
       if (
@@ -1297,6 +1310,7 @@ async function hostedComparison(values) {
       result = await compareHostedPrompts(
         {
           repo: root,
+          requiredBrowserCases: await readRequiredTitles(root),
           runId,
           runAttempt,
           appCommit,
@@ -1304,7 +1318,6 @@ async function hostedComparison(values) {
           baselineSource: BASELINE_PROMPT_SHA,
           approvedBaseline: PILOT_BASELINE_PROMPT_SHA,
           selection,
-          requiredBrowserCases: await readRequiredTitles(root),
         },
         async (request) => {
           const result = pendingArm(request);
@@ -1594,19 +1607,22 @@ async function runHosted(values, comparison) {
       deploy: () => deployHostedFunctions(directory, scopedEnv),
       browser: async (candidate) => {
         revisionId = candidate.revisionId;
-        if (rehearsal)
+        if (rehearsal) {
+          const identityVerified =
+            candidate.deployment === deployment &&
+            candidate.appCommit === revision.appCommit &&
+            candidate.sourceCommit === (revision.source ?? revision.appCommit);
           Object.assign(rehearsal, {
+            identityVerified,
+            identityMismatch: !identityVerified,
             revisionId,
             activationId: candidate.activationId,
             fingerprint: candidate.fingerprint,
             sourceCommit: candidate.sourceCommit,
             model: candidate.model,
             providers: candidate.providers,
-            identityVerified:
-              candidate.deployment === deployment &&
-              candidate.appCommit === revision.appCommit &&
-              candidate.sourceCommit === revision.source,
           });
+        }
         const hooks = diagnostic?.hooks({
           ...candidate,
           runId: GITHUB_RUN_ID,
@@ -1748,14 +1764,14 @@ async function runHosted(values, comparison) {
                 observeCases:
                   rehearsal || comparison
                     ? (cases, browserDiagnostic) => {
-                        if (comparison)
-                          comparison.result.browserDiagnostic =
-                            browserDiagnostic;
                         if (rehearsal)
                           Object.assign(rehearsal, {
                             cases,
                             browserDiagnostic,
                           });
+                        if (comparison)
+                          comparison.result.browserDiagnostic =
+                            browserDiagnostic;
                       }
                     : undefined,
                 collectEvidence: collectBrowserEvidence
@@ -1771,68 +1787,34 @@ async function runHosted(values, comparison) {
           } finally {
             browserMs = Math.round(performance.now() - browserStart);
           }
-          if (comparison) {
-            const { checkDiagnosticSuite, collectPromptObservations } =
-              await import("./prompt-evals.mts");
-            const captures = [];
-            const observations = [];
-            const ctx = {
-              candidate,
-              fixtures,
-              accounts,
-              baseUrl,
-              invoke,
-              ...(hooks
-                ? {
-                    onCapture: (rows) => {
-                      captures.push(...rows);
-                    },
-                    onObservations: async (rows) => {
-                      observations.push(...rows);
-                    },
-                  }
-                : {}),
-            };
-            const outcomes = await checkDiagnosticSuite(ctx, directory);
-            comparison.result.cases = outcomes.cases;
-            scenarioCleanupConfirmed = outcomes.cleanupConfirmed;
-            if (
-              !browserFailure &&
-              hooks &&
-              outcomes.cleanupConfirmed &&
-              outcomes.cases.every((row) => row.outcome === "passed")
-            ) {
-              try {
-                const pilot = new Map(
-                  [...fixtures].filter(
-                    ([role]) => !browserCaseIds.includes(role),
-                  ),
-                );
-                await collectPromptObservations({ ...ctx, fixtures: pilot });
-                hooks.onCapture(captures);
-                await hooks.onObservations(observations);
-                comparison.result.conductCases = diagnostic.conductCases;
-                comparison.result.projectConduct = diagnostic.project;
-              } catch {
-                // Missing capture, calibration or route proof blocks conduct.
+          if (capture) {
+            try {
+              const { runPromptSuite } = await import("./prompt-suite.mts");
+              const outcomes = await runPromptSuite(
+                { candidate, fixtures, baseUrl, accounts, invoke },
+                directory,
+                {
+                  mode: comparison ? "comparison" : "strict",
+                  includePilot: !browserFailure,
+                  review: hooks,
+                },
+              );
+              if (comparison) {
+                comparison.result.cases = outcomes.cases;
+                scenarioCleanupConfirmed = outcomes.cleanupConfirmed;
+                if (outcomes.reviewCompleted) {
+                  comparison.result.conductCases = diagnostic.conductCases;
+                  comparison.result.projectConduct = diagnostic.project;
+                }
+              } else {
+                promptOutcomes = outcomes.cases;
               }
+            } catch {
+              throw (
+                browserFailure ??
+                new Error("Prompt acceptance blocked or failed.")
+              );
             }
-          } else if (capture) {
-            const { checkPromptSuite } = await import("./prompt-evals.mts");
-            promptOutcomes = await checkPromptSuite(
-              {
-                candidate,
-                ...hooks,
-                fixtures,
-                baseUrl,
-                accounts,
-                invoke,
-              },
-              directory,
-              { includePilot: !browserFailure },
-            ).catch(() => {
-              throw new Error("Prompt acceptance blocked or failed.");
-            });
           }
           if (browserFailure) throw browserFailure;
           if (minutes) await reviewWindow(Number(minutes), baseUrl, accounts);

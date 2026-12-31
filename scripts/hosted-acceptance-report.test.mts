@@ -456,3 +456,50 @@ test.each(["skipped", "interrupted"])(
     expect(JSON.stringify(assessment)).not.toContain("fixture-private");
   },
 );
+
+test("only known titles and reasons survive", () => {
+  const raw = {
+    status: "fixture-private",
+    duration: 2,
+    attachments: [{ name: "fixture-private" }],
+  };
+  const a = assessBrowserCases(
+    [{ specs: [spec("week", raw), spec("fixture-private", raw)] }],
+    ["week"],
+  );
+  expect(a.diagnostic).toEqual({
+    failures: [],
+    gaps: [{ id: "week", reason: "invalid-status" }],
+  });
+  expect(JSON.stringify(a)).not.toContain("fixture-private");
+});
+
+test("the observer receives usable rows alongside ordered, deduplicated gaps", () => {
+  const observed: unknown[] = [];
+  const report = assessBrowserCases(
+    [
+      {
+        specs: [
+          spec("week"),
+          spec("summary", { status: "failed", duration: 3 }),
+          spec("week"),
+          spec("week"),
+        ],
+      },
+    ],
+    ["login", "week", "summary"],
+    (rows, diagnostic) => observed.push(rows, diagnostic),
+  );
+  expect(report.cases).toBeNull();
+  expect(observed).toEqual([
+    [{ id: "summary", status: "failed", durationMs: 3 }],
+    {
+      failures: [{ id: "summary", status: "failed" }],
+      gaps: [
+        { id: "login", reason: "missing" },
+        { id: "week", reason: "missing" },
+        { id: "week", reason: "duplicate" },
+      ],
+    },
+  ]);
+});

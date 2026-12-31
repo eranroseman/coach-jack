@@ -1,9 +1,10 @@
 import { convexTest } from "convex-test";
 import { vi } from "vitest";
 import schema from "./schema";
-import type { Auth, FunctionArgs } from "convex/server";
+import type { Auth, FunctionArgs, FunctionReturnType } from "convex/server";
 import { api, internal } from "./_generated/api";
 import type { GenericId } from "convex/values";
+import type { Turn } from "./turnAccess";
 
 vi.mock(import("@convex-dev/auth/server"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -105,15 +106,12 @@ export async function startFixtureRecord(
 export async function startFixtureWork(
   actor: Awaited<ReturnType<typeof newPilot>>["alice"],
   args: FunctionArgs<typeof internal.coachTurns.reserve>,
-) {
+): Promise<FunctionReturnType<typeof internal.coachTurns.reserve>> {
   const reservation = await actor.mutation(internal.coachTurns.reserve, args);
   if (!("result" in reservation)) {
     const { recordId, conversationId, turnId } = args;
-    await actor.mutation(internal.coachTurns.grantWork, {
-      recordId,
-      conversationId,
-      turnId,
-    });
+    const turn: Turn = { recordId, conversationId, turnId };
+    await actor.mutation(internal.coachTurns.grantWork, turn);
   }
   return reservation;
 }

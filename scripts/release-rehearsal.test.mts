@@ -830,7 +830,7 @@ test("read-only static assertion failure is failed while absent proof stays bloc
 
 test("rehearsal retains a failure while requiring identity, closing readback and cleanup", async () => {
   const { cases, diagnostic: browserDiagnostic } = await readMixedBrowserReport(
-    { empty: true },
+    { neighbor: "empty" },
   );
   for (const [identityVerified, closing, cleanup, outcome] of [
     [true, "passed", "confirmed", "failed"],
@@ -858,7 +858,28 @@ test("rehearsal retains a failure while requiring identity, closing readback and
         ],
       },
     });
-    expect(JSON.stringify(diagnostic)).not.toContain("private fixture");
+    expect(JSON.stringify(diagnostic)).not.toContain("fixture-private");
+  }
+});
+
+test("a failed browser case survives teardown as a redacted diagnostic only", async () => {
+  const { cases } = await readMixedBrowserReport({
+    neighbor: "empty",
+    duration: 10,
+  });
+  for (const cleanup of ["confirmed", "unconfirmed"] as const) {
+    const diagnostic = hostedDiagnostic({
+      cases,
+      cleanup,
+      identityVerified: true,
+      closing: "passed",
+    });
+    expect(diagnostic).toMatchObject({
+      outcome: cleanup === "confirmed" ? "failed" : "blocked",
+      cleanup,
+      cases: [{ id: "login", status: "failed", durationMs: 10 }],
+    });
+    expect(JSON.stringify(diagnostic)).not.toContain("fixture-private");
   }
 });
 
@@ -912,7 +933,7 @@ esac
     execFileSync(process.execPath, [cli, "checks"], { env });
     const { cases, diagnostic: browserDiagnostic } =
       await readMixedBrowserReport({
-        empty: true,
+        neighbor: "empty",
         duration: 10,
       });
     for (const cleanup of ["confirmed", "unconfirmed"] as const) {
@@ -959,4 +980,20 @@ esac
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("a read-back identity mismatch fails after closing and cleanup", () => {
+  const observed = {
+    identityVerified: false,
+    identityMismatch: true,
+    cleanup: "confirmed",
+    closing: "passed",
+  } as const;
+  expect(hostedDiagnostic(observed).outcome).toBe("failed");
+  expect(
+    hostedDiagnostic({ ...observed, identityMismatch: false }).outcome,
+  ).toBe("blocked");
+  expect(hostedDiagnostic({ ...observed, closing: "blocked" }).outcome).toBe(
+    "blocked",
+  );
 });

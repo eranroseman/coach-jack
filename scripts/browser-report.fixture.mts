@@ -8,66 +8,68 @@ import type {
 } from "./hosted-acceptance-report.mts";
 
 export async function readMixedBrowserReport({
-  empty,
+  neighbor,
   duration,
 }: {
-  empty: boolean;
+  neighbor: "missing" | "empty" | "malformed";
   duration?: number;
 }) {
-  const directory = await mkdtemp(join(tmpdir(), "hosted-browser-fixture-"));
+  const directory = await mkdtemp(join(tmpdir(), "browser-report-"));
   try {
     await mkdir(join(directory, "e2e"));
     await writeFile(
       join(directory, "e2e/required-cases.json"),
       JSON.stringify(["login", "week"]),
     );
-    const executable = join(directory, "browser");
-    const suites = [
-      {
-        specs: [
-          {
-            title: "login",
-            file: "pilot.spec.ts",
-            tests: [
-              {
-                results: [
+    const spec = (title: string, results: unknown) => ({
+      title,
+      file: "pilot.spec.ts",
+      tests: [{ results }],
+    });
+    const specs = [
+      spec("login", [
+        {
+          status: "failed",
+          duration,
+          annotations:
+            neighbor === "malformed"
+              ? [
+                  null,
                   {
-                    duration,
-                    status: "failed",
-                    errors: [{ message: "private fixture" }],
+                    type: "shared-week-save",
+                    description: { toString: "fixture-private" },
                   },
-                ],
-              },
-            ],
-          },
-          ...(empty
-            ? [
-                {
-                  title: "week",
-                  file: "pilot.spec.ts",
-                  tests: [{ results: [] }],
-                },
-              ]
-            : []),
-        ],
-      },
+                ]
+              : [],
+          errors: [{ message: "fixture-private" }],
+        },
+      ]),
     ];
+    if (neighbor === "malformed") {
+      specs.unshift(spec("fixture-private", {}));
+      specs.push(
+        spec("week", undefined),
+        spec("week", { raw: "fixture-private" }),
+      );
+    } else if (neighbor === "empty") specs.push(spec("week", []));
+    const executable = join(directory, "browser");
     await writeFile(
       executable,
-      `#!/bin/sh\necho '${JSON.stringify({ suites })}' > "$PLAYWRIGHT_JSON_OUTPUT_FILE"\nexit 1\n`,
+      `#!/bin/sh\necho '${JSON.stringify({ suites: [{ specs }] })}' > "$PLAYWRIGHT_JSON_OUTPUT_FILE"\nexit 1\n`,
       { mode: 0o700 },
     );
     const runner = "./run-hosted-acceptance.mjs";
     const { browserSmoke } = await import(runner);
-    const collectEvidence = vi.fn();
     const observeCases =
-      vi.fn<(rows: HostedCase[], diagnostic: BrowserDiagnostic) => void>();
+      vi.fn<(cases: HostedCase[], diagnostic: BrowserDiagnostic) => void>();
+    const collectEvidence = vi.fn();
     await expect(
       browserSmoke(directory, {}, executable, [], {
-        collectEvidence,
         observeCases,
+        collectEvidence,
       }),
     ).rejects.toThrow("did not pass");
+    expect(observeCases).toHaveBeenCalledTimes(1);
     expect(collectEvidence).not.toHaveBeenCalled();
     const [cases, diagnostic] = observeCases.mock.calls[0];
     return { cases, diagnostic };
