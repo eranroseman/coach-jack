@@ -1,5 +1,7 @@
 import type auth from "@convex-dev/auth/convex.config.js";
 import type authGoogle from "@convex-dev/auth/components/google/convex.config.js";
+import type authPassword from "@convex-dev/auth/components/password/convex.config.js";
+import type authUsername from "@convex-dev/auth/components/username/convex.config.js";
 import type staticHosting from "@convex-dev/static-hosting/convex.config";
 import { defineApp } from "convex/server";
 import { v } from "convex/values";
@@ -7,6 +9,8 @@ import { v } from "convex/values";
 export function defineCoachApp(components: {
   auth: typeof auth;
   authGoogle: typeof authGoogle;
+  authPassword: typeof authPassword;
+  authUsername: typeof authUsername;
   staticHosting: typeof staticHosting;
 }) {
   const app = defineApp({
@@ -29,6 +33,8 @@ export function defineCoachApp(components: {
       CLIENT_SECRET: app.env.AUTH_GOOGLE_CLIENT_SECRET,
     },
   });
+  app.use(components.authPassword, { name: "authPassword" });
+  app.use(components.authUsername, { name: "authUsername" });
   app.use(components.staticHosting);
   return app;
 }

@@ -290,7 +290,7 @@ export const prepare = internalMutation({
       if (row?.recordId !== recordId || !row.queued || row.status !== "pending")
         return null;
       if (
-        !pilot ||
+        !pilot?.verifiedEmail ||
         !row.request ||
         row.request.to !== pilot.verifiedEmail ||
         now >= row.deadline ||
@@ -323,7 +323,7 @@ export const prepare = internalMutation({
         ? afterDue
         : Math.min(afterDue ?? Infinity, now + 60 * minute),
     });
-    if (!pilot || !fresh.length) return null;
+    if (!pilot?.verifiedEmail || !fresh.length) return null;
     if (!env.RESEND_API_KEY || !env.SITE_URL || !env.REMINDER_FROM) {
       await ctx.db.patch("records", recordId, {
         nextDue: Math.min(afterDue ?? Infinity, now + 5 * minute),

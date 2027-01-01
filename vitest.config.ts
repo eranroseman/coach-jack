@@ -7,6 +7,7 @@ export default defineConfig({
     include: [
       "convex/**/*.test.ts",
       "web/**/*.test.{ts,tsx}",
+      "mobile/src/**/*.test.ts",
       "scripts/**/*.test.mts",
     ],
     environment: "edge-runtime",

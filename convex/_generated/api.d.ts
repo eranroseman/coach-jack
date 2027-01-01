@@ -30,7 +30,9 @@ import type * as domain_outcomes from "../domain/outcomes.js";
 import type * as domain_weeklyCounts from "../domain/weeklyCounts.js";
 import type * as goals from "../goals.js";
 import type * as http from "../http.js";
+import type * as inviteCodes from "../inviteCodes.js";
 import type * as lifestyleReviews from "../lifestyleReviews.js";
+import type * as phone from "../phone.js";
 import type * as pilot from "../pilot.js";
 import type * as planChanges from "../planChanges.js";
 import type * as planDeclines from "../planDeclines.js";
@@ -74,7 +76,9 @@ declare const fullApi: ApiFromModules<{
   "domain/weeklyCounts": typeof domain_weeklyCounts;
   goals: typeof goals;
   http: typeof http;
+  inviteCodes: typeof inviteCodes;
   lifestyleReviews: typeof lifestyleReviews;
+  phone: typeof phone;
   pilot: typeof pilot;
   planChanges: typeof planChanges;
   planDeclines: typeof planDeclines;
@@ -119,5 +123,7 @@ export declare const internal: FilterApi<
 export declare const components: {
   auth: import("@convex-dev/auth/_generated/component.js").ComponentApi<"auth">;
   authGoogle: import("@convex-dev/auth/components/google/_generated/component.js").ComponentApi<"authGoogle">;
+  authPassword: import("@convex-dev/auth/components/password/_generated/component.js").ComponentApi<"authPassword">;
+  authUsername: import("@convex-dev/auth/components/username/_generated/component.js").ComponentApi<"authUsername">;
   staticHosting: import("@convex-dev/static-hosting/_generated/component.js").ComponentApi<"staticHosting">;
 };

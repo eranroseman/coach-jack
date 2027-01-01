@@ -44,6 +44,8 @@ Repeat it in these cases. Each time every log must survive and save once:
 
 Also confirm that the phone database is encrypted, because SQLCipher [does nothing and reports no error](https://docs.expo.dev/versions/v58.0.0/sdk/sqlite/) when it is missing from the build.
 
+**Status, January 1, 2027.** The [proof app](../mobile/README.md) passes every case on a Pixel 9 except the locked phone, because that Pixel has no screen lock. The iPhone simulator is next.
+
 If it fails and we can't fix it, reopen the [backend decision](adr/0008-convex-with-phone-outbox.md).
 
 ## Screens
@@ -205,11 +207,11 @@ Offline use covers two things: viewing this week's plan and recording what happe
 - Save a late log even when a matched plan has changed. Today one changed plan [rejects the whole log](../convex/actionMatches.ts). Add a save path that keeps the action and its valid matches. A match is valid while the agreement it came from is unchanged: the plan is active and has the same week, action type, pillar and completion criteria. Comparing version numbers alone would reject the second of two offline logs, because the first raises the version.
 - Store any dropped match with the log's receipt and return it on every retry, so the phone can tell the person. Compare retries by the original arguments, before any match is dropped.
 - Save a queued **Didn't happen**. Today's [skip](../convex/planChanges.ts) needs the current plan version, has no submission ID and deletes existing matches. Add a mutation that takes a submission ID, checks the agreement as above, saves nothing if a match exists, and keeps a receipt without an activity. Send the optional reason as a separate queued item, so the skip is saved even if the person never answers.
-- Signing out or deleting the account erases the phone copy. Warn first if logs are waiting. If erasing is interrupted, finish it the next time the app opens, before showing anything.
+- Signing out or deleting the account erases the phone copy. Warn first if logs are waiting. Erase the logs, the week and the session in one database transaction, so it can't stop halfway. Sign-out works offline. The server then ends the session when it expires.
 
 ## Accounts, privacy and consent
 
-- **Sign-in.** Use Convex Auth's username and password method with invite codes, which replace email matching. Its sign-up accepts no extra fields, so joining takes two steps: sign-up creates an account with no access, then a signed-in call redeems the code. Only accounts that have redeemed a code can use the app. Resume at the second step if it was interrupted. Keep the session in the iPhone keychain and extend its default 30-day limit. Convex documents this method for web apps only, so the iPhone proof must cover it. Revisit Sign in with Apple when Convex Auth supports it on React Native, or before a public release.
+- **Sign-in.** Use Convex Auth's username and password method with invite codes, which replace email matching. Its sign-up accepts no extra fields, so joining takes two steps: sign-up creates an account with no access, then a signed-in call redeems the code. Only accounts that have redeemed a code can use the app. Resume at the second step if it was interrupted. Keep the session in the encrypted phone database, whose key is in the iPhone keychain, so that signing out erases everything in one step. Extend its default 30-day limit. Convex documents this method for web apps only, so the iPhone proof must cover it. Revisit Sign in with Apple when Convex Auth supports it on React Native, or before a public release.
 - **Operator tasks.** The operator creates invite codes and restores access for people who are locked out, both by command. There is no admin screen. Convex Auth has no supported operator password reset, and its source says app code must not call the function that sets one (`_internal_dangerous_setPassword`). Instead, issue a recovery code that attaches a new sign-in to the existing coaching record and ends the old one.
 - **Chat permission.** People can withdraw it in Settings. The current notice promises this, but neither the web app nor the backend supports it. Keep the consent version number when permission is withdrawn. Restarting it would let a later agreement reopen old turns and one-time ratings.
 - **Who can read conversations.** The consent notice says that the operator can technically open stored conversations and will do so only when someone reports a problem or asks for help.

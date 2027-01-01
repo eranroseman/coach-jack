@@ -30,6 +30,25 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: npm ci
       - run: npm run verify
+  phone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+      # The app's backend types come from the root project.
+      - run: npm ci
+      - run: npm ci --prefix mobile
+      - run: npm run typecheck --prefix mobile
   browser-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 4

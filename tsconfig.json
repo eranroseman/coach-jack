@@ -14,6 +14,7 @@
   "include": [
     "convex",
     "web",
+    "mobile/src/**/*.test.ts",
     "e2e",
     "scripts/**/*.mts",
     "playwright.config.ts",

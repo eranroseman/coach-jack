@@ -8,7 +8,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 
-type Pilot = { accountId: Id<"users">; verifiedEmail: string };
+type Pilot = { accountId: Id<"users">; verifiedEmail: string | null };
 type Viewer =
   | { status: "signedOut" }
   | { status: "admitted" }
@@ -27,6 +27,8 @@ export async function getPilotForUser(
   userId: Id<"users">,
 ): Promise<Pilot | null> {
   const user = await ctx.db.get("users", userId);
+  // Phone accounts redeem a code and have no email address.
+  if (user?.inviteCodeId) return { accountId: userId, verifiedEmail: null };
   const verifiedEmail = user?.verifiedEmail;
   if (!verifiedEmail) return null;
 

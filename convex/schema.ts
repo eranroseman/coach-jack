@@ -370,7 +370,14 @@ export default defineSchema({
     state: v.union(v.literal("pending"), closedState),
     versions: v.array(v.object({ week: v.string(), version: v.number() })),
   }).index("by_record", ["recordId"]),
-  users: defineTable({ verifiedEmail: v.optional(v.string()) }),
+  users: defineTable({
+    verifiedEmail: v.optional(v.string()),
+    inviteCodeId: v.optional(v.id("inviteCodes")),
+  }),
+  inviteCodes: defineTable({
+    hash: v.string(),
+    usedBy: v.optional(v.id("users")),
+  }).index("by_hash", ["hash"]),
   goals: defineTable({
     recordId: v.id("records"),
     ...goalFields,
@@ -413,6 +420,8 @@ export default defineSchema({
     activityId: v.id("activities"),
     status: v.union(v.literal("saved"), v.literal("removed")),
     digest: v.optional(v.string()),
+    // Set for phone logs, so a retry can say whether the match was dropped.
+    matched: v.optional(v.boolean()),
   })
     .index("by_record_submission", ["recordId", "submissionId"])
     .index("by_record_activity", ["recordId", "activityId"]),

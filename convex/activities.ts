@@ -230,7 +230,7 @@ export const reviewCount = query({
     reviewWeeklyCount(ctx, recordId, report),
 });
 
-async function digest(value: unknown) {
+export async function digest(value: unknown) {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
   const hash = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(hash), (byte) =>
@@ -238,7 +238,11 @@ async function digest(value: unknown) {
   ).join("");
 }
 
-function lookup(ctx: QueryCtx, recordId: RecordId, submissionId: string) {
+export function findReceipt(
+  ctx: QueryCtx,
+  recordId: RecordId,
+  submissionId: string,
+) {
   return ctx.db
     .query("activityReceipts")
     .withIndex("by_record_submission", (q) =>
@@ -300,7 +304,7 @@ export async function saveBatch(
   const single = typeof legacy === "object" ? legacy : undefined;
   const ids = items.map((_, index) => (single ? key : `${key}:${index}`));
   const existing = await Promise.all(
-    ids.map((id) => lookup(ctx, recordId, id)),
+    ids.map((id) => findReceipt(ctx, recordId, id)),
   );
   // Singular receipts were bound independently. A removed row no longer
   // has a digest, so only validate the surviving rows on legacy replay.
