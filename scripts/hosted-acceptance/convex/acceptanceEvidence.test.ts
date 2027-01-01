@@ -317,7 +317,7 @@ test("a match failure exposes only its category to staged diagnostics", async ()
             {
               type: "private-fixture-sentinel",
               date: "2026-12-18",
-              plannedIds: [fridayId],
+              plannedIds: [fridayId, fridayId],
             },
           ],
         },
