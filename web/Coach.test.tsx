@@ -19,6 +19,8 @@ const send = vi.fn(),
   resume = vi.fn();
 const confirmFacts = vi.fn(),
   cancelFacts = vi.fn();
+const startRecord = vi.fn();
+let chatOff = false;
 const ensureCurrent = vi.fn();
 const countReview = vi.fn();
 const createGoal = vi.fn();
@@ -73,6 +75,11 @@ const queries = vi.fn((name: string) => {
     return {
       record,
       consentVersion,
+      chatPermission: chatOff
+        ? "off"
+        : consentVersion === null
+          ? "review-required"
+          : "on",
       selection: {
         model: "openai/gpt-6-luna",
         providers: ["amazon-bedrock", "azure", "google-vertex"],
@@ -92,23 +99,25 @@ vi.mock("convex/react", () => ({
     }
   },
   useMutation: (fn: Parameters<typeof getFunctionName>[0]) =>
-    getFunctionName(fn) === "coachingFacts:confirm"
-      ? confirmFacts
-      : getFunctionName(fn) === "coachingFacts:cancel"
-        ? cancelFacts
-        : getFunctionName(fn) === "coachTurns:confirmActivities"
-          ? confirm
-          : getFunctionName(fn) === "proposals:respond"
-            ? respond
-            : getFunctionName(fn) === "goals:create"
-              ? createGoal
-              : getFunctionName(fn) === "goals:focus"
-                ? focusGoal
-                : getFunctionName(fn) === "goals:change"
-                  ? changeGoal
-                  : getFunctionName(fn) === "routines:ensureCurrent"
-                    ? ensureCurrent
-                    : vi.fn(),
+    getFunctionName(fn) === "records:start"
+      ? startRecord
+      : getFunctionName(fn) === "coachingFacts:confirm"
+        ? confirmFacts
+        : getFunctionName(fn) === "coachingFacts:cancel"
+          ? cancelFacts
+          : getFunctionName(fn) === "coachTurns:confirmActivities"
+            ? confirm
+            : getFunctionName(fn) === "proposals:respond"
+              ? respond
+              : getFunctionName(fn) === "goals:create"
+                ? createGoal
+                : getFunctionName(fn) === "goals:focus"
+                  ? focusGoal
+                  : getFunctionName(fn) === "goals:change"
+                    ? changeGoal
+                    : getFunctionName(fn) === "routines:ensureCurrent"
+                      ? ensureCurrent
+                      : vi.fn(),
   usePaginatedQuery: () => ({
     results: [],
     status: "Exhausted",
@@ -149,6 +158,8 @@ beforeEach(() => {
   observedProposal = null;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   window.history.replaceState(null, "", "/");
+  startRecord.mockReset();
+  chatOff = false;
   ensureCurrent.mockReset();
   send.mockReset();
   createGoal.mockReset();
@@ -452,6 +463,72 @@ test("weekly data opens on demand, navigation keeps the chat and signing out dis
   viewer.status = "admitted";
   await renderApp();
   expect(container.querySelector("textarea")!.value).toBe("");
+});
+
+test("retrying setup preserves a Settings link and opens Settings", async () => {
+  window.history.replaceState(null, "", "#settings");
+  record = null;
+  consentVersion = null;
+  chatOff = true;
+  startRecord.mockRejectedValueOnce(new Error()).mockResolvedValueOnce("r");
+  await renderApp();
+  await click("Start my coaching record");
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    "couldn’t be started",
+  );
+  expect(window.location.hash).toBe("#settings");
+  await click("Start my coaching record");
+  expect(startRecord).toHaveBeenCalledTimes(2);
+  expect(startRecord).toHaveBeenLastCalledWith({
+    timeZone: expect.any(String),
+  });
+  record = { recordId: "r", timeZone: "America/Chicago" };
+  await renderApp();
+  expect(window.location.hash).toBe("#settings");
+  expect(document.activeElement).toBe(
+    container.querySelector("#settings-heading"),
+  );
+  expect(send).not.toHaveBeenCalled();
+});
+
+test("a direct Coach link opens first consent without sending", async () => {
+  window.history.replaceState(null, "", "#coach");
+  chatOff = true;
+  consentVersion = null;
+  await renderApp();
+  expect(container.textContent).toContain("Enable chat with Coach Jack");
+  expect(container.textContent).toContain("Agree and open chat");
+  expect(container.querySelector("textarea")).toBeNull();
+  await click("Return to Week");
+  expect(window.location.hash).toBe("#this-week");
+  expect(send).not.toHaveBeenCalled();
+});
+
+test("history retains Week as the original destination after another session enables chat", async () => {
+  chatOff = true;
+  consentVersion = null;
+  await renderApp();
+  expect(container.querySelector('[aria-current="page"]')?.textContent).toBe(
+    "Week",
+  );
+  await navigate("Coach");
+  expect(document.activeElement).toBe(
+    container.querySelector("#consent-heading"),
+  );
+  chatOff = false;
+  consentVersion = 1;
+  await renderApp();
+  expect(container.querySelector('[aria-current="page"]')?.textContent).toBe(
+    "Coach",
+  );
+  await updateView(() => {
+    window.history.replaceState(null, "", "/");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  expect(container.querySelector('[aria-current="page"]')?.textContent).toBe(
+    "Week",
+  );
+  expect(send).not.toHaveBeenCalled();
 });
 
 test("another device renewing consent starts fresh chat without interrupting direct logging", async () => {

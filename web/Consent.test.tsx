@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api } from "../convex/_generated/api";
 import { newPilot } from "../convex/test.setup";
-import { Consent } from "./Consent";
+import { Consent, RecordSetup } from "./Consent";
 
 let root: ReturnType<typeof createRoot>;
 let container: HTMLDivElement;
@@ -24,31 +24,12 @@ afterEach(async () => {
 });
 
 test.each(["", "evaluated-model"])(
-  "the first save notice matches the gateway request with model override %j",
+  "the chat notice matches the gateway request with model override %j",
   async (override) => {
     vi.stubEnv("COACH_MODEL", override);
     vi.stubEnv("KILO_API_KEY", "fictional-key");
     const { alice } = await newPilot();
     const { selection } = await alice.query(api.records.current);
-    const start = vi.fn((timeZone: string) =>
-      alice.mutation(api.records.start, { timeZone, selection }),
-    );
-    await act(async () =>
-      root.render(<Consent selection={selection} start={start} />),
-    );
-    expect(container.textContent).toContain("Your private coaching record");
-    expect(container.textContent).toContain("Convex");
-    expect(container.textContent).toContain("Kilo AI Gateway");
-    expect(container.textContent).toContain("retention");
-    expect(start).not.toHaveBeenCalled();
-
-    const button = container.querySelector("button");
-    expect(button?.textContent).toBe("Start my coaching record");
-    const input = container.querySelector("input")!;
-    input.value = "America/Chicago";
-    await act(async () => button!.click());
-    expect(start).toHaveBeenCalledExactlyOnceWith("America/Chicago");
-    const { record, consentVersion } = await alice.query(api.records.current);
     let route: typeof selection | undefined;
     vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
       const { model, provider } = JSON.parse(String(init.body));
@@ -67,15 +48,57 @@ test.each(["", "evaluated-model"])(
         ],
       });
     });
-    await alice.action(api.coach.sendTurn, {
-      recordId: record!.recordId,
-      consentVersion: consentVersion!,
-      contextVersion: record!.contextVersion,
-      conversationId: "tab",
-      turnId: "one",
-      sequence: 1,
-      messages: [{ role: "user", content: "Hello" }],
-    });
+    const start = vi.fn((timeZone: string) =>
+      alice.mutation(api.records.start, { timeZone }),
+    );
+    await act(async () => root.render(<RecordSetup start={start} />));
+    expect(container.textContent).toContain("Your private coaching record");
+    expect(container.textContent).toContain("Convex");
+    expect(container.textContent).not.toContain("Kilo AI Gateway");
+    expect(start).not.toHaveBeenCalled();
+
+    const button = container.querySelector("button");
+    expect(button?.textContent).toBe("Start my coaching record");
+    const input = container.querySelector("input")!;
+    input.value = "America/Chicago";
+    await act(async () => button!.click());
+    expect(start).toHaveBeenCalledExactlyOnceWith("America/Chicago");
+    const { record, consentVersion } = await alice.query(api.records.current);
+    expect(consentVersion).toBeNull();
+    const send = (consentVersion: number) =>
+      alice.action(api.coach.sendTurn, {
+        recordId: record!.recordId,
+        consentVersion,
+        contextVersion: record!.contextVersion,
+        conversationId: "tab",
+        turnId: "one",
+        sequence: 1,
+        messages: [{ role: "user", content: "Hello" }],
+      });
+    await expect(send(1)).rejects.toThrow("CONSENT_REQUIRED");
+    await act(async () =>
+      root.render(
+        <Consent
+          kind="first"
+          selection={selection}
+          onReturnToWeek={vi.fn()}
+          renew={() =>
+            alice.mutation(api.records.renewConsent, {
+              recordId: record!.recordId,
+              selection,
+            })
+          }
+        />,
+      ),
+    );
+    expect(container.textContent).toContain("Kilo AI Gateway");
+    expect(container.textContent).toContain("retention");
+    expect(route).toBeUndefined();
+    await act(async () => container.querySelector("button")!.click());
+    const current = await alice.query(api.records.current);
+    expect(current.consentVersion).toBe(1);
+    expect(route).toBeUndefined();
+    await send(current.consentVersion!);
     expect(route).toEqual(selection);
     expect(container.querySelector("strong")?.textContent).toBe(
       override || "openai/gpt-6-luna",
@@ -96,6 +119,8 @@ test("a stale notice needs another explicit agreement with the updated providers
       root.render(
         <Consent
           selection={{ model: "chosen-model", providers }}
+          kind="renew"
+          onReturnToWeek={vi.fn()}
           renew={renew}
         />,
       ),
@@ -124,14 +149,7 @@ test("an invalid first-use time zone keeps the entered value and moves focus to 
     .fn()
     .mockRejectedValueOnce(new ConvexError("INVALID_TIME_ZONE"))
     .mockResolvedValue(null);
-  await act(async () =>
-    root.render(
-      <Consent
-        selection={{ model: "chosen-model", providers: ["azure"] }}
-        start={start}
-      />,
-    ),
-  );
+  await act(async () => root.render(<RecordSetup start={start} />));
   const input = container.querySelector("input")!;
   const button = container.querySelector("button")!;
   input.value = "Invalid/Fixture";
@@ -152,4 +170,27 @@ test("an invalid first-use time zone keeps the entered value and moves focus to 
   expect(input.hasAttribute("aria-invalid")).toBe(false);
   await act(async () => button.click());
   expect(start).toHaveBeenLastCalledWith("America/Chicago");
+});
+
+test.each([
+  { model: "  ", providers: ["azure"] },
+  { model: "model", providers: [] },
+])("unavailable chat returns to Week for %j", async (selection) => {
+  const renew = vi.fn(),
+    onReturnToWeek = vi.fn();
+  await act(async () =>
+    root.render(
+      <Consent
+        kind="first"
+        selection={selection}
+        renew={renew}
+        onReturnToWeek={onReturnToWeek}
+      />,
+    ),
+  );
+  expect(container.textContent).toContain("Chat is unavailable");
+  expect(container.textContent).not.toContain("Agree and open chat");
+  await act(async () => container.querySelector("button")!.click());
+  expect(onReturnToWeek).toHaveBeenCalledOnce();
+  expect(renew).not.toHaveBeenCalled();
 });

@@ -7,19 +7,80 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-test("consent starts one private record", async () => {
-  const { alice, bob } = await newPilot();
-  await expect(alice.query(api.records.current)).resolves.toMatchObject({
-    record: null,
+test("starting a record across tabs grants storage only", async () => {
+  const { t, alice, aliceId } = await newPilot();
+  const other = t.withIdentity({ subject: aliceId });
+  const { selection: oldSelection } = await alice.query(api.records.current);
+  vi.stubEnv("COACH_MODEL", "second-model");
+  const { selection } = await alice.query(api.records.current);
+  const recordId = await alice.mutation(api.records.start, {
+    timeZone: "America/Chicago",
+  });
+  await expect(
+    other.mutation(api.records.start, {
+      timeZone: "America/Chicago",
+      selection: oldSelection,
+    }),
+  ).resolves.toBe(recordId);
+  await expect(other.query(api.records.current)).resolves.toMatchObject({
+    record: { recordId },
+    chatPermission: "off",
     consentVersion: null,
   });
-  const { selection } = await alice.query(api.records.current);
   await expect(
-    alice.mutation(api.records.start, { timeZone: "Mars/Olympus", selection }),
+    alice.mutation(internal.coachTurns.reserve, {
+      recordId,
+      conversationId: "tab",
+      turnId: "before",
+      sequence: 1,
+      consentVersion: 1,
+    }),
+  ).rejects.toThrow("CONSENT_REQUIRED");
+  await alice.mutation(api.activities.log, {
+    recordId,
+    submissionId: "direct",
+    activity: { date: "2026-12-18", type: "Walk", minutes: null },
+  });
+  expect(
+    (await alice.query(api.records.previewDeletion, { recordId })).counts
+      .activities,
+  ).toBe(1);
+  await expect(
+    alice.mutation(api.records.renewConsent, {
+      recordId,
+      selection: oldSelection,
+    }),
+  ).rejects.toThrow("CONSENT_REQUIRED");
+  await alice.mutation(api.records.renewConsent, { recordId, selection });
+  await expect(other.query(api.records.current)).resolves.toMatchObject({
+    chatPermission: "on",
+    consentVersion: 1,
+  });
+
+  await expect(
+    alice.mutation(api.records.start, {
+      timeZone: "America/Chicago",
+      selection,
+    }),
+  ).resolves.toBe(recordId);
+  await expect(other.query(api.records.current)).resolves.toMatchObject({
+    chatPermission: "on",
+    consentVersion: 1,
+  });
+});
+
+test("record setup validates the time zone and keeps accounts separate", async () => {
+  const { alice, bob } = await newPilot();
+  await expect(
+    alice.mutation(api.records.start, { timeZone: "Mars/Olympus" }),
   ).rejects.toThrow("INVALID_TIME_ZONE");
+  const { selection } = await alice.query(api.records.current);
   const ids = await Promise.all([
-    startFixtureRecord(alice),
-    startFixtureRecord(alice),
+    alice.mutation(api.records.start, {
+      timeZone: "America/Chicago",
+      selection,
+    }),
+    alice.mutation(api.records.start, { timeZone: "America/Chicago" }),
   ]);
   expect(new Set(ids).size).toBe(1);
   await expect(alice.query(api.records.current)).resolves.toEqual({
@@ -29,7 +90,8 @@ test("consent starts one private record", async () => {
       contextVersion: 0,
     },
     selection,
-    consentVersion: 1,
+    chatPermission: "off",
+    consentVersion: null,
   });
   await expect(bob.query(api.records.current)).resolves.toMatchObject({
     record: null,
@@ -37,18 +99,10 @@ test("consent starts one private record", async () => {
   });
 });
 
-test("first save and renewal require the selection shown, even across tabs", async () => {
+test("renewal requires the selection shown, even across tabs", async () => {
   const { alice, t, aliceId, bob } = await newPilot();
   const other = t.withIdentity({ subject: aliceId });
-  const timeZone = "America/Chicago";
-  const { selection } = await alice.query(api.records.current);
   vi.stubEnv("COACH_MODEL", "second-model");
-  await expect(
-    alice.mutation(api.records.start, { timeZone, selection }),
-  ).rejects.toThrow("CONSENT_REQUIRED");
-  await expect(alice.query(api.records.current)).resolves.toMatchObject({
-    record: null,
-  });
   const recordId = await startFixtureRecord(alice);
   const before = await alice.query(api.records.previewDeletion, { recordId });
   const old = await other.query(api.records.current);
@@ -56,6 +110,10 @@ test("first save and renewal require the selection shown, even across tabs", asy
   vi.stubEnv("COACH_MODEL", "third-model");
   const next = await alice.query(api.records.current);
   expect(next.consentVersion).toBeNull();
+  expect(next.chatPermission).toBe("review-required");
+  vi.stubEnv("COACH_MODEL", "second-model");
+  await expect(other.query(api.records.current)).resolves.toEqual(old);
+  vi.stubEnv("COACH_MODEL", "third-model");
   await expect(
     other.mutation(api.records.renewConsent, {
       recordId,
@@ -74,6 +132,7 @@ test("first save and renewal require the selection shown, even across tabs", asy
   });
   await expect(other.query(api.records.current)).resolves.toEqual({
     ...next,
+    chatPermission: "on",
     consentVersion: 2,
   });
   await expect(

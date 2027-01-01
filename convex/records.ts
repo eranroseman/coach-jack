@@ -13,6 +13,7 @@ import {
 import { requirePilot } from "./pilot";
 import { modelSelection } from "./schema";
 
+export type ChatPermission = "off" | "on" | "review-required";
 export type RecordId = Id<"records">;
 export type ModelSelection = Infer<typeof modelSelection>;
 
@@ -191,12 +192,23 @@ export const current = query({
       }),
     ),
     selection: modelSelection,
+    chatPermission: v.union(
+      v.literal("off"),
+      v.literal("on"),
+      v.literal("review-required"),
+    ),
     consentVersion: v.nullable(v.number()),
   }),
   handler: async (ctx) => {
     const { accountId } = await requirePilot(ctx);
     const record = await recordsByState(ctx, accountId, "active").unique();
     const selection = requestedModel();
+    const consentVersion = acceptedVersion(record, selection);
+    const chatPermission: ChatPermission = !record?.consent
+      ? "off"
+      : consentVersion === null
+        ? "review-required"
+        : "on";
     return {
       record: record
         ? {
@@ -206,7 +218,8 @@ export const current = query({
           }
         : null,
       selection,
-      consentVersion: acceptedVersion(record, selection),
+      chatPermission,
+      consentVersion,
     };
   },
 });
@@ -244,11 +257,11 @@ export function validateTimeZone(timeZone: string) {
 }
 
 export const start = mutation({
-  args: { timeZone: v.string(), selection: modelSelection },
+  // Older clients include the selection. Only renewConsent can grant chat access.
+  args: { timeZone: v.string(), selection: v.optional(modelSelection) },
   returns: v.id("records"),
-  handler: async (ctx, { timeZone, selection }): Promise<RecordId> => {
+  handler: async (ctx, { timeZone }): Promise<RecordId> => {
     const { accountId } = await requirePilot(ctx);
-    const current = confirmSelection(selection);
     const existing = await recordsByState(ctx, accountId, "active").unique();
     if (existing) return existing._id;
 
@@ -257,7 +270,6 @@ export const start = mutation({
       state: "active",
       revision: 0,
       contextVersion: 0,
-      consent: { selection: current, version: 1 },
       timeZone: validateTimeZone(timeZone),
       focusId: null,
     });

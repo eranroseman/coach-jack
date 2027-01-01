@@ -10,14 +10,27 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { api } from "../convex/_generated/api";
-import type { ModelSelection, RecordId } from "../convex/records";
+import {
+  recordPages,
+  pageFromLocation,
+  type RecordPage,
+} from "./recordNavigation";
+import type {
+  ChatPermission,
+  ModelSelection,
+  RecordId,
+} from "../convex/records";
 
 const Coach = lazy(() =>
   import("./Coach").then(({ Coach }) => ({ default: Coach })),
+);
+const RecordSetup = lazy(() =>
+  import("./Consent").then(({ RecordSetup }) => ({ default: RecordSetup })),
 );
 const Consent = lazy(() =>
   import("./Consent").then(({ Consent }) => ({ default: Consent })),
@@ -63,19 +76,18 @@ function SignIn() {
   );
 }
 
-const recordPages = [
-  { id: "coach", label: "Coach" },
-  { id: "this-week", label: "Week" },
-  { id: "settings", label: "Settings" },
-] as const;
-
-type RecordPage = (typeof recordPages)[number]["id"];
-
-function pageFromLocation(): RecordPage {
-  return (
-    recordPages.find(({ id }) => window.location.hash === `#${id}`)?.id ??
-    "coach"
-  );
+// Mount inside the destination's Suspense boundary so its heading exists.
+function FocusHeading({ id }: { id: string }) {
+  useLayoutEffect(() => {
+    const heading = document.getElementById(id);
+    if (!heading || heading.closest("[hidden]")) return;
+    const focused = document.activeElement;
+    if (focused !== document.body && !focused?.closest("[hidden], .record-nav"))
+      return;
+    heading.tabIndex = -1;
+    heading.focus();
+  }, [id]);
+  return null;
 }
 
 function RefreshRoutines({ recordId }: { recordId: RecordId }) {
@@ -124,28 +136,35 @@ function RecordWorkspace({
   record,
   selection,
   consentVersion,
-  initialCoachFocus,
+  chatPermission,
+  afterSetup,
   onDeletionRequested,
 }: {
   record: { recordId: RecordId; timeZone: string; contextVersion: number };
   selection: ModelSelection;
   consentVersion: number | null;
-  initialCoachFocus?: object;
+  chatPermission: ChatPermission;
+  afterSetup: boolean;
   onDeletionRequested: (recordId: RecordId) => void;
 }) {
   const [conversationId] = useState(() => crypto.randomUUID());
   const renew = useMutation(api.records.renewConsent);
   const today = useLocalToday(record.timeZone);
+  const [defaultPage] = useState<RecordPage>(
+    chatPermission === "off" ? "this-week" : "coach",
+  );
   const [{ page, visited }, setNavigation] = useState(() => {
-    const page = pageFromLocation();
+    const page = pageFromLocation(defaultPage);
     return { page, visited: new Set([page]) };
   });
   const [draftStarter, setDraftStarter] = useState<{ message: string }>();
   const [logRequest, setLogRequest] = useState<{ returnToCoach: () => void }>();
   const returnFocus = useRef<HTMLButtonElement>(null);
-  const [coachFocus, setCoachFocus] = useState(initialCoachFocus);
+  const [coachFocus, setCoachFocus] = useState<object>();
+  const [focusPage, setFocusPage] = useState(afterSetup ? page : undefined);
 
   const activate = useCallback((page: RecordPage) => {
+    setFocusPage(undefined);
     if (page !== "coach") setCoachFocus(undefined);
     if (page !== "this-week") setLogRequest(undefined);
     setNavigation((current) =>
@@ -156,14 +175,14 @@ function RecordWorkspace({
   }, []);
 
   useEffect(() => {
-    const syncPage = () => activate(pageFromLocation());
+    const syncPage = () => activate(pageFromLocation(defaultPage));
     window.addEventListener("popstate", syncPage);
     window.addEventListener("hashchange", syncPage);
     return () => {
       window.removeEventListener("popstate", syncPage);
       window.removeEventListener("hashchange", syncPage);
     };
-  }, [activate]);
+  }, [activate, defaultPage]);
 
   useEffect(() => {
     const button = returnFocus.current;
@@ -184,7 +203,7 @@ function RecordWorkspace({
   }, [page]);
 
   function navigate(nextPage: RecordPage) {
-    if (nextPage !== pageFromLocation()) {
+    if (nextPage !== pageFromLocation(defaultPage)) {
       window.history.pushState(null, "", `#${nextPage}`);
     }
     activate(nextPage);
@@ -221,7 +240,13 @@ function RecordWorkspace({
         <div hidden={page !== "coach"}>
           {consentVersion === null && (
             <Suspense fallback={<p role="status">Loading the agreement…</p>}>
+              {page === "coach" && <FocusHeading id="consent-heading" />}
               <Consent
+                kind={chatPermission === "off" ? "first" : "renew"}
+                onReturnToWeek={() => {
+                  navigate("this-week");
+                  setFocusPage("this-week");
+                }}
                 selection={selection}
                 renew={async () => {
                   setCoachFocus({});
@@ -235,37 +260,42 @@ function RecordWorkspace({
               />
             </Suspense>
           )}
-          <Suspense fallback={<p role="status">Loading Coach…</p>}>
-            <Coach
-              conversationId={conversationId}
-              contextVersion={record.contextVersion}
-              timeZone={record.timeZone}
-              recordId={record.recordId}
-              active={page === "coach"}
-              consentVersion={consentVersion}
-              draftStarter={draftStarter}
-              focusRequest={
-                page === "coach" && consentVersion !== null
-                  ? coachFocus
-                  : undefined
-              }
-              onViewWeek={() => navigate("this-week")}
-              onLogActivity={(button) => {
-                setLogRequest({
-                  returnToCoach: () => {
-                    returnFocus.current = button;
-                    window.history.back();
-                  },
-                });
-                navigate("this-week");
-              }}
-            />
-          </Suspense>
+          {chatPermission !== "off" && (
+            <Suspense fallback={<p role="status">Loading Coach…</p>}>
+              <Coach
+                conversationId={conversationId}
+                contextVersion={record.contextVersion}
+                timeZone={record.timeZone}
+                recordId={record.recordId}
+                active={page === "coach"}
+                consentVersion={consentVersion}
+                draftStarter={draftStarter}
+                focusRequest={
+                  page === "coach" && consentVersion !== null
+                    ? coachFocus
+                    : undefined
+                }
+                onViewWeek={() => navigate("this-week")}
+                onLogActivity={(button) => {
+                  setLogRequest({
+                    returnToCoach: () => {
+                      returnFocus.current = button;
+                      window.history.back();
+                    },
+                  });
+                  navigate("this-week");
+                }}
+              />
+            </Suspense>
+          )}
         </div>
       )}
       {visited.has("this-week") && (
         <div hidden={page !== "this-week"}>
           <Suspense fallback={<p role="status">Loading Week…</p>}>
+            {focusPage === "this-week" && (
+              <FocusHeading id="this-week-heading" />
+            )}
             <ThisWeek
               {...record}
               active={page === "this-week"}
@@ -281,6 +311,7 @@ function RecordWorkspace({
       {visited.has("settings") && (
         <div hidden={page !== "settings"}>
           <Suspense fallback={<p role="status">Loading Settings…</p>}>
+            {focusPage === "settings" && <FocusHeading id="settings-heading" />}
             <Settings
               conversationId={conversationId}
               consentVersion={consentVersion}
@@ -301,7 +332,7 @@ function CoachingRecord() {
   const start = useMutation(api.records.start);
   const [deletionObserved, setDeletionObserved] = useState(false);
   const [focusDeletion, setFocusDeletion] = useState(false);
-  const [startFocus, setStartFocus] = useState<object>();
+  const [starting, setStarting] = useState(false);
   const deletionNotice = useRef<HTMLParagraphElement>(null);
   const recordId = current?.record?.recordId;
 
@@ -310,7 +341,7 @@ function CoachingRecord() {
   }, [deletionStatus]);
 
   useEffect(() => {
-    if (recordId) setStartFocus(undefined);
+    if (recordId) setStarting(false);
   }, [recordId]);
 
   useEffect(() => {
@@ -330,7 +361,8 @@ function CoachingRecord() {
         record={record}
         selection={selection}
         consentVersion={consentVersion}
-        initialCoachFocus={startFocus}
+        chatPermission={current.chatPermission}
+        afterSetup={starting}
         onDeletionRequested={() => {
           setDeletionObserved(true);
           setFocusDeletion(true);
@@ -355,19 +387,15 @@ function CoachingRecord() {
           "Your coaching record was deleted."}
       </p>
       {deletionStatus === null && (
-        <Suspense fallback={<p role="status">Loading the agreement…</p>}>
-          <Consent
-            selection={selection}
+        <Suspense fallback={<p role="status">Loading record setup…</p>}>
+          <RecordSetup
             start={async (timeZone) => {
-              setStartFocus({});
-              const url = new URL(window.location.href);
-              url.hash = "";
-              window.history.replaceState(window.history.state, "", url);
+              setStarting(true);
               try {
-                await start({ timeZone, selection });
+                await start({ timeZone });
                 setDeletionObserved(false);
               } catch (error) {
-                setStartFocus(undefined);
+                setStarting(false);
                 throw error;
               }
             }}

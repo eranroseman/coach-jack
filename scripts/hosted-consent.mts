@@ -222,6 +222,8 @@ export async function exerciseHostedConsent(
   const {
     activityReceipts,
     claimsCompletedSave,
+    createCoachingRecord,
+    coachReplySucceeded,
     openWeek,
     saveReviewedActivities,
     signIn,
@@ -249,7 +251,7 @@ export async function exerciseHostedConsent(
     page.getByRole("log").locator('[data-author="assistant"]');
   const disclosure = async (page: Page, head: ConsentPromptStatus) => {
     const panel = page.getByRole("region", {
-      name: /Your private coaching record|Review your chat settings/,
+      name: /Your private coaching record|Enable chat with Coach Jack|Review your chat settings/,
     });
     const labels: Record<string, string> = {
       "amazon-bedrock": "Amazon Bedrock",
@@ -269,11 +271,12 @@ export async function exerciseHostedConsent(
   async function send(page: Page, message: string) {
     await composer(page).fill(message);
     await page.getByRole("button", { name: "Send", exact: true }).click();
-    await expect(reply(page)).toHaveCount(1, { timeout: 120_000 });
+    requireMatch(await coachReplySucceeded(page, 0, "initial", 120000));
+    await expect(reply(page)).toHaveCount(1);
     const text = (await reply(page).innerText())
       .replace(/^Coach Jack/, "")
       .trim();
-    requireMatch(!!text && !text.includes("I couldn’t finish this reply."));
+    requireMatch(!!text);
     return text;
   }
   return withPrivateBrowser(async (browser, signal) => {
@@ -288,14 +291,27 @@ export async function exerciseHostedConsent(
         return signIn(context, new URL(session.baseUrl), session.account);
       };
       const first = await newSession();
-      await disclosure(first, opening);
-      await first.getByLabel("Confirm your time zone").fill("UTC");
-      await first
-        .getByRole("button", { name: "Start my coaching record" })
-        .click();
-      await expect(composer(first)).toBeEditable({ timeout: 15_000 });
+      await expect(
+        first.getByRole("button", { name: "Start my coaching record" }),
+      ).toBeVisible({ timeout: 15000 });
+      const bundled = await first.getByText(/Kilo AI Gateway/).isVisible();
+      if (bundled) await disclosure(first, opening);
+      await createCoachingRecord(first, "UTC");
       const second = await newSession();
-      await expect(composer(second)).toBeEditable({ timeout: 15_000 });
+      for (const page of [first, second]) {
+        await page.getByRole("link", { name: "Coach", exact: true }).click();
+        if (!bundled) {
+          await disclosure(page, opening);
+          await expect(composer(page)).toHaveCount(0);
+        }
+      }
+      requireMatch(captures().length === 0);
+      if (!bundled)
+        await second
+          .getByRole("button", { name: "Agree and open chat" })
+          .click();
+      for (const page of [first, second])
+        await expect(composer(page)).toBeEditable({ timeout: 15000 });
       const before = facts(),
         prior = captures();
       requireMatch(prior.length === 0 && before.summary.totalActivities === 0);

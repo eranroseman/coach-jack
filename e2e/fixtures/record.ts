@@ -27,6 +27,74 @@ export async function signIn(
   return page;
 }
 
+export async function expectChatDisclosure(page: Page, model?: string) {
+  await expect(
+    page.getByText(
+      /Chat history stays in this tab.*Kilo AI Gateway and the inference provider receive your message/,
+    ),
+  ).toBeVisible();
+  const route = page.getByText(
+    /^Coach Jack requests .+ through Amazon Bedrock, Azure, or Google Vertex only\.$/,
+  );
+  await expect(route).toBeVisible();
+  if (model) await expect(route.locator("strong")).toHaveText(model);
+}
+
+export async function createCoachingRecord(
+  page: Page,
+  timeZone: string,
+): Promise<void> {
+  await expect(page.getByText(/Convex hosts your record/)).toBeVisible({
+    timeout: 15000,
+  });
+  await page.getByLabel("Confirm your time zone").fill(timeZone);
+  await page.getByRole("button", { name: "Start my coaching record" }).click();
+  await expect(
+    page.getByRole("link", { name: "Coach", exact: true }),
+  ).toBeVisible({ timeout: 15000 });
+}
+
+export async function enableCoachChat(page: Page): Promise<void> {
+  await page.getByRole("link", { name: "Coach", exact: true }).click();
+  const agree = page.getByRole("button", {
+    name: /^Agree and (open chat|continue chatting)$/,
+  });
+  const composer = page.getByRole("textbox", { name: "Message" });
+  await expect(agree.or(composer)).toBeVisible({ timeout: 15000 });
+  if (await agree.isVisible()) {
+    await expectChatDisclosure(page);
+    await agree.click();
+  }
+  await expect(composer).toBeEditable({ timeout: 15000 });
+}
+
+// A terminal failure replaces the assistant message in newer clients.
+export async function coachReplySucceeded(
+  page: Page,
+  index: number,
+  phase: "initial" | "continuation",
+  timeout?: number,
+) {
+  const log = page.getByRole("log");
+  const failure = log
+    .getByRole("article")
+    .nth(index)
+    .getByRole("alert")
+    .filter({
+      hasText: /Coach Jack couldn’t finish (this reply|the answer)\./,
+    });
+  const reply = log.locator('[data-author="assistant"]').nth(index);
+  const finished =
+    phase === "initial"
+      ? reply
+      : reply.and(page.locator('[data-continuation="complete"]'));
+  await expect(finished.or(failure).first()).toBeVisible({ timeout });
+  return (
+    !(await failure.isVisible()) &&
+    !(await reply.innerText()).includes("I couldn’t finish this reply.")
+  );
+}
+
 export async function expectStaleProposal(card: Locator): Promise<void> {
   await expect(card).toBeVisible();
   await expect(card.getByRole("status")).toHaveText(

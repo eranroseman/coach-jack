@@ -3,6 +3,7 @@ import { Temporal } from "@js-temporal/polyfill";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { expireLocalConsent } from "../../scripts/local-consent.mts";
 import {
+  createCoachingRecord,
   activityReceipts,
   completedRow,
   logFromForm,
@@ -84,9 +85,12 @@ local(
   "a consent change pauses coaching until renewal in another session",
   async ({ signInAs }) => {
     const first = await signInAs("consent");
-    await startRecord(first);
+    await createCoachingRecord(first, timeZone);
+    await expect(
+      first.getByRole("link", { name: "Week", exact: true }),
+    ).toHaveAttribute("aria-current", "page");
     const second = await signInAs("consent");
-    await expect(composer(second)).toBeEditable();
+
     const actions: string[] = [];
     const requests: string[] = [];
     for (const page of [first, second]) {
@@ -100,6 +104,18 @@ local(
         (marker[2] === "TOOLS" ? actions : requests).push(marker[1]);
       });
     }
+    for (const page of [first, second]) {
+      await coach(page);
+      await expect(
+        page.getByRole("button", { name: "Agree and open chat" }),
+      ).toBeVisible();
+      await expect(composer(page)).toHaveCount(0);
+    }
+    expect(requests).toEqual([]);
+    await second.getByRole("button", { name: "Agree and open chat" }).click();
+    for (const page of [first, second])
+      await expect(composer(page)).toBeEditable();
+    expect(requests).toEqual([]);
     const today = Temporal.Now.plainDateISO(timeZone).toString();
     const reply = await send(
       first,

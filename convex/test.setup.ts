@@ -100,7 +100,16 @@ export async function startFixtureRecord(
   timeZone = "America/Chicago",
 ) {
   const { selection } = await actor.query(api.records.current);
-  return actor.mutation(api.records.start, { timeZone, selection });
+  const recordId = await actor.mutation(api.records.start, { timeZone });
+  // Already-consented fixtures start at revision zero.
+  await actor.run(async ({ db }) => {
+    const record = await db.get("records", recordId);
+    if (record && !record.consent)
+      await db.patch("records", recordId, {
+        consent: { selection, version: 1 },
+      });
+  });
+  return recordId;
 }
 
 export async function startFixtureWork(

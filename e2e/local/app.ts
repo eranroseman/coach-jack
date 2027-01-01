@@ -1,9 +1,13 @@
 import { api } from "../../convex/_generated/api";
 import { weekOf } from "../../convex/domain/isoCalendar";
 import { withLocalAccount } from "../../scripts/local-consent.mts";
-import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { test, type BrowserContext, type Page } from "@playwright/test";
 import { z } from "zod";
-import { signIn } from "../fixtures/record";
+import {
+  signIn,
+  createCoachingRecord,
+  enableCoachChat,
+} from "../fixtures/record";
 
 const credential = z.object({
   username: z.string().min(1),
@@ -65,13 +69,8 @@ export const local = test.extend<{
 });
 
 export async function startRecord(page: Page) {
-  const start = page.getByRole("button", { name: "Start my coaching record" });
-  await expect(start).toBeVisible();
-  await page.getByLabel("Confirm your time zone").fill(timeZone);
-  await start.click();
-  await expect(
-    page.getByRole("heading", { name: "Talk to Coach Jack" }),
-  ).toBeVisible();
+  await createCoachingRecord(page, timeZone);
+  await enableCoachChat(page);
 }
 
 export function savedWeek(

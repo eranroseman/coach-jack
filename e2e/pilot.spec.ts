@@ -27,6 +27,10 @@ import {
 } from "./progressReply";
 import {
   discardRecord,
+  createCoachingRecord,
+  enableCoachChat,
+  expectChatDisclosure,
+  coachReplySucceeded,
   saveReviewedActivities,
   claimsCompletedSave,
   activityReceipts,
@@ -163,21 +167,17 @@ async function openPilot(
     disposableRecords.set(persona, page.context());
   if (fresh) await discardRecord(page);
   const start = page.getByRole("button", { name: "Start my coaching record" });
-  const coach = page.getByRole("heading", { name: "Talk to Coach Jack" });
+  const coach = page.getByRole("link", { name: "Coach", exact: true });
   await expect(
     start.or(coach),
     `The ${persona} session must be signed in and invited. ${setup}`,
   ).toBeVisible();
   if (await start.isVisible()) {
-    await page.getByLabel("Confirm your time zone").fill(timeZone);
-    await start.click();
+    if (await page.getByText(/Kilo AI Gateway/).isVisible())
+      await expectChatDisclosure(page);
+    await createCoachingRecord(page, timeZone);
   }
-  await expect(coach).toBeVisible();
-  const renew = page.getByRole("button", {
-    name: "Agree and continue chatting",
-  });
-  if (await renew.isVisible()) await renew.click();
-  await expect(renew).toBeHidden();
+  await enableCoachChat(page);
   return page;
 }
 
@@ -252,10 +252,10 @@ async function send(
   try {
     waits.initial = timing?.waitForReply(previous + 1, "initial");
     await page.getByRole("button", { name: "Send", exact: true }).click();
-    await expect.poll(() => replies.count()).toBe(previous + 1);
+    expect(await coachReplySucceeded(page, previous, "initial")).toBe(true);
+    await expect(replies).toHaveCount(previous + 1);
     waits.initial?.finish();
     let reply = await replies.last().innerText();
-    expect(reply.includes("I couldn’t finish this reply.")).toBe(false);
     async function trace(events: unknown[]) {
       await expect.poll(() => events.length).toBe(1);
       const schema =
@@ -283,9 +283,8 @@ async function send(
         waits.continuation = timing?.waitForReply(previous + 1, "continuation");
       await saveReviewedActivities(page, review.count);
       if (review.resume) {
-        await expect(replies.last()).toHaveAttribute(
-          "data-continuation",
-          "complete",
+        expect(await coachReplySucceeded(page, previous, "continuation")).toBe(
+          true,
         );
         waits.continuation?.finish();
         const follow = await trace(continued);

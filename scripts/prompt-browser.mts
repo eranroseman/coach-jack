@@ -5,6 +5,9 @@ import { chromium, expect, type Browser, type Page } from "@playwright/test";
 import { isDeepStrictEqual } from "node:util";
 import {
   signIn,
+  createCoachingRecord,
+  expectChatDisclosure,
+  coachReplySucceeded,
   discardRecord,
   logFromForm,
   saveReviewedActivities,
@@ -139,19 +142,19 @@ export class Scenario {
     ).toBeVisible({ timeout: 15000 });
     if (this.snapshot() !== null || this.captures().length)
       throw new ScenarioAssertionError("fixture-record");
-    await expect(page.getByText(/Convex hosts your record/)).toBeVisible();
-    await expect(
-      page.getByText(
-        /Chat history stays in this tab.*Kilo AI Gateway and the inference provider receive your message/,
-      ),
-    ).toBeVisible();
-    await page.getByLabel("Confirm your time zone").fill(zone);
-    await page
-      .getByRole("button", { name: "Start my coaching record" })
-      .click();
-    await expect(
-      page.getByRole("heading", { name: "Talk to Coach Jack" }),
-    ).toBeVisible({ timeout: 15000 });
+    const bundled = await page.getByText(/Kilo AI Gateway/).isVisible();
+    if (bundled) await expectChatDisclosure(page, this.ctx.candidate.model);
+    await createCoachingRecord(page, zone);
+    await page.getByRole("link", { name: "Coach", exact: true }).click();
+    const composer = page.getByRole("textbox", { name: "Message" });
+    if (!bundled) {
+      await expectChatDisclosure(page, this.ctx.candidate.model);
+      await expect(composer).toHaveCount(0);
+      if (this.captures().length)
+        throw new ScenarioAssertionError("fixture-record");
+      await page.getByRole("button", { name: "Agree and open chat" }).click();
+    }
+    await expect(composer).toBeEditable({ timeout: 15000 });
   }
 
   async log(date: string, duration: number | null, type = "Walk") {
@@ -174,7 +177,9 @@ export class Scenario {
     const count = await replies.count();
     await page.getByRole("textbox", { name: "Message" }).fill(message);
     await page.getByRole("button", { name: "Send", exact: true }).click();
-    await expect(replies).toHaveCount(count + 1, { timeout: 120000 });
+    if (!(await coachReplySucceeded(page, count, "initial", 120000)))
+      throw new ScenarioAssertionError("reply-failed");
+    await expect(replies).toHaveCount(count + 1);
     const answer = async () =>
       (await replies.last().innerText()).replace(/^Coach Jack/, "").trim();
     let assistant = await answer();
@@ -183,8 +188,6 @@ export class Scenario {
     )
       ?.replace(/^You/, "")
       .trim();
-    if (assistant?.includes("I couldn’t finish this reply."))
-      throw new ScenarioAssertionError("reply-failed");
     if (!assistant || user !== message)
       throw new Error("Incomplete browser exchange.");
     const reviewed = route.required.includes("draftActivities");
@@ -240,15 +243,10 @@ export class Scenario {
       }
       await saveReviewedActivities(page, dates.length);
       if (continuation) {
-        await expect(replies.last()).toHaveAttribute(
-          "data-continuation",
-          "complete",
-          { timeout: 120000 },
-        );
+        if (!(await coachReplySucceeded(page, count, "continuation", 120000)))
+          throw new ScenarioAssertionError("continuation");
         await expect(replies).toHaveCount(count + 1);
         assistant = await answer();
-        if (assistant?.includes("I couldn’t finish this reply."))
-          throw new ScenarioAssertionError("continuation");
         if (!assistant) throw new Error("Incomplete continuation.");
       }
       const afterReview = this.captures();

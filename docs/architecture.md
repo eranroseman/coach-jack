@@ -6,9 +6,9 @@ Convex Static Hosting serves the React and Vite app. The Convex backend controls
 
 [Pilot admission](../convex/pilot.ts) uses the verified Google email from [Convex Auth](../convex/auth.ts). Record ownership uses the authenticated account ID. Revoking an invitation blocks record access in existing sessions and makes pending reminders ineligible.
 
-Starting a record requires [consent](../web/Consent.tsx) and time zone confirmation. Retrying returns the same active record. Starting after deletion requires fresh consent and creates a new record ID.
+[Record setup](../web/Consent.tsx) confirms storage and the time zone. Retrying returns the same active record. A new record, including one created after deletion, starts with chat off. Week and Settings are available immediately. A valid tab link survives setup. Without one, Week opens for people who have never enabled chat and Coach opens for those who have.
 
-[Record access and chat consent](../convex/records.ts) are separate checks. The notice and the [gateway adapter](../convex/coach.ts) share the same model and provider selection. Chat consent applies across devices and binds the model and the set of providers, regardless of order.
+[Record access and chat consent](../convex/records.ts) are separate checks. Coach asks for permission before the first chat and again when the accepted selection changes. The server rechecks the displayed selection on agreement. Returning to the accepted selection restores access. The notice and the [gateway adapter](../convex/coach.ts) share the same model and provider selection. Chat consent applies across devices and binds the model and the set of providers, regardless of order.
 
 Gateway requests deny provider data collection and disable fallback routing. Strict release review requires [evidence of actual routing and retention](operations/run-hosted-tests-and-verify-releases.md#verify-provider-routing-and-retention). The privacy notice must cover any configured [backup retention](https://docs.convex.dev/database/backup-restore).
 

@@ -1,6 +1,11 @@
 import { expect } from "@playwright/test";
-import { completedRow, logFromForm, openWeek } from "../fixtures/record";
-import { local as smoke, startRecord } from "./app";
+import {
+  createCoachingRecord,
+  completedRow,
+  logFromForm,
+  openWeek,
+} from "../fixtures/record";
+import { local as smoke, timeZone } from "./app";
 
 smoke(
   "an invited account shares a saved activity across sessions and keeps it private",
@@ -9,8 +14,15 @@ smoke(
       signInAs("alice"),
       signInAs("bob"),
     ]);
-    await Promise.all([startRecord(alice), startRecord(bob)]);
+    await Promise.all([
+      createCoachingRecord(alice, timeZone),
+      createCoachingRecord(bob, timeZone),
+    ]);
     const aliceSecond = await signInAs("alice");
+    for (const page of [alice, aliceSecond])
+      await expect(
+        page.getByRole("link", { name: "Week", exact: true }),
+      ).toHaveAttribute("aria-current", "page");
     const [aliceWeek, bobWeek] = await Promise.all([
       openWeek(aliceSecond),
       openWeek(bob),
@@ -21,6 +33,10 @@ smoke(
 
     const activity = "Fictional smoke walk";
     const date = await logFromForm(alice, activity, "20");
+    await alice.getByRole("link", { name: "Coach", exact: true }).click();
+    await expect(
+      alice.getByRole("button", { name: "Agree and open chat" }),
+    ).toBeVisible();
     await expect(completedRow(aliceWeek, date, activity, 20)).toHaveCount(1);
     await expect(completedRow(bobWeek, date, activity, 20)).toHaveCount(0);
   },
