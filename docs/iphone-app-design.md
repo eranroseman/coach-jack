@@ -1,6 +1,6 @@
 # iPhone app design
 
-Status: approved on December 31, 2026. A technical review then added the details listed under [Added after approval](#added-after-approval). Nothing in this document is built yet.
+Status: approved on December 31, 2026. A technical review then added the details listed under [Added after approval](#added-after-approval). The [behavior change methods](#behavior-change-methods), [pipeline](#pipeline) and [Promptfoo trial](#coaching-evaluations) were approved on January 1, 2027. Nothing in this document is built yet.
 
 Coach Jack becomes a React Native app, built with Expo, for iPhone first. The web app is three days old and has no users, so this is a new design that uses the web app as a blueprint. It keeps the coaching model in the [glossary](../GLOSSARY.md) and most of the Convex backend, and it replaces the screens. The [architecture guide](architecture.md) still describes the web app as it runs today.
 
@@ -56,6 +56,20 @@ The lifestyle review stays optional. Jack can suggest it later.
 ### Without Jack
 
 Week, logging and Settings never depend on Jack. Today, several tasks exist only as Coach tools. Add a short weekly check-in form, which saves the same [responses](../GLOSSARY.md#coaching-conversations) as a check-in with Jack, and a way to match a saved entry to a planned action. Saving a new self-reflection stays with Jack for now.
+
+### Behavior change methods
+
+The app supports planning and follow-through. Jack helps people explore their reasons and work around barriers. In [Bloom's four-week study](https://arxiv.org/html/2510.05449), people in both groups credited plans, an always-visible display and notifications for keeping them accountable. Those who also had the AI coach rarely named it as the main source, but said it helped them adjust plans.
+
+**If-then plans.** Planning starts with the cue, and the plan reads as a sentence: "When I finish lunch on Tuesday, I'll walk for 20 minutes." The form supplies "When" and "I'll". Every action can have a cue. Today the schema stores one only on routines, so move it to the planned action and update Jack's planning tool and the approval card. The form then offers an optional fallback: "If it rains, I'll walk indoors." In a [meta-analysis of 642 tests](https://doi.org/10.1080/10463283.2024.2334563), if-then wording had a larger effect than plain schedules (d = .43 against .29). Exercise improved when intentions were strong (d = .31) and not at all when they were weak, so never press someone to plan. Correcting for publication bias lowers the overall effect of planning to .15.
+
+**The person's reason.** The planning form asks "What do you hope for?" beside the action, not in a collapsed section. Week shows the answer in the person's words. Jack saves it in the action's existing `hopedFor` field when he helps plan, and returns to it after a setback by asking whether it still fits. That needs two changes: `readReview` must return the reason, and his instructions must let him look it up during a talk about a barrier. It never appears in the widget or a notification.
+
+**Confidence.** Before approving an action, the person can rate how confident they are of doing it, from 0 to 10. If the rating is low, the app asks what would make the action easier and offers a shorter version, fewer days or a fallback. The person can skip the rating or approve the plan unchanged. Save the [confidence rating](../GLOSSARY.md#goals-and-planning) with the action, where Jack can see it, and say so beside the picker. The schema has no field for it. Store it on the planned occasion, not among the details a routine copies into each new week. Offer to rate again when the action changes. Don't average ratings or use them as a score.
+
+**What got in the way.** A follow-up accepts "Didn't happen" as an answer, with an optional reason. See [Notifications](#notifications). Save the reason with the skipped action, and return it from `readWeek` and `readReview`. Jack can use it to suggest a fallback or an easier step, which the person must approve. Interventions that paired self-monitoring with another self-regulation technique, such as goal setting or feedback, [had larger effects than other interventions](https://pubmed.ncbi.nlm.nih.gov/19916637/) (0.42 against 0.26).
+
+The app has no streaks, combined scores or public sharing.
 
 ### Rest days
 
@@ -113,7 +127,7 @@ Jack chooses from cards we design and fills them with record IDs and short text.
 | Card              | Purpose                                                                      | Order |
 | ----------------- | ---------------------------------------------------------------------------- | ----- |
 | Suggested replies | One row of short answers above the message box, hidden when the person types | First |
-| Quick pickers     | Day, time and duration, with free typing always available                    | First |
+| Quick pickers     | Day, time, duration and confidence, with free typing always available        | First |
 | Options           | Shorten, move or swap an action when a plan slips                            | First |
 | Guided activity   | A short exercise assembled from parts such as a timer, steps and a question  | Later |
 
@@ -131,13 +145,14 @@ The evidence is thin. We found no study showing that AI-arranged screens change 
 
 ## Notifications
 
-| Notification    | When                                          | Buttons                         |
-| --------------- | --------------------------------------------- | ------------------------------- |
-| Follow-up       | After a planned action should have ended      | **Done**, **Reschedule**        |
-| Weekly check-in | At the chosen day and time                    | None. It opens the check-in     |
-| Jack replied    | When a reply finishes after the person leaves | None. It opens the conversation |
+| Notification    | When                                          | Buttons                                     |
+| --------------- | --------------------------------------------- | ------------------------------------------- |
+| Follow-up       | After a planned action should have ended      | **Done**, **Didn't happen**, **Reschedule** |
+| Weekly check-in | At the chosen day and time                    | None. It opens the check-in                 |
+| Jack replied    | When a reply finishes after the person leaves | None. It opens the conversation             |
 
 - **Done** opens the app and logs the action with its planned details, which the person can edit there. It counts as approval because they agreed to those details when planning. It opens the app because iOS can [lose a background tap](https://docs.expo.dev/versions/v58.0.0/sdk/notifications/) when the app isn't running.
+- **Didn't happen** opens the app and marks the planned action as skipped. The app then asks what got in the way, with a few common answers, free text and **Skip**. Use no blame and no warning colors. The person can undo it in Week, which also removes the reason. If the answer is still waiting to be sent, undo removes it from the queue. If they later log the action, ask whether to count it, then clear the skip and save the match together.
 - **Reschedule** opens the action in Week.
 - The weekly check-in opens Jack's check-in, or the form if the person hasn't allowed AI chat.
 - Send at most two follow-ups and check-ins a day in total. "Jack replied" doesn't count toward the limit.
@@ -162,13 +177,13 @@ Follow-ups currently expire at midnight, so an evening action needs a later expi
 - Keep the scheduler's eligibility check just before delivery.
 - Skip a follow-up if the person was just using the app. Week still shows the action as waiting for an answer.
 - Tapping a notification opens the exact action, check-in or conversation.
-- Save **Done** through the same queue as offline logs, because a tap can arrive twice or without a connection. Derive the submission ID from the notification's occurrence, so a repeated tap logs once.
-- **Done** saves nothing if the planned occasion already has a matching log, on the server or in the queue. Clear a follow-up from the phone when its action is logged, and clear outdated ones when the app next opens.
+- Save **Done** and **Didn't happen** through the same queue as offline logs, because a tap can arrive twice or without a connection. Derive the submission ID from the notification's occurrence, so a repeated tap logs once.
+- **Done** saves nothing if the planned occasion already has a matching log, on the server or in the queue. **Didn't happen** also saves nothing if a matching log exists. Clear a follow-up from the phone when its action is logged or skipped, and clear outdated ones when the app next opens.
 - The current retry relies on an idempotency key from Resend, the email service. Expo's push service has none. Set `collapseId` to the delivery ID so that a retry replaces the first notification.
 
 ## Offline use
 
-Offline use covers two things: viewing this week's plan and logging. The library's articles also open offline because they ship with the app. Chat and plan changes need a connection.
+Offline use covers two things: viewing this week's plan and recording what happened, which means logging an action or answering "Didn't happen". The library's articles also open offline because they ship with the app. Chat and plan changes need a connection.
 
 - The phone keeps an encrypted copy of the current week and a queue of unsent logs. Write each log to the queue before sending it.
 - Each queued log keeps its submission ID and original arguments. The server already [returns the original confirmation for a repeated submission](../convex/activities.ts) and rejects changed arguments.
@@ -181,6 +196,7 @@ Offline use covers two things: viewing this week's plan and logging. The library
 - A failed session or a server rejection never deletes a log.
 - Save a late log even when a matched plan has changed. Today one changed plan [rejects the whole log](../convex/actionMatches.ts). Add a save path that keeps the action and its valid matches. A match is valid while the agreement it came from is unchanged: the plan is active and has the same week, action type, pillar and completion criteria. Comparing version numbers alone would reject the second of two offline logs, because the first raises the version.
 - Store any dropped match with the log's receipt and return it on every retry, so the phone can tell the person. Compare retries by the original arguments, before any match is dropped.
+- Save a queued **Didn't happen**. Today's [skip](../convex/planChanges.ts) needs the current plan version, has no submission ID and deletes existing matches. Add a mutation that takes a submission ID, checks the agreement as above, saves nothing if a match exists, and keeps a receipt without an activity. Send the optional reason as a separate queued item, so the skip is saved even if the person never answers.
 - Signing out or deleting the account erases the phone copy. Warn first if logs are waiting. If erasing is interrupted, finish it the next time the app opens, before showing anything.
 
 ## Accounts, privacy and consent
@@ -204,13 +220,40 @@ Enroll in the Apple Developer Program as an individual for now. Apple says apps 
 
 The main question is whether people still plan and log after the novelty fades. For each tester, check whether they made a plan and logged in weeks 3 and 4, then ask what helped and what they ignored. Use counts from the coaching record. Add no analytics service and don't read conversations.
 
-## Evaluation and release tooling
+## Testing and release
 
-Keep:
+Keep the backend tests, the coaching evaluation cases, and [prompt publishing and rollback](operations/publish-and-roll-back-coaching-prompts.md).
 
-- the backend tests
-- the coaching evaluation cases, changed to call the backend directly
-- prompt publishing and rollback
+### Pipeline
+
+| When                            | What runs                                                                                                                               |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Every change                    | On GitHub Actions: backend tests, type checks, and tests for screens, the offline queue and notification actions                        |
+| A change to Jack's instructions | [Coaching evaluations](#coaching-evaluations) compare the old and new versions. An operator reviews the result, then publishes          |
+| A change that reaches the app   | The owner's phone gets a new Expo build if native code changed, or an over-the-air update if not                                        |
+| Before a build goes to testers  | An automated simulator run signs in, plans, logs and checks in. A person repeats the [iPhone proof](#the-iphone-proof) on a real iPhone |
+| Release to testers              | The backend first, then the app through TestFlight                                                                                      |
+
+- **Match updates to builds.** Use Expo's [fingerprint policy](https://docs.expo.dev/eas-update/runtime-versions/), so an update reaches only builds with matching native code. Give the owner and the testers separate update channels.
+- **Keep the backend compatible.** An installed app can be older than the backend. Keep backend changes compatible with every version still in use, and remove old fields and functions only after those versions are gone.
+- **Recover each part separately.** Republish the previous over-the-air update, roll back the prompt, or fix the backend with a new compatible deployment.
+- **Protect secrets.** The repository is public. Run jobs that need Expo, Convex or AI provider credentials only from `main` or by hand, never from a pull request.
+- **Simulator limits.** A simulator can't prove the offline, locked-phone and notification cases, so the manual check stays.
+
+GitHub's standard Mac machines are [free for public repositories](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), so run the simulator tests there with Maestro. Expo's [free plan](https://expo.dev/pricing) allows 15 iPhone builds a month and doesn't include its simulator test jobs.
+
+### Coaching evaluations
+
+Use [Promptfoo](https://www.promptfoo.dev/docs/intro/) to run the coaching cases, compare prompt versions and grade replies. The cases have to stop using a browser anyway, and today's runner is about 7,700 lines of our own code, including its tests. Keep two parts of our own:
+
+- a [connector](https://www.promptfoo.dev/docs/providers/custom-api/) that signs in a fictional account on a disposable backend, sends each message and waits for the reply
+- checks on what the backend saved, because a good reply can still save the wrong thing
+
+Convert three cases first: one log, one clinical question and one longer conversation. Continue only if the result is simpler than the current runner.
+
+Use fictional data only. Set `PROMPTFOO_DISABLE_REMOTE_GENERATION`, `PROMPTFOO_DISABLE_TELEMETRY` and `PROMPTFOO_DISABLE_SHARING`, because Promptfoo otherwise [generates simulated users on its own servers](https://www.promptfoo.dev/docs/providers/simulated-user/). Before trusting an AI grader, compare its verdicts with a person's on a sample.
+
+### Retiring the web tooling
 
 Remove hosted browser acceptance, release rehearsal and release promotion along with the web app. Then settle the issues that depend on them:
 
@@ -220,7 +263,19 @@ Remove hosted browser acceptance, release rehearsal and release promotion along 
 
 Jack's instructions name the web app's buttons and "browser card". Update the [system prompt](../prompts/coach-system.md), the tool descriptions in [coach.ts](../convex/coach.ts) and [actionTools.ts](../convex/actionTools.ts), and the fixed replies in coach.ts to match the new screens, then rerun the evaluations.
 
-An installed app can be older than the backend. Keep backend changes compatible with every version still in use.
+### Coaching quality
+
+Only five of the 17 conduct cases test reflection, permission or mixed feelings, and each lasts a few messages. Add longer conversations of at least eight messages from the person. Cover ambivalence, a setback, a successful week and someone who gives short answers. Score each against the [conduct rubric](../scripts/prompt-conduct-rubric.json), extended with:
+
+| Measure             | What to look for                                                                               |
+| ------------------- | ---------------------------------------------------------------------------------------------- |
+| Reflections         | At least as many as questions. Most add meaning and don't repeat the person's words            |
+| Reasons to change   | Jack explores a reason before he offers information or a plan, unless the person asked for one |
+| Unasked-for advice  | None                                                                                           |
+| Stepping up or down | Jack asks first, offers staying the same as an equal choice and accepts a refusal              |
+| Repetition          | No question asked twice, and the first question after the summary differs between weeks        |
+
+Use the numbers to compare prompt versions, not as a pass mark. The manual for scoring motivational interviewing suggests [one reflection per question as basic skill and two as good](https://motivationalinterviewing.org/sites/default/files/miti4_2.pdf), for human clinicians and largely from expert opinion. In the [GPTCoach study](https://doi.org/10.1145/3706598.3713819), 4% of the coded behaviors were reflections and 33% were questions, and reviewers said the coach often answered a reason to change with advice. A person trained in motivational interviewing should check a sample before outside testers join.
 
 ## Phase 2: health data
 
@@ -244,8 +299,9 @@ Start the design round with Apple's rules. Apple says that even with the person'
 
 - How many hours count as an overnight gap.
 - How recently the person must have used the app for a follow-up to be skipped.
+- What counts as a low confidence rating.
 - When the next-morning follow-up arrives, and the default evening time.
-- What **Done** does when one notification covers several actions. Opening Week is the safe default.
+- What **Done** and **Didn't happen** do when one notification covers several actions. Opening Week without saving anything is the safe default.
 
 ## Added after approval
 

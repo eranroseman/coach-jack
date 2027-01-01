@@ -1,6 +1,6 @@
 # Lifestyle coaching
 
-Coach Jack helps people choose, try, and review actions that support lasting habits and lifestyle goals. This glossary covers the current web app and the approved [iPhone app design](docs/iphone-app-design.md). Stored conversations, conversation summaries, rest days, and detected activity belong to the iPhone app and aren't built yet.
+Coach Jack helps people choose, try, and review actions that support lasting habits and lifestyle goals. This glossary covers the current web app and the approved [iPhone app design](docs/iphone-app-design.md). Stored conversations, conversation summaries, rest days, confidence ratings, and detected activity belong to the iPhone app and aren't built yet.
 
 ## Language
 
@@ -24,6 +24,9 @@ The person's reasons and drive for making or sustaining a change.
 
 **Self-efficacy**:
 The person's confidence that they can carry out a particular action in their circumstances.
+
+**Confidence rating**:
+The person's optional 0–10 rating of their self-efficacy for one planned action. It is separate from a satisfaction rating.
 
 **Barrier**:
 A circumstance that makes an action harder to carry out, such as an unpredictable shift schedule.
