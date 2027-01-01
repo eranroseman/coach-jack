@@ -1566,6 +1566,64 @@ test("advanced plan validation opens the affected section without clearing field
   );
 });
 
+test.each(["before", "after"])(
+  "advanced plan validation focuses the remounted form when returning %s rejection",
+  async (when) => {
+    await planWorkspace(async ({ click, fill, forms, save }) => {
+      await click("Plan an action");
+      const form = forms()[0];
+      await fill(form, "type", "Walk");
+      await fill(form, "repeat", "routine");
+      const saving = deferred();
+      save.mockImplementationOnce(async () => {
+        await saving.promise;
+        throw new ConvexError("ROUTINE_CUE_OR_TIME_REQUIRED");
+      });
+      await click("Save plan", form);
+      await click("Previous week");
+      expect(form.isConnected).toBe(false);
+      if (when === "before") await click("Current week");
+      await act(async () => saving.resolve());
+      if (when === "after") await click("Current week");
+      const cue = forms()[0].querySelector<HTMLInputElement>('[name="cue"]')!;
+      expect(cue.closest("details")!.open).toBe(true);
+      expect(document.activeElement?.getAttribute("name")).toBe("cue");
+      expect(document.activeElement).toBe(cue);
+    });
+  },
+);
+
+test.each(["minutes", "sets", "reps"])(
+  "advanced plan validation focuses rejected fallback %s",
+  async (measure) => {
+    await planWorkspace(async ({ click, fill, forms, save }) => {
+      await click("Plan an action");
+      const form = forms()[0];
+      await fill(form, "type", "Walk");
+      await act(async () =>
+        form.querySelector<HTMLInputElement>('[name="fallback"]')!.click(),
+      );
+      await fill(form, "condition", "It rains");
+      await fill(form, "alternate", "Exercise indoors");
+      await fill(
+        form,
+        "alternatekind",
+        measure === "minutes" ? "minutes" : "strength",
+      );
+      if (measure !== "minutes") {
+        await fill(form, "alternatesets", "2");
+        await fill(form, "alternatereps", "5");
+      }
+      const name = `alternate${measure}`;
+      await fill(form, name, "9".repeat(400));
+      save.mockRejectedValueOnce(new ConvexError("INVALID_FALLBACK"));
+      await click("Save plan", form);
+      expect(save).toHaveBeenCalledOnce();
+      expect(document.activeElement?.getAttribute("name")).toBe(name);
+    });
+  },
+);
+
 async function collapse(section: HTMLDetailsElement) {
   await act(async () => {
     section.open = false;

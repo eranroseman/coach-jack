@@ -30,6 +30,7 @@ type Session = {
   target: PlanDraftTarget;
   draft?: Version;
   references: Version[];
+  rejectedField?: string;
   status?: "saving" | "failed" | "waiting" | "saved";
 };
 function key(target: PlanDraftTarget) {
@@ -74,6 +75,25 @@ export function usePlanDrafts(
     });
   }
   const entries = [...sessions.values()].filter((s) => s.target.week === week);
+  useLayoutEffect(() => {
+    if (!active) return;
+    for (const session of entries) {
+      if (session.status !== "failed" || !session.rejectedField) continue;
+      const id = key(session.target);
+      const form = document.getElementById(`pillar-${id}`)?.closest("form");
+      const field = form?.elements.namedItem(session.rejectedField);
+      if (!(field instanceof HTMLInputElement) || field.matches(":disabled"))
+        continue;
+      field.focus();
+      if (document.activeElement !== field) continue;
+      // A changed revision may have replaced this draft in the same layout pass.
+      setSessions((previous) =>
+        previous.get(id) === session
+          ? new Map(previous).set(id, { ...session, rejectedField: undefined })
+          : previous,
+      );
+    }
+  });
   return {
     entries,
     put,
@@ -266,7 +286,7 @@ function Editor({
                 drafts.put({ ...session, draft: { ...draft, fields } })
               }
               pending={() => drafts.put({ ...session, status: "saving" })}
-              fail={(stale, fields) =>
+              fail={(stale, fields, rejectedField) =>
                 drafts.put(
                   stale
                     ? {
@@ -278,6 +298,7 @@ function Editor({
                         ...session,
                         draft: { ...draft, fields },
                         status: "failed",
+                        rejectedField,
                       },
                 )
               }
@@ -471,7 +492,11 @@ function PlanForm({
   failed: boolean;
   updateDraft: (fields: PlanDraftFields) => void;
   pending: () => void;
-  fail: (stale: boolean, fields: PlanDraftFields) => void;
+  fail: (
+    stale: boolean,
+    fields: PlanDraftFields,
+    rejectedField?: string,
+  ) => void;
   close: (saved: boolean) => void;
 }) {
   const { revision, fields } = draft;
@@ -483,14 +508,6 @@ function PlanForm({
   const update = useMutation(api.routines.update);
   const goals = useQuery(api.goals.list, { recordId });
   const apply = useMutation(api.planChanges.apply);
-  const rejectedField = useRef<HTMLInputElement | null>(null);
-  useLayoutEffect(() => {
-    if (failed && !saving) {
-      rejectedField.current?.focus();
-      rejectedField.current = null;
-    }
-  }, [failed, saving]);
-
   function withSection(section: Section, open: boolean) {
     const openSections = new Set(fields.openSections);
     if (open) openSections.add(section);
@@ -528,8 +545,7 @@ function PlanForm({
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saving || !goals) return;
-    const form = event.currentTarget;
-    const data = new FormData(form);
+    const data = new FormData(event.currentTarget);
     const read = (name: string) => String(data.get(name) ?? "").trim();
     function measure(prefix = ""): Criteria {
       switch (read(`${prefix}kind`)) {
@@ -623,17 +639,26 @@ function PlanForm({
               ? "through"
               : "notice";
           break;
-        case "INVALID_FALLBACK":
-          name = read("condition") ? "alternate" : "condition";
+        case "INVALID_FALLBACK": {
+          const criteria = activity.fallback?.criteria;
+          if (!read("condition")) name = "condition";
+          else if (!read("alternate")) name = "alternate";
+          else if (criteria?.kind === "minutes") name = "alternateminutes";
+          else if (criteria?.kind === "strength")
+            name =
+              Number.isSafeInteger(criteria.sets) && criteria.sets > 0
+                ? "alternatereps"
+                : "alternatesets";
+          else name = "alternate";
           break;
+        }
       }
-      const field = name && form.elements.namedItem(name);
-      rejectedField.current = field instanceof HTMLInputElement ? field : null;
-      const section = rejectedField.current?.closest("details")?.dataset
-        .section as Section | undefined;
+      const section =
+        code === "INVALID_FALLBACK" ? "goalsAndFallback" : "timing";
       fail(
         code === "STALE_PLAN" || code === "STALE_ROUTINE",
-        section ? withSection(section, true) : fields,
+        name ? withSection(section, true) : fields,
+        name,
       );
     }
   }
