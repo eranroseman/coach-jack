@@ -77,7 +77,11 @@ type RemovedActivityIds = FunctionReturnType<
 const noQueries: RequestForQueries = {};
 const MAX_CONTEXT_MESSAGES = 24;
 const CONTEXT_CHARACTER_BUDGET = 24_000;
+type FailureRecovery = NonNullable<NonNullable<Receipt>["failureRecovery"]>;
+type TurnFailure = { recovery?: FailureRecovery };
+type EditOriginal = { turnId: string; message: string };
 type TranscriptTurn = {
+  failure?: TurnFailure;
   id: string;
   consentVersion: number;
   contextVersion: number;
@@ -185,6 +189,22 @@ function refreshProposal(
   )
     return chat;
   return { ...chat, proposal: { turnId, card } };
+}
+
+function failTurn(
+  chat: Conversation,
+  recovery?: FailureRecovery,
+): Conversation {
+  const latest = chat.transcript.at(-1);
+  if (!latest || (latest.failure && latest.failure.recovery === recovery))
+    return chat;
+  return {
+    ...chat,
+    transcript: [
+      ...chat.transcript.slice(0, -1),
+      { ...latest, failure: { recovery } },
+    ],
+  };
 }
 
 // The subscription and action can arrive in either order. A removal is final,
@@ -451,13 +471,22 @@ export function useConversation(
       if (accessLost) return { ...empty, revoked: true };
       // Only the current turn can prove a grant and retire the old card.
       const current = observed.current;
-      let updated =
+      let updated = state;
+      if (
         current &&
         !(current instanceof Error) &&
         !Array.isArray(current) &&
         !paused(state.turn)
-          ? mergeResult(state, current, current.state !== "running", true)
-          : state;
+      ) {
+        updated = mergeResult(
+          state,
+          current,
+          current.state !== "running",
+          true,
+        );
+        if (current.state === "failed")
+          updated = failTurn(updated, current.failureRecovery);
+      }
       const previous = observed.proposal;
       if (
         proposalTurnId &&
@@ -519,13 +548,18 @@ export function useConversation(
               : reply.recovered
                 ? "recovered"
                 : "answered";
-        const updated = mergeResult(
+        let updated = mergeResult(
           { ...state, turn: { ...state.turn, delivery } },
           reply,
           !reply.pending,
         );
+        // A duplicate can omit the failure flag. Never discard stronger
+        // evidence that already arrived with the receipt.
+        const failure = updated.transcript.at(-1)?.failure;
+        if (!failure && (reply.failed || reply.interrupted))
+          updated = failTurn(updated);
         if (delivery === "interrupted") return clearHistory(updated);
-        if (delivery !== "answered") return updated;
+        if (delivery !== "answered" || reply.failed || failure) return updated;
         const message: ContextMessage = {
           role: "assistant",
           content: reply.text,
@@ -537,22 +571,18 @@ export function useConversation(
             factReview: { ...turnFields(next), ...reply.factReview },
             factStatus: undefined,
           }),
-          reviewSnapshotId: reply.failed
-            ? state.reviewSnapshotId
-            : reply.reviewSnapshotId,
+          reviewSnapshotId: reply.reviewSnapshotId,
           review: reply.draft
             ? { request: next, draft: reply.draft }
             : updated.review,
           transcript: state.transcript.map((entry) =>
             entry.id === next.turnId ? { ...entry, reply: reply.text } : entry,
           ),
-          context: reply.failed
-            ? state.context
-            : recentContext([
-                ...state.context,
-                next.messages[next.messages.length - 1],
-                message,
-              ]),
+          context: recentContext([
+            ...state.context,
+            next.messages[next.messages.length - 1],
+            message,
+          ]),
         };
       });
     } catch (error) {
@@ -841,14 +871,37 @@ export function useConversation(
   }, [read, checkingAccess, consentVersion, contextVersion, finishRead]);
 
   const finished = turn?.reservation === "finished";
+  const latest = chat.transcript.at(-1);
   const waiting =
-    turn?.reservation === "running" || turn?.delivery === "sending";
+    !latest?.failure &&
+    (turn?.reservation === "running" || turn?.delivery === "sending");
   const blocked = consentVersion === null || chat.revoked;
   const busy =
     checkingAccess ||
     chat.factStatus === "saving" ||
     savingDraft ||
     (waiting && !stopped && currentContext);
+  // The transcript preserves the outcome. Only the live subscription can
+  // authorize copying the original message back into the composer.
+  const receipt = observed.current;
+  const editOriginal: EditOriginal | undefined =
+    active &&
+    !blocked &&
+    !busy &&
+    !accessLost &&
+    currentContext &&
+    request.recordId === recordId &&
+    request.conversationId === conversationId &&
+    request.messages.length &&
+    latest?.id === request.turnId &&
+    latest.failure?.recovery === "readOnly" &&
+    receipt &&
+    !(receipt instanceof Error) &&
+    !Array.isArray(receipt) &&
+    receipt.state === "failed" &&
+    receipt.failureRecovery === "readOnly"
+      ? { turnId: latest.id, message: latest.message }
+      : undefined;
   const canRetry =
     !blocked &&
     !savingDraft &&
@@ -1001,6 +1054,7 @@ export function useConversation(
         ? () => finishRead(read)
         : undefined,
     transcript: chat.transcript,
+    editOriginal,
     receipts: chat.receipts,
     corrected(activityId: ActivityId, updated: ReceiptDetail) {
       const detail = receiptDetail(updated);
@@ -1013,6 +1067,7 @@ export function useConversation(
         ),
       }));
     },
+    proposalTurnId,
     proposal: chat.proposal?.card,
     proposalDecision: proposalTurnId ? decisionView(proposalTurnId) : undefined,
     displacedDecision(turnId: string): DecisionView | undefined {
@@ -1027,6 +1082,7 @@ export function useConversation(
     stop: waiting && !stopped ? () => setStopped(true) : undefined,
     resume: stopped ? () => setStopped(false) : undefined,
     recovered:
+      !latest?.failure &&
       finished &&
       (turn.delivery === "lost" ||
         turn.delivery === "pending" ||

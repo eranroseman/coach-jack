@@ -44,13 +44,19 @@ type Props = {
   contextVersion?: number;
   consentVersion: number | null;
   active?: boolean;
+  onViewWeek?: () => void;
   onLogActivity?: (button: HTMLButtonElement) => void;
   draftStarter?: { message: string };
   focusRequest?: object;
 };
 
 export function Coach(props: Props) {
-  return <Conversation key={props.recordId} {...props} />;
+  return (
+    <Conversation
+      key={JSON.stringify([props.recordId, props.conversationId])}
+      {...props}
+    />
+  );
 }
 
 function Conversation({
@@ -60,6 +66,7 @@ function Conversation({
   contextVersion = 0,
   consentVersion,
   active = true,
+  onViewWeek,
   onLogActivity,
   draftStarter,
   focusRequest,
@@ -86,10 +93,11 @@ function Conversation({
   const unsent = useRef<{ consentVersion: number; text: string }>(undefined);
   const proposalPosition = useRef<HTMLDivElement>(null);
   const usedStarter = useRef<Props["draftStarter"]>(undefined);
-  const useStarterButton = useRef<HTMLButtonElement>(null);
+  const replaceDraftButton = useRef<HTMLButtonElement>(null);
   const draftChoiceId = useId();
   const [invalidVersion, setInvalidVersion] = useState<number>();
   const [suggestion, setSuggestion] = useState<{
+    turnId?: string;
     message: string;
     consentVersion: number;
   }>();
@@ -98,8 +106,14 @@ function Conversation({
     earliestRevealed ?? Infinity,
     Math.max(0, chat.transcript.length - TRANSCRIPT_PAGE_SIZE),
   );
-  const starterChoice =
-    suggestion?.consentVersion === consentVersion ? suggestion : undefined;
+  const draftChoice =
+    suggestion?.consentVersion === consentVersion &&
+    (!suggestion.turnId || suggestion.turnId === chat.editOriginal?.turnId)
+      ? suggestion
+      : undefined;
+  useLayoutEffect(() => {
+    if (suggestion && !draftChoice) setSuggestion(undefined);
+  }, [suggestion, draftChoice]);
   const recoveryAction = chat.retry ?? chat.stop ?? chat.resume;
   const recoveryLabel = chat.retry
     ? "Retry"
@@ -129,12 +143,12 @@ function Conversation({
     };
   }, [consentVersion, chat.revoked, chat.checkingAccess]);
 
-  const offerStarter = useCallback(
-    (message: string) => {
+  const offerMessage = useCallback(
+    (message: string, turnId?: string) => {
       const input = composer.current;
       if (!input || chat.busy || consentVersion === null) return;
       if (input.value.trim() && input.value !== message) {
-        setSuggestion({ message, consentVersion });
+        setSuggestion({ message, consentVersion, turnId });
         return;
       }
       input.value = message;
@@ -170,13 +184,13 @@ function Conversation({
     if (!composer.current || chat.busy || !draftStarter) return;
     if (usedStarter.current === draftStarter) return;
     usedStarter.current = draftStarter;
-    offerStarter(draftStarter.message);
-  }, [chat.busy, draftStarter, offerStarter]);
+    offerMessage(draftStarter.message);
+  }, [chat.busy, draftStarter, offerMessage]);
 
   useLayoutEffect(() => {
-    const button = useStarterButton.current;
-    if (starterChoice && button && !button.closest("[hidden]")) button.focus();
-  }, [starterChoice]);
+    const button = replaceDraftButton.current;
+    if (draftChoice && button && !button.closest("[hidden]")) button.focus();
+  }, [draftChoice]);
 
   useLayoutEffect(() => {
     const sent = latestTurn && focusTurn.current === latestTurn.id;
@@ -242,13 +256,14 @@ function Conversation({
   const waitingForReply =
     latestTurn &&
     latestTurn.reply === undefined &&
+    !latestTurn.failure &&
     !chat.recovered &&
     !chat.interrupted &&
     !chat.retry;
   let status = "";
   if (chat.recovered)
     status =
-      "The original reply was lost. Check the saved results here or in Week.";
+      "The original reply was lost. Check the saved results here or in Week before reporting an activity again. Review other changes before asking again.";
   else if (chat.interrupted)
     status =
       "Chat settings changed. Your previous message won’t be sent again.";
@@ -256,6 +271,13 @@ function Conversation({
     status =
       "Waiting paused. Your message can still finish processing and save changes.";
   else if (waitingForReply) status = "Waiting for Coach Jack’s reply…";
+
+  const original = chat.editOriginal;
+  const viewWeek = onViewWeek && (
+    <button type="button" onClick={onViewWeek}>
+      View Week
+    </button>
+  );
 
   return (
     <section id="coach" className="panel" aria-labelledby="coach-heading">
@@ -299,6 +321,8 @@ function Conversation({
           const previous = chat.transcript[transcriptStart + index - 1];
           const decision = chat.displacedDecision(entry.id);
           const latest = entry.id === latestTurn?.id;
+          const hasProposal = chat.proposalTurnId === entry.id;
+          const hasActivityResults = receiptsByTurn.has(entry.id);
           const firstRevealed = index === 0 && earliestRevealed !== undefined;
           return (
             <div className="chat-turn" key={entry.id}>
@@ -339,6 +363,9 @@ function Conversation({
                 {entry.reply !== undefined && (
                   <CoachReply reply={entry.reply} continued={entry.continued} />
                 )}
+                {entry.failure && (
+                  <p role="alert">Coach Jack couldn’t finish this reply.</p>
+                )}
                 {decision && (
                   <ProposalDecisionStatus
                     decision={decision}
@@ -377,6 +404,36 @@ function Conversation({
                       )}
                     </Fragment>
                   ))}
+                {latest && entry.failure && (
+                  <>
+                    {entry.failure.recovery === "readOnly" ? (
+                      <p>You can ask your question again.</p>
+                    ) : (
+                      <>
+                        <p>
+                          {hasActivityResults
+                            ? "Check the saved results here or in Week before reporting the activity again."
+                            : !hasProposal &&
+                              "If you reported an activity, check Week before reporting it again."}{" "}
+                          {hasProposal
+                            ? "Check the proposal below before requesting another change."
+                            : "For other changes, check Week, Lifestyle goals or Settings before asking again."}
+                        </p>
+                        {(hasActivityResults || !hasProposal) && viewWeek}
+                      </>
+                    )}
+                    {original?.turnId === entry.id && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          offerMessage(original.message, original.turnId)
+                        }
+                      >
+                        Edit original message
+                      </button>
+                    )}
+                  </>
+                )}
                 {entry.id === chat.savedTurnId && chat.readInterrupted && (
                   <p role="status">
                     Your activity was saved. Ask again for a fresh answer.
@@ -401,8 +458,11 @@ function Conversation({
                     {chat.retry && (
                       <p role="alert">
                         No reply received. Retry to check the same request.
+                        Check Week before reporting an activity again, or review
+                        the relevant saved changes before making a new request.
                       </p>
                     )}
+                    {(chat.retry || chat.recovered) && viewWeek}
                     {recoveryAction && (
                       <button
                         ref={recoveryControl}
@@ -415,7 +475,7 @@ function Conversation({
                   </>
                 )}
               </article>
-              {latest && (entry.reply || chat.proposal) && (
+              {latest && (entry.reply || entry.failure || chat.proposal) && (
                 <div className="chat-jumps">
                   {chat.proposal && (
                     <button
@@ -560,8 +620,10 @@ function Conversation({
             <>
               <p role="alert">
                 The save couldn’t be confirmed. Reloading clears this draft.
-                Check Week for saved activities.
+                Retry save to check the same request. Check Week for saved
+                activities before reporting the activity again.
               </p>
+              {viewWeek}
               <button type="button" onClick={save}>
                 Retry save
               </button>
@@ -597,7 +659,7 @@ function Conversation({
                 <button
                   type="button"
                   key={pillar}
-                  onClick={() => offerStarter(starters[pillar])}
+                  onClick={() => offerMessage(starters[pillar])}
                 >
                   {pillarLabels[pillar]}
                 </button>
@@ -617,7 +679,7 @@ function Conversation({
                   invalid && "chat-error",
                   pendingProposal && "proposal-warning",
                   chat.draft && "draft-warning",
-                  starterChoice && draftChoiceId,
+                  draftChoice && draftChoiceId,
                 ]
                   .filter(Boolean)
                   .join(" ") || undefined
@@ -630,25 +692,27 @@ function Conversation({
               Enter a message before sending.
             </p>
           )}
-          {starterChoice && (
+          {draftChoice && (
             <div className="chat-starter-choice">
               <p id={draftChoiceId}>
-                You already have a draft. Use the starter in its place?
+                You already have a draft. Use the{" "}
+                {draftChoice.turnId ? "original message" : "starter"} in its
+                place?
               </p>
               <div className="chat-jumps">
                 <button
-                  ref={useStarterButton}
+                  ref={replaceDraftButton}
                   type="button"
                   aria-describedby={draftChoiceId}
                   onClick={() => {
-                    if (!composer.current) return;
-                    composer.current.value = starterChoice.message;
+                    if (!composer.current || chat.busy) return;
+                    composer.current.value = draftChoice.message;
                     composer.current.focus();
                     setSuggestion(undefined);
                     setInvalidVersion(undefined);
                   }}
                 >
-                  Use starter
+                  {draftChoice.turnId ? "Use original message" : "Use starter"}
                 </button>
                 <button
                   type="button"

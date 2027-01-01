@@ -552,7 +552,9 @@ test.each(["complete", "failed"])(
     await click("Resume waiting");
     expect(watch).toHaveBeenLastCalledWith(subscription);
     expect(container.textContent).toContain("More daylight");
-    expect(container.textContent).toContain("original reply");
+    expect(container.textContent).toContain(
+      state === "complete" ? "original reply" : "couldn’t finish this reply",
+    );
     expect(container.querySelectorAll(".chat-receipt")).toHaveLength(1);
     expect(send).toHaveBeenCalledTimes(2);
   },
@@ -1018,6 +1020,157 @@ test("long chat uses recent complete exchanges while earlier messages stay avail
   expect(container.textContent).toContain("Fixture message 1.");
 });
 
+const failedRead = {
+  state: "failed",
+  failureRecovery: "readOnly",
+  receipts: [],
+};
+
+test("a failed receipt after a lost response offers an editable original without replacing a draft", async () => {
+  send
+    .mockRejectedValueOnce(new Error("lost"))
+    .mockResolvedValueOnce({ text: "Answer", receipts: [] });
+  await render();
+  await submit("Original question");
+  const input = container.querySelector<HTMLTextAreaElement>(
+    "textarea[name=message]",
+  )!;
+  input.value = "New draft";
+  observed = failedRead;
+  await render();
+  expect(
+    container.querySelector(".chat-turn .chat-response")?.textContent,
+  ).toContain("Coach Jack couldn’t finish this reply.");
+  expect(container.textContent).not.toMatch(
+    /original reply was lost|before reporting|Retry/,
+  );
+  await click("Edit original message");
+  await click("Keep draft");
+  expect(input.value).toBe("New draft");
+  expect(send).toHaveBeenCalledTimes(1);
+  await click("Edit original message");
+  await click("Use original message");
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe("Original question");
+  expect(input.readOnly).toBe(false);
+  expect(send).toHaveBeenCalledTimes(1);
+  observed = null;
+  await submit("Edited question");
+  expect(send.mock.calls[1][0].messages).toEqual([
+    { role: "user", content: "Edited question" },
+  ]);
+  expect(
+    container.querySelector(".chat-turn .chat-response")?.textContent,
+  ).toContain("couldn’t finish");
+  expect(container.textContent).not.toContain("Edit original message");
+});
+
+test("a late failed action keeps saved results once, preserves a new draft and never offers replay", async () => {
+  const late = deferred<typeof reply & { failed: true }>();
+  send.mockReturnValueOnce(late.promise);
+  await render();
+  await submit();
+  const input = container.querySelector<HTMLTextAreaElement>(
+    "textarea[name=message]",
+  )!;
+  input.value = "New draft";
+  observed = {
+    ...completed,
+    state: "failed",
+    failureRecovery: "possibleWrites",
+  };
+  await render();
+  await updateView(() => late.resolve({ ...reply, failed: true }));
+  expect(container.textContent).toContain(
+    "Coach Jack couldn’t finish this reply.",
+  );
+  expect(container.querySelectorAll(".chat-receipt")).toHaveLength(1);
+  expect(container.textContent).toContain("More daylight");
+  expect(container.textContent).toContain("before reporting");
+  expect(container.textContent).not.toMatch(
+    /Edit original message|Original answer/,
+  );
+  expect(input.value).toBe("New draft");
+});
+
+test.each([
+  "context",
+  "consent",
+  "receipt",
+  "access",
+  "record",
+  "conversation",
+])(
+  "a recovered failure loses the pending replacement on a change of %s",
+  async (change) => {
+    send.mockResolvedValueOnce({
+      recovered: true,
+      text: "Notice",
+      receipts: [],
+    });
+    observed = failedRead;
+    await render();
+    await submit();
+    container.querySelector<HTMLTextAreaElement>(
+      "textarea[name=message]",
+    )!.value = "New draft";
+    await click("Edit original message");
+    expect(container.textContent).toContain("Use original message");
+    if (change === "receipt") observed = { state: "failed", receipts: [] };
+    if (change === "access") observed = new Error("offline");
+    if (change === "conversation")
+      await updateView(() =>
+        root.render(
+          <Coach
+            recordId={"r" as RecordId}
+            conversationId="other"
+            consentVersion={1}
+          />,
+        ),
+      );
+    else
+      await render(
+        change === "consent" ? 2 : 1,
+        change === "record" ? "other" : "r",
+        true,
+        change === "context" ? 1 : 0,
+      );
+    expect(container.textContent).not.toMatch(
+      /Use original message|Edit original message/,
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+  },
+);
+
+test("a work grant with no receipts still directs to saved views and preserves the draft on a visit to Week", async () => {
+  send.mockResolvedValueOnce({ failed: true, text: "Notice", receipts: [] });
+  await renderApp();
+  await submit();
+  expect(container.textContent).not.toContain("Edit original message");
+  observed = {
+    state: "failed",
+    failureRecovery: "possibleWrites",
+    receipts: [],
+  };
+  await renderApp();
+  const input = container.querySelector<HTMLTextAreaElement>(
+    "textarea[name=message]",
+  )!;
+  input.value = "New question";
+  const response = container.querySelector(".chat-response")!;
+  expect(response.textContent).toContain("If you reported an activity");
+  expect(response.textContent).toContain("Settings");
+  expect(response.textContent).not.toMatch(
+    /Activity saved|Edit original message/,
+  );
+  await click("View Week");
+  expect(window.location.hash).toBe("#this-week");
+  await navigate("Coach");
+  expect(document.contains(input)).toBe(true);
+  expect(input.value).toBe("New question");
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
 test("a failed response is shown but excluded from the next model request", async () => {
   send
     .mockResolvedValueOnce({
@@ -1028,7 +1181,9 @@ test("a failed response is shown but excluded from the next model request", asyn
     .mockResolvedValueOnce({ text: "Next answer", receipts: [] });
   await render();
   await submit("Failed text");
-  expect(container.textContent).toContain("Could not finish");
+  expect(container.textContent).toContain(
+    "Coach Jack couldn’t finish this reply.",
+  );
   await submit("Next text");
   expect(send.mock.calls[1][0].messages).toEqual([
     { role: "user", content: "Next text" },

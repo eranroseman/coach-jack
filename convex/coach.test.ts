@@ -144,6 +144,59 @@ async function setup(model = "", initialPrompt?: string | null) {
   return { ...pilot, turn, send };
 }
 
+test("only the latest failed turn has recovery evidence, and a work grant rules out editing", async () => {
+  const { alice, turn } = await setup();
+  await alice.mutation(internal.coachTurns.reserve, {
+    ...turn,
+    sequence: 1,
+    consentVersion: 1,
+  });
+  await alice.mutation(internal.coachTurns.finish, { ...turn, failed: true });
+  expect(await alice.query(api.coachTurns.receipt, turn)).toMatchObject({
+    state: "failed",
+    failureRecovery: "readOnly",
+  });
+  const next = { ...turn, turnId: "second" };
+  await alice.mutation(internal.coachTurns.reserve, {
+    ...next,
+    sequence: 2,
+    consentVersion: 1,
+  });
+  expect(await alice.query(api.coachTurns.receipt, turn)).toEqual({
+    state: "failed",
+    receipts: [],
+  });
+  await alice.mutation(internal.coachTurns.grantWork, next);
+  await alice.mutation(internal.coachTurns.finish, { ...next, failed: true });
+  expect(await alice.query(api.coachTurns.receipt, next)).toEqual({
+    state: "failed",
+    receipts: [],
+    failureRecovery: "possibleWrites",
+  });
+});
+
+test.each(["consent", "context"])(
+  "a change in %s withdraws recovery evidence",
+  async (change) => {
+    const { alice, t, turn } = await setup();
+    await alice.mutation(internal.coachTurns.reserve, {
+      ...turn,
+      sequence: 1,
+      consentVersion: 1,
+    });
+    await alice.mutation(internal.coachTurns.finish, { ...turn, failed: true });
+    if (change === "consent") vi.stubEnv("COACH_MODEL", "changed-model");
+    else
+      await t.run(({ db }) =>
+        db.patch("records", turn.recordId, { contextVersion: 1 }),
+      );
+    expect(await alice.query(api.coachTurns.receipt, turn)).toEqual({
+      state: "failed",
+      receipts: [],
+    });
+  },
+);
+
 async function reviewAndSave(
   { alice, turn, send }: Awaited<ReturnType<typeof setup>>,
   content: string,
@@ -553,6 +606,7 @@ test.each(["file", "revision"] as const)(
     });
     expect(await alice.query(api.coachTurns.receipt, turn)).toEqual({
       state: "failed",
+      failureRecovery: "readOnly",
       receipts: [],
     });
     expect((await send()).recovered).toBe(true);
@@ -1455,6 +1509,7 @@ test("a malformed batch saves nothing and an interrupted generation discards the
   expect(response.draft).toBeUndefined();
   expect(await alice.query(api.coachTurns.receipt, next)).toEqual({
     state: "failed",
+    failureRecovery: "possibleWrites",
     receipts: response.receipts,
   });
   expect((await send("Two walks", next)).receipts).toEqual(response.receipts);
@@ -1876,6 +1931,7 @@ test("a sixth tool call ends generation without offering a draft", async () => {
   expect(reply.receipts).toEqual([]);
   expect(await alice.query(api.coachTurns.receipt, turn)).toEqual({
     state: "failed",
+    failureRecovery: "possibleWrites",
     receipts: reply.receipts,
   });
 });

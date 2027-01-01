@@ -337,13 +337,36 @@ async function result(ctx: QueryCtx, turn: Doc<"coachTurns">) {
 
 export const receipt = query({
   args: turnFields,
-  returns: v.union(v.null(), v.object({ state: turnState, ...snapshot })),
+  returns: v.union(
+    v.null(),
+    v.object({
+      state: turnState,
+      failureRecovery: v.optional(
+        v.union(v.literal("readOnly"), v.literal("possibleWrites")),
+      ),
+      ...snapshot,
+    }),
+  ),
   handler: async (ctx, turn) => {
-    await requireActiveRecord(ctx, turn.recordId);
+    const record = await requireActiveRecord(ctx, turn.recordId);
     const row = await findTurn(ctx, turn);
-    return row?.state
-      ? { state: row.state, ...(await result(ctx, row)) }
-      : null;
+    if (!row?.state) return null;
+    // A read-only question can be latest while an older review stays current.
+    const eligible =
+      row.state === "failed" &&
+      row.contextVersion === record.contextVersion &&
+      row.consentVersion === acceptedVersion(record) &&
+      (await latestTurn(ctx, turn))?._id === row._id;
+    return {
+      state: row.state,
+      ...(await result(ctx, row)),
+      ...(eligible && {
+        failureRecovery:
+          row.readOnly === true
+            ? ("readOnly" as const)
+            : ("possibleWrites" as const),
+      }),
+    };
   },
 });
 

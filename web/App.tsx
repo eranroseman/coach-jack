@@ -237,6 +237,7 @@ function RecordWorkspace({
                   ? coachFocus
                   : undefined
               }
+              onViewWeek={() => navigate("this-week")}
               onLogActivity={(button) => {
                 setLogRequest({
                   returnToCoach: () => {
