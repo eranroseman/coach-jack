@@ -1,6 +1,13 @@
 import { useConvex, useMutation, useQuery } from "convex/react";
 import { ConvexError } from "convex/values";
-import { type FormEvent, type ReactElement, useId, useState } from "react";
+import {
+  type FormEvent,
+  type ReactElement,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { api } from "../convex/_generated/api";
 import { pillars } from "../convex/domain/actions";
 import type { GoalId, Goal, PausePreview } from "../convex/goals";
@@ -8,13 +15,29 @@ import type { RecordId } from "../convex/records";
 
 import { pillarLabels } from "./formatSchedule";
 
-export function Goals({ recordId }: { recordId: RecordId }): ReactElement {
+export function Goals({
+  recordId,
+  active = true,
+  focusHeading = false,
+}: {
+  recordId: RecordId;
+  active?: boolean;
+  focusHeading?: boolean;
+}): ReactElement {
   const heading = useId();
-  const state = useQuery(api.goals.list, { recordId });
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (active && focusHeading) headingRef.current?.focus();
+  }, [active, focusHeading]);
+  const state = useQuery(api.goals.list, active ? { recordId } : "skip");
   const create = useMutation(api.goals.create);
   const client = useConvex();
   const change = useMutation(api.goals.change);
-  const [review, setReview] = useState<{ id: GoalId; preview: PausePreview }>();
+  const [review, setReview] = useState<{
+    id: GoalId;
+    preview: PausePreview;
+    selected: Set<string>;
+  }>();
   const focus = useMutation(api.goals.focus);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
@@ -73,7 +96,7 @@ export function Goals({ recordId }: { recordId: RecordId }): ReactElement {
           recordId,
           id,
         });
-        setReview({ id, preview });
+        setReview({ id, preview, selected: new Set() });
       } else await change({ recordId, id, status, revision: state.revision });
     });
   }
@@ -85,8 +108,7 @@ export function Goals({ recordId }: { recordId: RecordId }): ReactElement {
       id,
       preview: { revision, actions, routines, reminders },
     } = review;
-    const choices = new FormData(event.currentTarget);
-    const checked = (value: string) => choices.has(value);
+    const checked = (value: string) => review.selected.has(value);
     void save(async () => {
       await change({
         recordId,
@@ -104,8 +126,10 @@ export function Goals({ recordId }: { recordId: RecordId }): ReactElement {
     });
   }
   return (
-    <section aria-labelledby={heading}>
-      <h3 id={heading}>Lifestyle goals</h3>
+    <section className="week-section" aria-labelledby={heading}>
+      <h3 ref={headingRef} tabIndex={-1} id={heading}>
+        Lifestyle goals
+      </h3>
       {state ? (
         <>
           {state.goals.length > 0 && (
@@ -161,7 +185,20 @@ export function Goals({ recordId }: { recordId: RecordId }): ReactElement {
                                 </legend>
                                 {review.preview[group].map((key) => (
                                   <label key={key}>
-                                    <input type="checkbox" name={key} />
+                                    <input
+                                      type="checkbox"
+                                      name={key}
+                                      checked={review.selected.has(key)}
+                                      onChange={(event) => {
+                                        const selected = new Set(
+                                          review.selected,
+                                        );
+                                        if (event.currentTarget.checked)
+                                          selected.add(key);
+                                        else selected.delete(key);
+                                        setReview({ ...review, selected });
+                                      }}
+                                    />
                                     {review.preview.labels[key]}
                                   </label>
                                 ))}
@@ -220,38 +257,33 @@ export function Goals({ recordId }: { recordId: RecordId }): ReactElement {
               ))}
             </ul>
           )}
-          <form onSubmit={addGoal}>
-            <label>
-              Pillar
-              <select
-                name="goalPillar"
-                defaultValue=""
-                required
-                disabled={saving}
-              >
-                <option value="" disabled>
-                  Choose a pillar
-                </option>
-                {pillars.map((pillar) => (
-                  <option key={pillar} value={pillar}>
-                    {pillarLabels[pillar]}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              What would you like to change?
-              <input name="goalWords" type="text" required disabled={saving} />
-            </label>
-            <button type="submit" disabled={saving}>
-              Add goal
-            </button>
-          </form>
           {error && <p role="alert">{error}</p>}
         </>
       ) : (
         <p role="status">Loading goals…</p>
       )}
+      <form hidden={!state} onSubmit={addGoal}>
+        <label>
+          Pillar
+          <select name="goalPillar" defaultValue="" required disabled={saving}>
+            <option value="" disabled>
+              Choose a pillar
+            </option>
+            {pillars.map((pillar) => (
+              <option key={pillar} value={pillar}>
+                {pillarLabels[pillar]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          What would you like to change?
+          <input name="goalWords" type="text" required disabled={saving} />
+        </label>
+        <button type="submit" disabled={saving}>
+          Add goal
+        </button>
+      </form>
     </section>
   );
 }

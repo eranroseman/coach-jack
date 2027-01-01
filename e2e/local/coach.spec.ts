@@ -87,7 +87,7 @@ local(
     const first = await signInAs("consent");
     await createCoachingRecord(first, timeZone);
     await expect(
-      first.getByRole("link", { name: "Week", exact: true }),
+      first.getByRole("link", { name: "Plan & progress", exact: true }),
     ).toHaveAttribute("aria-current", "page");
     const second = await signInAs("consent");
 

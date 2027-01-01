@@ -1,3 +1,4 @@
+import { Goals } from "./Goals";
 import { RoutineEditor } from "./RoutineEditor";
 import { ConvexError } from "convex/values";
 import { EntryReview, confirmEntryRemoval } from "./EntryReview";
@@ -419,12 +420,14 @@ export function ThisWeek({
   recordId,
   timeZone,
   active = true,
+  section,
   onCoachDraft,
   logRequest,
 }: {
   recordId: RecordId;
   timeZone: string;
   active?: boolean;
+  section?: "goals";
   onCoachDraft?: (message: string) => void;
   logRequest?: { returnToCoach: () => void };
 }) {
@@ -484,9 +487,17 @@ export function ThisWeek({
   const noticeElement = useRef<HTMLParagraphElement>(null);
   const noticeFocus = useRef<HTMLElement | null>(null);
 
+  const openingLog = useRef(false);
   useLayoutEffect(() => {
-    if (active && canLog && (logOpen || logRequest)) logInput.current?.focus();
-  }, [active, canLog, logOpen, logRequest]);
+    if (
+      active &&
+      canLog &&
+      (logOpen || logRequest) &&
+      (!section || openingLog.current)
+    )
+      logInput.current?.focus();
+    openingLog.current = false;
+  }, [active, canLog, logOpen, logRequest, section]);
 
   useLayoutEffect(() => {
     const source = noticeFocus.current;
@@ -503,7 +514,10 @@ export function ThisWeek({
 
   function beginLog() {
     if (logOpen || logRequest) logInput.current?.focus();
-    else setLogOpen(true);
+    else {
+      openingLog.current = true;
+      setLogOpen(true);
+    }
   }
 
   function closeLog() {
@@ -953,6 +967,11 @@ export function ThisWeek({
             }}
           />
         )}
+        <Goals
+          recordId={recordId}
+          active={active}
+          focusHeading={section === "goals"}
+        />
         <WeekReflections
           key={recordId}
           recordId={recordId}

@@ -11,6 +11,7 @@ import { ACTIVITY_RECEIPT_BATCH_SIZE } from "../convex/domain/activityLimits";
 import type { Goal, GoalId } from "../convex/goals";
 import type { RecordId } from "../convex/records";
 import App from "./App";
+import { destinationFromLocation, pageFromLocation } from "./recordNavigation";
 import { Coach } from "./Coach";
 
 const send = vi.fn(),
@@ -456,7 +457,7 @@ test("weekly data opens on demand, navigation keeps the chat and signing out dis
   expect(container.querySelector("textarea")!.value).toBe("private draft");
   expect(container.textContent).toContain("Original answer");
   expect(send).toHaveBeenCalledTimes(1);
-  await navigate("Week");
+  await navigate("Plan & progress");
   expect(queries).toHaveBeenCalledWith("weekly:overview");
   expect(container.querySelectorAll("#this-week-heading")).toHaveLength(1);
   expect(
@@ -518,7 +519,7 @@ test("history retains Week as the original destination after another session ena
   consentVersion = null;
   await renderApp();
   expect(container.querySelector('[aria-current="page"]')?.textContent).toBe(
-    "Week",
+    "Plan & progress",
   );
   await navigate("Coach");
   expect(document.activeElement).toBe(
@@ -535,7 +536,7 @@ test("history retains Week as the original destination after another session ena
     window.dispatchEvent(new PopStateEvent("popstate"));
   });
   expect(container.querySelector('[aria-current="page"]')?.textContent).toBe(
-    "Week",
+    "Plan & progress",
   );
   expect(send).not.toHaveBeenCalled();
 });
@@ -748,7 +749,7 @@ test("a failed receipt check hides the chat until a retry verifies access, prese
   expect(window.location.hash).toBe("#this-week");
   expect(
     container.querySelector('.record-nav [aria-current="page"]')?.textContent,
-  ).toBe("Week");
+  ).toBe("Plan & progress");
   await navigate("Coach");
   expect(input()).toBeNull();
   observed = { state: "complete", receipts: [] };
@@ -828,7 +829,7 @@ test("an unresolved history check keeps chat hidden across a Week visit", async 
   historyError = new Error("offline");
   await renderApp();
   expect(container.querySelector("textarea[name=message]")).toBeNull();
-  await navigate("Week");
+  await navigate("Plan & progress");
   historyError = undefined;
   historyPending = true;
   await navigate("Coach");
@@ -2396,8 +2397,109 @@ test.each(["temporary", "revoked", "replacement"] as const)(
   },
 );
 
-test("Coach accepts a free-text goal before completing intake", async () => {
-  await render(null);
+test.each([
+  ["coach", "coach", "coach"],
+  ["this-week", "this-week", "this-week"],
+  ["settings", "settings", "settings"],
+  ["this-week/goals", "this-week/goals", "this-week"],
+  ["settings/privacy", "settings/privacy", "settings"],
+  ["this-week/goals/more", "coach", "coach"],
+  ["settings/", "coach", "coach"],
+])(
+  "the initial hash #%s selects its exact destination",
+  (hash, destination, page) => {
+    window.history.replaceState(null, "", `#${hash}`);
+    expect(destinationFromLocation("coach")).toBe(destination);
+    expect(pageFromLocation("coach")).toBe(page);
+  },
+);
+
+function goalsHeading() {
+  const heading = [...container.querySelectorAll("h3")].find(
+    (h) => h.textContent === "Lifestyle goals",
+  );
+  expect(heading).toBeDefined();
+  return heading!;
+}
+
+test("Manage goals opens Plan & progress and Back returns to the same conversation", async () => {
+  const id = "walk" as GoalId;
+  goalState = {
+    goals: [
+      {
+        id,
+        words: "Walk after lunch",
+        pillar: "movement",
+        version: 1,
+        status: "active",
+      },
+    ],
+    revision: 2,
+    focusId: id,
+  };
+  window.history.replaceState(null, "", "#coach");
+  await renderApp();
+  expect(container.textContent).toContain("Current focus: Walk after lunch");
+  expect(container.querySelector('[name="goalWords"]')).toBeNull();
+  const composer = container.querySelector<HTMLTextAreaElement>(
+    "textarea[name=message]",
+  )!;
+  composer.value = "An unsent draft";
+  const manageGoals = [...container.querySelectorAll("a")].find(
+    (a) => a.textContent === "Manage goals",
+  )!;
+  expect(manageGoals.getAttribute("href")).toBe("#this-week/goals");
+  await updateView(() => manageGoals.click());
+  expect(window.location.hash).toBe("#this-week/goals");
+  expect(destinationFromLocation("coach")).toBe("this-week/goals");
+  expect(pageFromLocation("coach")).toBe("this-week");
+  expect(document.activeElement).toBe(goalsHeading());
+  expect(container.querySelector('[aria-current="page"]')?.textContent).toBe(
+    "Plan & progress",
+  );
+  const words =
+    container.querySelector<HTMLInputElement>('[name="goalWords"]')!;
+  words.value = "Another goal";
+  await updateView(() => {
+    window.history.replaceState(null, "", "#coach");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  expect(container.querySelector("textarea[name=message]")).toBe(composer);
+  expect(composer.value).toBe("An unsent draft");
+  expect(send).not.toHaveBeenCalled();
+  await updateView(() => {
+    window.history.replaceState(null, "", "#this-week/goals");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  expect(document.activeElement).toBe(goalsHeading());
+  expect(
+    container.querySelector<HTMLInputElement>('[name="goalWords"]')?.value,
+  ).toBe("Another goal");
+  await navigate("Plan & progress");
+  expect(window.location.hash).toBe("#this-week");
+});
+
+test("goals take focus ahead of an open log when returning from Coach", async () => {
+  window.history.replaceState(null, "", "#this-week");
+  await renderApp();
+  await click("Log activity");
+  expect(document.activeElement).toBe(container.querySelector('[name="type"]'));
+  await navigate("Coach");
+  expect(container.textContent).toContain("Choose a goal to focus on.");
+  await updateView(() =>
+    container
+      .querySelector<HTMLAnchorElement>('a[href="#this-week/goals"]')!
+      .click(),
+  );
+  expect(document.activeElement).toBe(goalsHeading());
+});
+
+test("Plan & progress accepts a free-text goal without chat", async () => {
+  chatOff = true;
+  consentVersion = null;
+  window.history.replaceState(null, "", "#this-week/goals");
+  await renderApp();
+  expect(document.activeElement).toBe(goalsHeading());
   const words = container.querySelector<HTMLInputElement>(
     'input[name="goalWords"]',
   )!;
@@ -2428,7 +2530,7 @@ test("Coach accepts a free-text goal before completing intake", async () => {
   expect(send).not.toHaveBeenCalled();
 });
 
-test("Coach lets the person set and clear focus explicitly", async () => {
+test("Plan & progress lets the person set and clear focus explicitly", async () => {
   const goal: Goal = {
     id: "sleep-goal" as GoalId,
     words: "Wake up feeling rested",
@@ -2437,7 +2539,8 @@ test("Coach lets the person set and clear focus explicitly", async () => {
     version: 1,
   };
   goalState = { ...goalState, goals: [goal] };
-  await render();
+  window.history.replaceState(null, "", "#this-week");
+  await renderApp();
   expect(container.textContent).not.toContain("Current focus");
   expect(focusGoal).not.toHaveBeenCalled();
   await click("Choose as focus");
@@ -2448,7 +2551,7 @@ test("Coach lets the person set and clear focus explicitly", async () => {
   });
 
   goalState = { ...goalState, focusId: goal.id, revision: 3 };
-  await render();
+  await renderApp();
   expect(container.textContent).toContain("Current focus");
   await click("Clear focus");
   expect(focusGoal).toHaveBeenLastCalledWith({
@@ -2618,7 +2721,7 @@ test("same-name flexible commitments show their own pillar and frequency before 
   ]);
 });
 
-test("Coach can cancel a pause or confirm just the selected invitations", async () => {
+test("Plan & progress can cancel a pause or confirm just the selected invitations", async () => {
   const id = "walk" as GoalId;
   goalState = {
     goals: [
@@ -2634,7 +2737,8 @@ test("Coach can cancel a pause or confirm just the selected invitations", async 
     reminders: ["c"],
     labels: { a: "Walk today", b: "Repeat on Fridays", c: "Email tomorrow" },
   });
-  await render();
+  window.history.replaceState(null, "", "#this-week");
+  await renderApp();
   await click("Pause goal");
   expect(container.textContent).toContain("Repeat on Fridays");
   await click("Cancel pause");
@@ -2644,6 +2748,8 @@ test("Coach can cancel a pause or confirm just the selected invitations", async 
     .find((l) => l.textContent?.includes("Email tomorrow"))!
     .querySelector("input")!;
   await updateView(() => checkbox.click());
+  await navigate("Coach");
+  await navigate("Plan & progress");
   await click("Confirm pause");
   expect(changeGoal).toHaveBeenCalledExactlyOnceWith({
     recordId: "r",

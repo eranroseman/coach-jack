@@ -80,7 +80,7 @@ for (const pillar of pillars) {
     await startRecord(page);
     await expect(page.getByRole("navigation").getByRole("link")).toHaveText([
       "Coach",
-      "Week",
+      "Plan & progress",
       "Settings",
     ]);
     await button(page, "Open private lifestyle review").press("Enter");

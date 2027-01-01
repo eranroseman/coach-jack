@@ -17,7 +17,9 @@ import type { RecordId } from "../convex/records";
 import { useConversation } from "./useConversation";
 import { ActivityLogDraft } from "./ActivityLogDraft";
 import { CoachReply } from "./CoachReply";
-import { Goals } from "./Goals";
+import { useQuery } from "convex/react";
+import { api } from "../convex/_generated/api";
+import { isPlainClick } from "./recordNavigation";
 import { ProposalDecisionStatus } from "./ProposalDecisionStatus";
 import "./Coach.css";
 
@@ -44,6 +46,7 @@ type Props = {
   contextVersion?: number;
   consentVersion: number | null;
   active?: boolean;
+  onManageGoals?: () => void;
   onViewWeek?: () => void;
   onLogActivity?: (button: HTMLButtonElement) => void;
   draftStarter?: { message: string };
@@ -66,6 +69,7 @@ function Conversation({
   contextVersion = 0,
   consentVersion,
   active = true,
+  onManageGoals,
   onViewWeek,
   onLogActivity,
   draftStarter,
@@ -242,15 +246,7 @@ function Conversation({
         <a
           href="#this-week"
           onClick={(event) => {
-            if (
-              !onViewWeek ||
-              event.button !== 0 ||
-              event.ctrlKey ||
-              event.metaKey ||
-              event.altKey ||
-              event.shiftKey
-            )
-              return;
+            if (!onViewWeek || !isPlainClick(event)) return;
             event.preventDefault();
             onViewWeek();
           }}
@@ -326,6 +322,9 @@ function Conversation({
           </button>
         )}
       </div>
+      {active && (
+        <GoalFocus recordId={recordId} onManageGoals={onManageGoals} />
+      )}
       {!latestTurn && consentVersion !== null && (
         <p className="coach-intro">
           Choose a topic or tell me in your own words what matters to you. You
@@ -785,9 +784,35 @@ function Conversation({
           timeZone={timeZone}
         />
       )}
-      {active && <Goals recordId={recordId} />}
       {active && <KnowledgeLibrary />}
     </section>
+  );
+}
+
+function GoalFocus({
+  recordId,
+  onManageGoals,
+}: Pick<Props, "recordId" | "onManageGoals">) {
+  const state = useQuery(api.goals.list, { recordId });
+  const focus = state?.goals.find((goal) => goal.id === state.focusId);
+  return (
+    <p>
+      {state &&
+        (focus
+          ? `Current focus: ${focus.words} `
+          : "Choose a goal to focus on. ")}
+      {/* biome-ignore lint/a11y/useValidAnchor: Keep native navigation for modified clicks. */}
+      <a
+        href="#this-week/goals"
+        onClick={(event) => {
+          if (!onManageGoals || !isPlainClick(event)) return;
+          event.preventDefault();
+          onManageGoals();
+        }}
+      >
+        Manage goals
+      </a>
+    </p>
   );
 }
 

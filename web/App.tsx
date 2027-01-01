@@ -17,7 +17,10 @@ import {
 import { api } from "../convex/_generated/api";
 import {
   recordPages,
-  pageFromLocation,
+  destinationFromLocation,
+  pageForDestination,
+  isPlainClick,
+  type RecordDestination,
   type RecordPage,
 } from "./recordNavigation";
 import type {
@@ -148,29 +151,33 @@ function RecordWorkspace({
   const [defaultPage] = useState<RecordPage>(
     chatPermission === "off" ? "this-week" : "coach",
   );
-  const [{ page, visited }, setNavigation] = useState(() => {
-    const page = pageFromLocation(defaultPage);
-    return { page, visited: new Set([page]) };
+  const [{ destination, visited }, setNavigation] = useState(() => {
+    const destination = destinationFromLocation(defaultPage);
+    return { destination, visited: new Set([pageForDestination(destination)]) };
   });
+  const page = pageForDestination(destination);
   const [draftStarter, setDraftStarter] = useState<{ message: string }>();
   const [logRequest, setLogRequest] = useState<{ returnToCoach: () => void }>();
   const returnFocus = useRef<HTMLButtonElement>(null);
   const [coachFocus, setCoachFocus] = useState<object>();
-  const [focusPage, setFocusPage] = useState(afterSetup ? page : undefined);
+  const [focusPage, setFocusPage] = useState(
+    afterSetup ? destination : undefined,
+  );
 
-  const activate = useCallback((page: RecordPage) => {
+  const activate = useCallback((destination: RecordDestination) => {
+    const page = pageForDestination(destination);
     setFocusPage(undefined);
     if (page !== "coach") setCoachFocus(undefined);
-    if (page !== "this-week") setLogRequest(undefined);
+    if (destination !== "this-week") setLogRequest(undefined);
     setNavigation((current) =>
-      current.page === page
+      current.destination === destination
         ? current
-        : { page, visited: new Set([...current.visited, page]) },
+        : { destination, visited: new Set([...current.visited, page]) },
     );
   }, []);
 
   useEffect(() => {
-    const syncPage = () => activate(pageFromLocation(defaultPage));
+    const syncPage = () => activate(destinationFromLocation(defaultPage));
     window.addEventListener("popstate", syncPage);
     window.addEventListener("hashchange", syncPage);
     return () => {
@@ -197,11 +204,11 @@ function RecordWorkspace({
     return () => window.cancelAnimationFrame(frame);
   }, [page]);
 
-  function navigate(nextPage: RecordPage) {
-    if (nextPage !== pageFromLocation(defaultPage)) {
-      window.history.pushState(null, "", `#${nextPage}`);
+  function navigate(next: RecordDestination) {
+    if (window.location.hash !== `#${next}`) {
+      window.history.pushState(null, "", `#${next}`);
     }
-    activate(nextPage);
+    activate(next);
   }
 
   return (
@@ -213,15 +220,7 @@ function RecordWorkspace({
             href={`#${id}`}
             aria-current={page === id ? "page" : undefined}
             onClick={(event) => {
-              if (
-                event.button !== 0 ||
-                event.altKey ||
-                event.ctrlKey ||
-                event.metaKey ||
-                event.shiftKey
-              ) {
-                return;
-              }
+              if (!isPlainClick(event)) return;
               event.preventDefault();
               navigate(id);
             }}
@@ -270,6 +269,7 @@ function RecordWorkspace({
                     ? coachFocus
                     : undefined
                 }
+                onManageGoals={() => navigate("this-week/goals")}
                 onViewWeek={() => navigate("this-week")}
                 onLogActivity={(button) => {
                   setLogRequest({
@@ -294,6 +294,7 @@ function RecordWorkspace({
             <ThisWeek
               {...record}
               active={page === "this-week"}
+              section={destination === "this-week/goals" ? "goals" : undefined}
               logRequest={logRequest}
               onCoachDraft={(message) => {
                 setDraftStarter({ message });

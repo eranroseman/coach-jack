@@ -117,7 +117,8 @@ async function loadedWeek(week: Locator, timeout?: number) {
 
 export async function openWeek(page: Page, timeout?: number) {
   await page
-    .getByRole("link", { name: "Week", exact: true })
+    .getByRole("navigation", { name: "Coaching record", exact: true })
+    .locator('a[href="#this-week"]')
     .click({ timeout });
   const current = page.getByRole("button", {
     name: "Current week",

@@ -32,7 +32,7 @@ smoke(
     const aliceSecond = await signInAs("alice");
     for (const page of [alice, aliceSecond])
       await expect(
-        page.getByRole("link", { name: "Week", exact: true }),
+        page.getByRole("link", { name: "Plan & progress", exact: true }),
       ).toHaveAttribute("aria-current", "page");
     const [aliceWeek, bobWeek] = await Promise.all([
       openWeek(aliceSecond),

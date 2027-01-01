@@ -13,9 +13,9 @@ import { PlanEditor } from "./PlanEditor";
 import { RoutineEditor } from "./RoutineEditor";
 import { ThisWeek, WeekDetails } from "./ThisWeek";
 
-const { query, useQuery, useMutation, usePaginatedQuery } = vi.hoisted(() => ({
+const { query, mockQuery, useMutation, usePaginatedQuery } = vi.hoisted(() => ({
   query: vi.fn(),
-  useQuery: vi.fn(),
+  mockQuery: vi.fn(),
   useMutation: vi.fn(),
   usePaginatedQuery:
     vi.fn<
@@ -27,7 +27,12 @@ const { query, useQuery, useMutation, usePaginatedQuery } = vi.hoisted(() => ({
 }));
 vi.mock("convex/react", () => ({
   useConvex: () => ({ query }),
-  useQuery,
+  useQuery: (op: Parameters<typeof getFunctionName>[0], args: unknown) =>
+    getFunctionName(op) === "goals:list"
+      ? args === "skip"
+        ? undefined
+        : goalList
+      : mockQuery(op, args),
   useMutation,
   usePaginatedQuery,
 }));
@@ -39,7 +44,9 @@ const emptyPage: UsePaginatedQueryResult<never> = {
   loadMore: vi.fn(),
 };
 
+let goalList: { goals: { id: string; words: string; status: string }[] };
 beforeEach(() => {
+  goalList = { goals: [] };
   query
     .mockReset()
     .mockResolvedValue({ expectedVersion: 1, revision: 12, affected: [] });
@@ -170,7 +177,7 @@ test("the Coach planning action follows the selected week's plan", async () => {
   const container = document.createElement("div");
   const root = createRoot(container);
   const onCoachDraft = vi.fn();
-  useQuery.mockImplementation((_, { week }) =>
+  mockQuery.mockImplementation((_, { week }) =>
     week === empty.week
       ? {
           ...empty,
@@ -237,20 +244,20 @@ test("the admitted view refreshes at local midnight and after returning to the t
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-12-21T05:59:59Z"));
   const root = createRoot(document.createElement("div"));
-  useQuery.mockReturnValue(empty);
+  mockQuery.mockReturnValue(empty);
 
   try {
     await act(async () =>
       root.render(<ThisWeek recordId={recordId} timeZone="America/Chicago" />),
     );
-    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
+    expect(mockQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
       recordId,
       week: "2026-W51",
       asOf: "2026-12-20",
     });
 
     await act(async () => vi.advanceTimersByTime(1000));
-    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
+    expect(mockQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
       recordId,
       week: "2026-W52",
       asOf: "2026-12-21",
@@ -260,7 +267,7 @@ test("the admitted view refreshes at local midnight and after returning to the t
     await act(async () =>
       document.dispatchEvent(new Event("visibilitychange")),
     );
-    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
+    expect(mockQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
       recordId,
       week: "2026-W52",
       asOf: "2026-12-22",
@@ -282,7 +289,7 @@ test("a direct log started in a historical week keeps its activity in that week"
   const save = vi.fn().mockResolvedValue({ status: "saved" });
   const confirm = vi.fn().mockReturnValue(false);
   vi.stubGlobal("confirm", confirm);
-  useQuery.mockReturnValue(empty);
+  mockQuery.mockReturnValue(empty);
   useMutation.mockReturnValue(save);
   const click = (name: string) =>
     act(async () =>
@@ -361,7 +368,7 @@ test("a direct log keeps its shown date and retry through the start of a new wee
     .fn()
     .mockRejectedValueOnce(new Error("Lost response"))
     .mockResolvedValueOnce({ status: "saved" });
-  useQuery.mockReturnValue(empty);
+  mockQuery.mockReturnValue(empty);
   useMutation.mockReturnValue(save);
   try {
     await act(async () =>
@@ -379,7 +386,7 @@ test("a direct log keeps its shown date and retry through the start of a new wee
     expect(date.value).toBe("2026-12-20");
     await act(async () => vi.advanceTimersByTime(1000));
     expect(date.value).toBe("2026-12-20");
-    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
+    expect(mockQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
       recordId,
       week: "2026-W51",
       asOf: "2026-12-21",
@@ -423,7 +430,7 @@ test("a completed activity opens prefilled editing and can be removed only after
   const remove = vi.fn().mockResolvedValue({ activityId, status: "removed" });
   const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
   vi.stubGlobal("confirm", confirm);
-  useQuery.mockImplementation((operation) =>
+  mockQuery.mockImplementation((operation) =>
     getFunctionName(operation) === "activities:matches"
       ? [{ id: "two", type: "Walk", label: "Walk · 2026-W51 · 30 min" }]
       : { ...empty, totalActivities: 1 },
@@ -550,7 +557,7 @@ test("a pending edit or removal protects the open activity draft", async () => {
     .mockResolvedValue(undefined);
   const remove = vi.fn().mockReturnValue(removal.promise);
   vi.stubGlobal("confirm", () => true);
-  useQuery.mockReturnValue({ ...empty, totalActivities: 2 });
+  mockQuery.mockReturnValue({ ...empty, totalActivities: 2 });
   usePaginatedQuery.mockImplementation((operation) =>
     getFunctionName(operation) === "weekly:listActivities"
       ? { ...emptyPage, results: [walk, dance] }
@@ -649,7 +656,7 @@ test("a stale draft keeps its version until the person reopens the latest entry"
   useMutation.mockReturnValue(correct);
   const render = (activity: typeof original, active = true) =>
     act(async () => {
-      useQuery.mockReturnValue(
+      mockQuery.mockReturnValue(
         active ? { ...empty, totalActivities: 1 } : undefined,
       );
       usePaginatedQuery.mockImplementation((operation, args) =>
@@ -680,9 +687,9 @@ test("a stale draft keeps its version until the person reopens the latest entry"
     await render(original);
     await click("Edit");
     input("minutes").value = "12";
-    useQuery.mockClear();
+    mockQuery.mockClear();
     await render(latest, false);
-    expect(useQuery).toHaveBeenCalledWith(api.weekly.overview, "skip");
+    expect(mockQuery).toHaveBeenCalledWith(api.weekly.overview, "skip");
     expect(input("minutes").value).toBe("12");
     await render(latest);
     expect(input("minutes").value).toBe("12");
@@ -723,7 +730,7 @@ test("Monday lets the person edit and remove Sunday's entry and return to this w
     date: "2026-12-20",
     minutes: 10,
   };
-  useQuery.mockImplementation((_, { week }) =>
+  mockQuery.mockImplementation((_, { week }) =>
     week === empty.week ? { ...empty, totalActivities: 1 } : empty,
   );
   usePaginatedQuery.mockImplementation((operation, args) =>
@@ -757,7 +764,7 @@ test("Monday lets the person edit and remove Sunday's entry and return to this w
       root.render(<ThisWeek recordId={recordId} timeZone="America/Chicago" />),
     );
     await click("Previous week");
-    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
+    expect(mockQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
       recordId,
       week: empty.week,
       asOf: "2026-12-21",
@@ -769,7 +776,7 @@ test("Monday lets the person edit and remove Sunday's entry and return to this w
     )!;
     minutes.value = "12";
     await click("Current week");
-    expect(useQuery).toHaveBeenCalledWith(api.weekly.overview, {
+    expect(mockQuery).toHaveBeenCalledWith(api.weekly.overview, {
       recordId,
       week: empty.week,
       asOf: "2026-12-21",
@@ -788,7 +795,7 @@ test("Monday lets the person edit and remove Sunday's entry and return to this w
       revision: 12,
     });
     await click("Current week");
-    expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
+    expect(mockQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
       recordId,
       week: "2026-W52",
       asOf: "2026-12-21",
@@ -814,7 +821,7 @@ test.each([
     vi.setSystemTime(new Date(`${today}T12:00Z`));
     const container = document.createElement("div");
     const root = createRoot(container);
-    useQuery.mockReturnValue(empty);
+    mockQuery.mockReturnValue(empty);
     try {
       await act(async () =>
         root.render(<ThisWeek recordId={recordId} timeZone="UTC" />),
@@ -825,7 +832,7 @@ test.each([
       )!;
       expect(button.disabled).toBe(false);
       await act(async () => button.click());
-      expect(useQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
+      expect(mockQuery).toHaveBeenLastCalledWith(api.weekly.overview, {
         recordId,
         week,
         asOf: today,
@@ -849,7 +856,7 @@ test("a reflection edit survives browsing to another week and back", async () =>
   const loadMore = vi.fn();
   const save = deferred();
   useMutation.mockReturnValue(() => save.promise);
-  useQuery.mockReturnValue(empty);
+  mockQuery.mockReturnValue(empty);
   usePaginatedQuery.mockImplementation((operation) =>
     getFunctionName(operation) === "reflections:listWeek"
       ? {
@@ -951,9 +958,7 @@ test("Week saves a flexible connection plan only on explicit submit", async () =
   const root = createRoot(container);
   const save = vi.fn();
   useMutation.mockReturnValue(save);
-  useQuery.mockImplementation((op) =>
-    getFunctionName(op) === "goals:list" ? { goals: [] } : empty,
-  );
+  mockQuery.mockReturnValue(empty);
   try {
     await act(async () =>
       root.render(<PlanEditor recordId={recordId} week={empty.week} />),
@@ -1024,16 +1029,18 @@ test("editing a planned action in Week sends its new day across weeks on save", 
   useMutation.mockImplementation((op) =>
     getFunctionName(op) === "planChanges:apply" ? save : vi.fn(),
   );
-  useQuery.mockImplementation((op) =>
-    getFunctionName(op) === "goals:list"
-      ? {
-          goals: [
-            { id: "paused", words: "Friends", status: "paused" },
-            { id: "retired", words: "Family", status: "retired" },
-          ],
-        }
-      : { ...empty, revision: 7, hasPlan: true, planned: [item] },
-  );
+  goalList = {
+    goals: [
+      { id: "paused", words: "Friends", status: "paused" },
+      { id: "retired", words: "Family", status: "retired" },
+    ],
+  };
+  mockQuery.mockReturnValue({
+    ...empty,
+    revision: 7,
+    hasPlan: true,
+    planned: [item],
+  });
   try {
     await act(async () =>
       root.render(<ThisWeek recordId={recordId} timeZone="America/Chicago" />),
@@ -1119,7 +1126,7 @@ test.each(["Back", "Save", "Save after midnight", "Keep single draft"])(
     const root = createRoot(container);
     const confirm = vi.fn().mockReturnValue(false);
     vi.stubGlobal("confirm", confirm);
-    useQuery.mockReturnValue(empty);
+    mockQuery.mockReturnValue(empty);
     query.mockResolvedValue({
       known: 0,
       basis: { week: empty.week, version: 0 },
@@ -1179,7 +1186,7 @@ test.each(["Back", "Save", "Save after midnight", "Keep single draft"])(
       if (!overnight && mode !== "Save") await click("Back to single entry");
       await act(async () => vi.advanceTimersByTime(1000));
       const keep = mode === "Keep single draft";
-      expect(useQuery.mock.calls.at(-1)?.[1]).toEqual({
+      expect(mockQuery.mock.calls.at(-1)?.[1]).toEqual({
         recordId,
         week: keep ? empty.week : "2026-W52",
         asOf: "2026-12-21",
@@ -1232,34 +1239,30 @@ test("the resume editor previews and submits the same next local week", async ()
   const root = createRoot(container);
   const save = vi.fn();
   useMutation.mockReturnValue(save);
-  useQuery.mockImplementation((op) =>
-    getFunctionName(op) === "goals:list"
-      ? { goals: [] }
-      : [
-          {
-            id: "walk",
-            revision: 2,
-            paused: true,
-            nextWeek: "2027-W06",
-            plan: {
-              date: "2027-02-08",
-              goalIds: [],
-              type: "Walk",
-              pillar: "movement",
-              criteria: { kind: "done" },
-              times: 1,
-              schedule: "",
-              repeat: { kind: "routine", cue: "Lunch", ongoing: true },
-            },
-          },
-        ],
-  );
+  mockQuery.mockReturnValue([
+    {
+      id: "walk",
+      revision: 2,
+      paused: true,
+      nextWeek: "2027-W06",
+      plan: {
+        date: "2027-02-08",
+        goalIds: [],
+        type: "Walk",
+        pillar: "movement",
+        criteria: { kind: "done" },
+        times: 1,
+        schedule: "",
+        repeat: { kind: "routine", cue: "Lunch", ongoing: true },
+      },
+    },
+  ]);
   try {
     await act(async () =>
       root.render(<RoutineEditor recordId={recordId} week="2027-W05" />),
     );
     await act(async () => container.querySelector("button")!.click());
-    expect(useQuery.mock.calls.at(-1)?.[1]).toEqual({
+    expect(mockQuery.mock.calls.at(-1)?.[1]).toEqual({
       recordId,
       currentWeek: "2027-W05",
     });
@@ -1356,11 +1359,10 @@ async function planWorkspace(
     loading: false,
   };
   useMutation.mockReturnValue(save);
-  useQuery.mockImplementation((op, args) => {
+  goalList = { goals: [{ id: "goal", status: "active", words: "Friends" }] };
+  mockQuery.mockImplementation((op, args) => {
     if (args === "skip" || data.loading) return undefined;
     switch (getFunctionName(op)) {
-      case "goals:list":
-        return { goals: [{ id: "goal", status: "active", words: "Friends" }] };
       case "routines:list":
         return [
           {
@@ -1651,10 +1653,8 @@ test.each(["new", "routine"])(
     const root = createRoot(container);
     const save = vi.fn();
     useMutation.mockReturnValue(save);
-    useQuery.mockImplementation((op) => {
+    mockQuery.mockImplementation((op) => {
       switch (getFunctionName(op)) {
-        case "goals:list":
-          return { goals: [] };
         case "routines:list":
           return [
             {
