@@ -50,7 +50,10 @@ const watch = vi.fn(
       ]),
     ),
 );
-const viewer = { status: "admitted" };
+const viewer = { status: "admitted", verifiedEmail: "uninvited@example.test" };
+let authenticated = true;
+const signOut = vi.fn();
+const signIn = vi.fn();
 let consentVersion: number | null;
 let record: { recordId: string; timeZone: string } | null;
 let deletionStatus: "deleting" | null;
@@ -124,15 +127,15 @@ vi.mock("convex/react", () => ({
     loadMore: vi.fn(),
   }),
   useConvex: () => ({ query: countReview }),
-  useConvexAuth: () => ({ isAuthenticated: true }),
+  useConvexAuth: () => ({ isAuthenticated: authenticated }),
   useQuery: (query: Parameters<typeof getFunctionName>[0], args: unknown) =>
     args === "skip" ? undefined : queries(getFunctionName(query)),
 }));
 vi.mock("@convex-dev/auth/react", () => ({
-  useAuthActions: () => ({ signOut: vi.fn() }),
+  useAuthActions: () => ({ signOut }),
 }));
 vi.mock("@convex-dev/auth/methods/google/react", () => ({
-  useSignInWithGoogle: () => ({}),
+  useSignInWithGoogle: () => ({ signIn }),
   useOauth: () => ({}),
 }));
 
@@ -176,6 +179,9 @@ beforeEach(() => {
   historyPending = false;
   watch.mockClear();
   queries.mockClear();
+  authenticated = true;
+  signOut.mockReset();
+  signIn.mockReset();
   viewer.status = "admitted";
   consentVersion = 1;
   record = { recordId: "r", timeZone: "America/Chicago" };
@@ -460,6 +466,9 @@ test("weekly data opens on demand, navigation keeps the chat and signing out dis
   await renderApp();
   expect(container.querySelector("textarea")).toBeNull();
   window.history.replaceState(null, "", "/");
+  authenticated = true;
+  signOut.mockReset();
+  signIn.mockReset();
   viewer.status = "admitted";
   await renderApp();
   expect(container.querySelector("textarea")!.value).toBe("");
@@ -3091,4 +3100,58 @@ test("browsing each reviewed article outside chat sends nothing while consent is
     changeGoal,
   ])
     expect(write).not.toHaveBeenCalled();
+});
+
+test.each(["reject", "error"])(
+  "switch waits for sign-out and recovers from OAuth %s",
+  async (failure) => {
+    viewer.status = "invitationRequired";
+    window.history.replaceState(null, "", "/#week");
+    const returnTo = window.location.href;
+    const pending = deferred<void>();
+    signOut.mockReturnValue(pending.promise);
+    if (failure === "reject") signIn.mockRejectedValueOnce(new Error());
+    else signIn.mockResolvedValueOnce({ status: "error" });
+    await renderApp();
+    await click("Switch Google account");
+    expect(signOut).toHaveBeenCalledOnce();
+    expect(signIn).not.toHaveBeenCalled();
+    authenticated = false;
+    window.history.replaceState(null, "", "/");
+    await renderApp();
+    await updateView(() => pending.resolve());
+    expect(signOut.mock.invocationCallOrder[0]).toBeLessThan(
+      signIn.mock.invocationCallOrder[0],
+    );
+    expect(signIn).toHaveBeenCalledWith({ redirectTo: returnTo });
+    expect(container.querySelector('[role="alert"]')?.textContent).toMatch(
+      /try again/i,
+    );
+    signIn.mockResolvedValueOnce({
+      status: "redirect",
+      redirect: new URL("https://example.test"),
+    });
+    await click("Continue with Google");
+    expect(signIn).toHaveBeenLastCalledWith({ redirectTo: returnTo });
+    expect(signOut).toHaveBeenCalledOnce();
+  },
+);
+
+test("retains the invitation and retries failed sign-out", async () => {
+  viewer.status = "invitationRequired";
+  signOut.mockRejectedValueOnce(new Error());
+  await renderApp();
+  await click("Switch Google account");
+  expect(container.textContent).toContain(viewer.verifiedEmail);
+  expect(container.querySelector('[role="alert"]')?.textContent).toMatch(
+    /try again/i,
+  );
+  expect(signIn).not.toHaveBeenCalled();
+  signIn.mockResolvedValueOnce({
+    status: "redirect",
+    redirect: new URL("https://example.test"),
+  });
+  await click("Switch Google account");
+  expect(signOut).toHaveBeenCalledTimes(2);
+  expect(signIn).toHaveBeenCalledOnce();
 });

@@ -42,27 +42,22 @@ const ThisWeek = lazy(() =>
   import("./ThisWeek").then(({ ThisWeek }) => ({ default: ThisWeek })),
 );
 
-function SignIn() {
-  const { signIn } = useSignInWithGoogle(api.auth);
+type GoogleAccess = {
+  pending: boolean;
+  error?: string;
+  continueWithGoogle: () => Promise<void>;
+};
+
+function SignIn({ pending, error, continueWithGoogle }: GoogleAccess) {
   const { flowError } = useOauth();
-  const [pending, setPending] = useState(false);
-  const [failed, setFailed] = useState(false);
-
-  async function continueWithGoogle() {
-    setFailed(false);
-    setPending(true);
-    const result = await signIn();
-    if (result.status === "error") {
-      setFailed(true);
-      setPending(false);
-    }
-  }
-
   return (
     <section className="panel access-panel" aria-label="Sign in">
       <p>Sign in with your invited Google account.</p>
-      {(failed || (flowError && !pending)) && (
-        <p role="alert">Google sign-in didn’t complete. Please try again.</p>
+      {pending && <p role="status">Opening Google sign-in…</p>}
+      {(error || (flowError && !pending)) && (
+        <p role="alert">
+          {error ?? "Google sign-in didn’t complete. Please try again."}
+        </p>
       )}
       <button
         className="button-primary"
@@ -408,13 +403,16 @@ function CoachingRecord() {
   );
 }
 
-function PilotAccess() {
+function PilotAccess({
+  switchGoogleAccount,
+  ...access
+}: GoogleAccess & { switchGoogleAccount: () => Promise<void> }) {
   const viewer = useQuery(api.pilot.viewer, {});
   const { signOut } = useAuthActions();
   const [signOutFailed, setSignOutFailed] = useState(false);
 
   if (!viewer) return <p role="status">Checking your invitation…</p>;
-  if (viewer.status === "signedOut") return <SignIn />;
+  if (viewer.status === "signedOut") return <SignIn {...access} />;
 
   return (
     <>
@@ -424,15 +422,27 @@ function PilotAccess() {
           aria-labelledby="invitation-heading"
         >
           <h2 id="invitation-heading">Invitation required</h2>
+          {viewer.verifiedEmail && <p>Signed in as {viewer.verifiedEmail}.</p>}
           <p>
-            Sign out and use the Google account that received your invitation.
+            Use the Google account that received your invitation. If you’re
+            unsure which address was invited, ask the person who invited you.
           </p>
+          <button
+            type="button"
+            disabled={access.pending}
+            onClick={switchGoogleAccount}
+          >
+            Switch Google account
+          </button>
+          {access.pending && <p role="status">Switching Google accounts…</p>}
+          {access.error && <p role="alert">{access.error}</p>}
         </section>
       ) : (
         <CoachingRecord />
       )}
       <button
         className="sign-out"
+        disabled={access.pending}
         type="button"
         onClick={async () => {
           setSignOutFailed(false);
@@ -455,6 +465,42 @@ function PilotAccess() {
 export default function App() {
   const { isLoading, isAuthenticated } = useConvexAuth();
 
+  const { signOut } = useAuthActions();
+  const { signIn } = useSignInWithGoogle(api.auth);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
+  const returnUrl = useRef<string>(undefined);
+
+  async function continueWithGoogle() {
+    setPending(true);
+    setError(undefined);
+    try {
+      const result = await signIn({
+        redirectTo: returnUrl.current ?? window.location.href,
+      });
+      if (result.status !== "error") return;
+    } catch {
+      // A rejected request and a provider start error both allow retry.
+    }
+    setError("Google sign-in didn’t complete. Please try again.");
+    setPending(false);
+  }
+
+  async function switchGoogleAccount() {
+    returnUrl.current = window.location.href;
+    setPending(true);
+    setError(undefined);
+    try {
+      await signOut();
+    } catch {
+      setError("Sign-out didn’t complete. Please try again.");
+      setPending(false);
+      return;
+    }
+    await continueWithGoogle();
+  }
+  const access = { pending, error, continueWithGoogle };
+
   return (
     <main className="app-shell">
       <header className="app-header">
@@ -463,9 +509,9 @@ export default function App() {
       {isLoading ? (
         <p role="status">Checking your session…</p>
       ) : isAuthenticated ? (
-        <PilotAccess />
+        <PilotAccess {...access} switchGoogleAccount={switchGoogleAccount} />
       ) : (
-        <SignIn />
+        <SignIn {...access} />
       )}
     </main>
   );

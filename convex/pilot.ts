@@ -9,7 +9,10 @@ import {
 } from "./_generated/server";
 
 type Pilot = { accountId: Id<"users">; verifiedEmail: string };
-type Viewer = { status: "signedOut" | "invitationRequired" | "admitted" };
+type Viewer =
+  | { status: "signedOut" }
+  | { status: "admitted" }
+  | { status: "invitationRequired"; verifiedEmail: string | null };
 
 function findInvite(ctx: QueryCtx | MutationCtx, email: string) {
   return ctx.db
@@ -44,19 +47,25 @@ export async function requirePilot(
 
 export const viewer = query({
   args: {},
-  returns: v.object({
-    status: v.union(
-      v.literal("signedOut"),
-      v.literal("invitationRequired"),
-      v.literal("admitted"),
-    ),
-  }),
+  returns: v.union(
+    v.object({ status: v.literal("signedOut") }),
+    v.object({ status: v.literal("admitted") }),
+    v.object({
+      status: v.literal("invitationRequired"),
+      verifiedEmail: v.union(v.string(), v.null()),
+    }),
+  ),
   handler: async (ctx): Promise<Viewer> => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return { status: "signedOut" };
 
     const pilot = await getPilotForUser(ctx, userId);
-    return { status: pilot ? "admitted" : "invitationRequired" };
+    if (pilot) return { status: "admitted" };
+    const user = await ctx.db.get("users", userId);
+    return {
+      status: "invitationRequired",
+      verifiedEmail: user?.verifiedEmail ?? null,
+    };
   },
 });
 

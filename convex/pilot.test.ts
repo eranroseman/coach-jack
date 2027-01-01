@@ -16,9 +16,11 @@ test("admits only verified invited accounts", async () => {
   });
   await expect(uninvited.query(api.pilot.viewer, {})).resolves.toEqual({
     status: "invitationRequired",
+    verifiedEmail: "uninvited@example.test",
   });
   await expect(unverified.query(api.pilot.viewer, {})).resolves.toEqual({
     status: "invitationRequired",
+    verifiedEmail: null,
   });
   await expect(alice.query(api.pilot.viewer, {})).resolves.toEqual({
     status: "admitted",
@@ -36,6 +38,7 @@ test("revokes a live session’s access", async () => {
   });
   await expect(alice.query(api.pilot.viewer, {})).resolves.toEqual({
     status: "invitationRequired",
+    verifiedEmail: "Alice@example.test",
   });
 });
 
@@ -64,6 +67,7 @@ test("uses the latest verified Google address for admission", async () => {
   });
   await expect(caller.query(api.pilot.viewer, {})).resolves.toEqual({
     status: "invitationRequired",
+    verifiedEmail: "changed@example.test",
   });
 
   await t.mutation(internal.auth.syncGoogleEmail, { userId, method });
@@ -76,6 +80,7 @@ test("uses the latest verified Google address for admission", async () => {
   });
   await expect(caller.query(api.pilot.viewer, {})).resolves.toEqual({
     status: "invitationRequired",
+    verifiedEmail: null,
   });
   await expect(
     t.run((ctx) => ctx.db.get("users", userId)),

@@ -14,6 +14,17 @@ smoke(
       signInAs("alice"),
       signInAs("bob"),
     ]);
+    await alice.setViewportSize({ width: 390, height: 844 });
+    const zone = alice.getByLabel("Confirm your time zone");
+    await zone.fill("Fictional/Invalid");
+    await zone.press("Tab");
+    const start = alice.getByRole("button", {
+      name: "Start my coaching record",
+    });
+    await expect(start).toBeFocused();
+    await start.press("Enter");
+    await expect(zone).toHaveAttribute("aria-invalid", "true");
+    await expect(zone).toBeFocused();
     await Promise.all([
       createCoachingRecord(alice, timeZone),
       createCoachingRecord(bob, timeZone),
@@ -49,6 +60,12 @@ smoke(
     await expect(
       uninvited.getByRole("heading", { name: "Invitation required" }),
     ).toBeVisible();
+    await expect(
+      uninvited.getByText(/^Signed in as uninvited-[\w-]+@example\.test\.$/),
+    ).toBeVisible();
+    await expect(
+      uninvited.getByRole("button", { name: "Switch Google account" }),
+    ).toBeEnabled();
     await expect(
       uninvited.getByRole("button", { name: "Sign out" }),
     ).toBeVisible();
