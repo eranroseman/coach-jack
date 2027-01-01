@@ -1,5 +1,12 @@
 {
   "skills": {
+    "agent-device": {
+      "commit": "1630884055c0d07a7017b9da1dddb0cc124413a7",
+      "computedHash": "38a829e851030c1a98a22cdc5fa9e132307b5062afdf4086b8038f9c8e879508",
+      "skillPath": "skills/agent-device/SKILL.md",
+      "source": "callstack/agent-device",
+      "sourceType": "github"
+    },
     "convex": {
       "commit": "d06f2e4ec07e4db6369b23977b979fcbc16eba62",
       "computedHash": "7dba821a676a4347e944b56cba48038b26d08cbf443260b42c1356bac34a65e0",
@@ -421,6 +428,27 @@
       "computedHash": "65528c78dbfdd32470b4f7f68960fd3545e6589d381c04fab44876466dd7c9d8",
       "skillPath": "plugins/expo/skills/expo-web-to-native/SKILL.md",
       "source": "expo/skills",
+      "sourceType": "github"
+    },
+    "react-native-best-practices": {
+      "commit": "59e9d17446a248b21d86f078fcd0bd2d36db1ca4",
+      "computedHash": "03a527a04426ca72763396170997a51d6d07600100a549f09915a6b4e8dc10c1",
+      "skillPath": "skills/react-native-best-practices/SKILL.md",
+      "source": "callstackincubator/agent-skills",
+      "sourceType": "github"
+    },
+    "react-native-testing": {
+      "commit": "86eea330cba648c63beb5a83ba9b4efeff07094e",
+      "computedHash": "889652b1c3f4e0ed6f113c08a5526719af828bf21e0fffdbdd64f752969db3e5",
+      "skillPath": "skills/react-native-testing/SKILL.md",
+      "source": "callstack/react-native-testing-library",
+      "sourceType": "github"
+    },
+    "vercel-composition-patterns": {
+      "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+      "computedHash": "b65525acaa709f7565aefd21d5def822cb4169cb1e78cd0e4fef630f084ff088",
+      "skillPath": "skills/composition-patterns/SKILL.md",
+      "source": "vercel-labs/agent-skills",
       "sourceType": "github"
     }
   },
