@@ -44,7 +44,7 @@ async function movementHistory(
   ]);
   await first.getByRole("link", { name: "Coach", exact: true }).click();
   await expect(
-    first.getByText(/optional four-week lifestyle review is available/),
+    first.getByText("Your four-week review is ready.", { exact: true }),
   ).toBeVisible();
 
   const page = await signInAs("movementHistory");
@@ -73,6 +73,41 @@ async function movementHistory(
   await expect(reply).toContainText("Missing durations: 1");
 }
 
+const goals = ["Walk with friends", "Get outside"];
+async function chooseGoal(page: Page) {
+  const message = page.getByRole("textbox", { name: "Message" });
+  await message.fill("My walking plan");
+  await page.getByRole("link", { name: "Manage goals" }).click();
+  const section = page.getByRole("region", { name: "Lifestyle goals" });
+  await expect(
+    section.getByRole("heading", { name: "Lifestyle goals" }),
+  ).toBeFocused();
+  for (const goal of goals) {
+    await section.getByLabel("Pillar").selectOption("movement");
+    await section.getByLabel("What would you like to change?").fill(goal);
+    await button(page, "Add goal").click();
+    await expect(section.getByText(goal, { exact: true })).toBeVisible();
+  }
+  await button(page, `Choose as focus: ${goals[0]}`).click();
+  await expect(section.getByText("Current focus")).toBeVisible();
+  await page.goBack();
+  await expect(message).toHaveValue("My walking plan");
+  await expect(
+    page.getByText(`Current focus: ${goals[0]}`, { exact: false }),
+  ).toBeVisible();
+}
+
+async function openReview(page: Page) {
+  await page
+    .getByRole("link", { name: "Open private lifestyle review" })
+    .press("Enter");
+  await expect(page).toHaveURL(/#settings\/privacy$/);
+  await expect(
+    page.getByRole("heading", { name: "Privacy & sharing" }),
+  ).toBeFocused();
+  await expect(button(page, "Save private review")).toBeVisible();
+}
+
 for (const pillar of pillars) {
   local(`lifestyle: ${pillar}`, async ({ signInAs }) => {
     if (pillar === "movement") await movementHistory(signInAs);
@@ -83,7 +118,14 @@ for (const pillar of pillars) {
       "Plan & progress",
       "Settings",
     ]);
-    await button(page, "Open private lifestyle review").press("Enter");
+    if (pillar === "movement") {
+      await chooseGoal(page);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(
+        page.getByText("Your four-week review is ready.", { exact: true }),
+      ).toBeVisible();
+    }
+    await openReview(page);
     await button(page, "Save private review").click();
     await expect(page.getByText(/— Unrated/)).toHaveCount(6);
     const [type, times] = examples[pillar];
@@ -97,6 +139,8 @@ for (const pillar of pillars) {
     await form.getByLabel("Action", { exact: true }).fill(type);
     await form.getByLabel("Times this week").fill(String(times));
     if (pillar === "movement") {
+      for (const goal of goals)
+        await form.getByLabel(`Supports ${goal}`).check();
       const repetitions = form.getByLabel("Times this week");
       await repetitions.clear();
       await repetitions.pressSequentially("1e");
@@ -107,6 +151,10 @@ for (const pillar of pillars) {
         type,
       );
       await openPreviousWeek(page);
+      const section = page.getByRole("region", { name: "Lifestyle goals" });
+      for (const goal of goals)
+        await expect(section.getByText(goal, { exact: true })).toBeVisible();
+      await expect(section.getByText("Current focus")).toBeVisible();
       await button(page, "Current week").click();
       await expect(form.getByLabel("Schedule (optional)")).toHaveValue(
         "After lunch",
@@ -149,7 +197,10 @@ for (const pillar of pillars) {
       .getByRole("listitem");
     await expect(entries).toHaveCount(1);
     await expect(entries).toContainText(type);
-    expect(await savedWeek(pillar, date)).toMatchObject({
+    const saved = await savedWeek(pillar, date);
+    if (pillar === "movement")
+      expect(new Set(saved.planned[0].goalIds).size).toBe(2);
+    expect(saved).toMatchObject({
       planned: [{ type, pillar, times, date: null, fulfilledCount: 1 }],
       activities: [{ type, pillar, date }],
       completedCount: 1,
@@ -172,16 +223,60 @@ local(
       const hit = /LOCAL_SHARING (\d+) (\d+)/.exec(event.text());
       if (hit) counts.push([Number(hit[1]), Number(hit[2])]);
     });
-    await button(first, "Open private lifestyle review").click();
-    await first.getByLabel("Restorative sleep", { exact: true }).fill("8");
-    await button(first, "Save private review").click();
-    await button(first, "Remember this").click();
-    await expect(button(first, "Withdraw permission")).toBeVisible();
+    await first.setViewportSize({ width: 390, height: 844 });
+    await openReview(first);
+    const sleep = first.getByLabel("Restorative sleep", { exact: true });
+    await sleep.fill("6");
+    await openWeek(first);
+    await first.getByRole("link", { name: "Settings" }).click();
+    await expect(sleep).toHaveValue("6");
+    await expect(
+      first.getByRole("group", { name: "Email reminders" }),
+    ).toBeVisible();
+    await expect(button(first, "Review record deletion")).toBeVisible();
+    const second = await signInAs("privacy");
+    await second.getByRole("link", { name: "Settings" }).click();
+    await second.goto(new URL("#settings/privacy", second.url()).href);
+    await expect(
+      second.getByRole("heading", { name: "Privacy & sharing" }),
+    ).toBeFocused();
+    await second.getByLabel("Restorative sleep", { exact: true }).fill("8");
+    await button(second, "Save private review").click();
+    const stale = first.getByRole("region", { name: "Unsaved review" });
+    await expect(stale).toContainText("Restorative sleep — 6");
+    await expect(stale.getByRole("spinbutton")).toHaveCount(0);
+    await expect(button(first, "Save private review")).toHaveCount(0);
+    const firstRating = first.getByRole("form", {
+      name: "Restorative sleep rating",
+    });
+    const rating = second.getByRole("form", {
+      name: "Restorative sleep rating",
+    });
+    await expect(firstRating.getByRole("spinbutton")).toHaveValue("8");
+    await expect(firstRating).toContainText("Private");
+    await button(first, "Discard draft").click();
+    await expect(stale).toHaveCount(0);
+    await expect(
+      first.getByRole("heading", { name: /^\d{4}-\d{2}-\d{2}$/ }),
+    ).toHaveCount(1);
+    await button(first, "Share with this chat").press("Enter");
+    await expect(firstRating.getByRole("status")).toHaveText(
+      "Shared with this chat.",
+    );
+    await expect(firstRating.getByRole("heading")).toBeFocused();
+    await expect(rating).toContainText("Shared in another chat only.");
+    await expect(button(second, "Open Coach")).toHaveCount(0);
+    await button(first, "Open Coach").click();
+    await expect(first.getByRole("log").getByRole("article")).toHaveCount(0);
+    await first.getByRole("link", { name: "Settings" }).click();
+    await button(first, "Share with future chats").press("Enter");
+    await expect(firstRating.getByRole("heading")).toBeFocused();
+    await expect(rating).toContainText("Shared with future chats.");
+    await first.getByRole("link", { name: "Coach", exact: true }).click();
+    await expect(first.getByRole("log").getByRole("article")).toHaveCount(0);
     await expect(await ask(first, "Echo shared rating")).toContainText(
       "Sleep echo",
     );
-    const second = await signInAs("privacy");
-    await button(second, "Open private lifestyle review").click();
     const date = today().toString();
     const instruction = `Check sharing ${date}`;
     await ask(first, instruction);
@@ -194,10 +289,8 @@ local(
     await expect.poll(() => counts).toEqual([[1, 1]]);
     const saved = await savedWeek("privacy", date);
     expect(saved.activities).toHaveLength(1);
-    await button(second, "Withdraw permission").click();
-    const rating = second.getByRole("form", {
-      name: "Restorative sleep rating",
-    });
+    await button(second, "Withdraw sharing").press("Enter");
+    await expect(rating.getByRole("heading")).toBeFocused();
     await expect(rating).toContainText("Private");
     await expect(rating.getByRole("spinbutton")).toHaveValue("8");
     await expect(first.getByText(/Ask again for a fresh answer/)).toBeVisible();
@@ -214,6 +307,15 @@ local(
         [0, 0],
       ]);
     await expect(receipts).toHaveCount(1);
+    await button(second, "Share with future chats").click();
+    await expect(rating).toContainText("Shared with future chats.");
+    await rating.getByRole("spinbutton").fill("7");
+    await button(second, "Save correction").press("Enter");
+    await expect(rating.getByRole("status")).toContainText("Correction saved");
+    await expect(button(second, "Save correction")).toBeFocused();
+    await first.getByRole("link", { name: "Settings" }).click();
+    await expect(firstRating).toContainText("Private");
+    await expect(firstRating.getByRole("spinbutton")).toHaveValue("7");
     await button(second, "Delete rating").click();
     await expect(
       second.getByRole("group", { name: "Review rating deletion" }),

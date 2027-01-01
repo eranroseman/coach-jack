@@ -1,6 +1,5 @@
 import { pillars, pillarLabels, type Pillar } from "../convex/domain/actions";
 import { KnowledgeLibrary } from "./KnowledgeLibrary";
-import { LifestyleReview } from "./LifestyleReview";
 import {
   Fragment,
   lazy,
@@ -40,7 +39,6 @@ const starters: Record<Pillar, string> = {
 const TRANSCRIPT_PAGE_SIZE = 30;
 
 type Props = {
-  timeZone?: string;
   recordId: RecordId;
   conversationId?: string;
   contextVersion?: number;
@@ -63,7 +61,6 @@ export function Coach(props: Props) {
 }
 
 function Conversation({
-  timeZone,
   recordId,
   conversationId: tab,
   contextVersion = 0,
@@ -775,14 +772,6 @@ function Conversation({
             Send
           </button>
         </form>
-      )}
-      {active && (
-        <LifestyleReview
-          conversationId={conversationId}
-          consentVersion={consentVersion}
-          recordId={recordId}
-          timeZone={timeZone}
-        />
       )}
       {active && <KnowledgeLibrary />}
     </section>

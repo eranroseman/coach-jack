@@ -14,6 +14,7 @@ type RecordInfo = { recordId: Id<"records">; timeZone: string };
 type SettingsProps = {
   record: RecordInfo | null;
   active?: boolean;
+  openFromPrivacy?: boolean;
   conversationId?: string;
   consentVersion?: number | null;
   chatPermission?: ChatPermission;
@@ -47,8 +48,14 @@ export function Settings({
   chatPermission,
   onOpenCoach,
   active = true,
+  openFromPrivacy = false,
   onDeletionRequested,
 }: SettingsProps) {
+  const privacyHeading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (record?.recordId && active && openFromPrivacy)
+      privacyHeading.current?.focus();
+  }, [active, openFromPrivacy, record?.recordId]);
   if (!record) return null;
 
   return (
@@ -76,20 +83,26 @@ export function Settings({
           )}
         </section>
       )}
-      {active && (
+      <section aria-labelledby="privacy-heading">
+        <h3 id="privacy-heading" ref={privacyHeading} tabIndex={-1}>
+          Privacy &amp; sharing
+        </h3>
         <LifestyleReview
-          conversationId={conversationId}
+          active={active}
+          openFromPrivacy={openFromPrivacy}
+          onOpenCoach={onOpenCoach}
+          conversationId={chatPermission === "on" ? conversationId : undefined}
           consentVersion={consentVersion}
           key={`${record.recordId}-review`}
           {...record}
         />
-      )}
-      {active && (
-        <SavedFacts
-          key={`${record.recordId}-facts`}
-          recordId={record.recordId}
-        />
-      )}
+        {active && (
+          <SavedFacts
+            key={`${record.recordId}-facts`}
+            recordId={record.recordId}
+          />
+        )}
+      </section>
       <RecordDeletion
         key={`deletion-${record.recordId}`}
         record={record}

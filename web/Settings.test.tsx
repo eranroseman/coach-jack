@@ -20,7 +20,13 @@ const editFact = vi.fn();
 const update = vi.fn();
 let factVersion = 3;
 let ratingVersion = 1;
-let sharing = { kind: "remember" };
+let reviewState: "loading" | "due" | "saved" = "saved";
+let ratingValue = 3;
+let sharing: {
+  kind: string;
+  conversationId?: string;
+  consentVersion?: number;
+} = { kind: "remember" };
 const query = vi.fn();
 const confirmDeletion = vi.fn();
 vi.mock("convex/react", () => ({
@@ -33,23 +39,27 @@ vi.mock("convex/react", () => ({
       : getFunctionName(query) === "reminders:preferences"
         ? preferences(args)
         : getFunctionName(query) === "lifestyleReviews:history"
-          ? {
-              due: false,
-              reviews: [
-                {
-                  date: "2026-12-20",
-                  ratings: [
+          ? reviewState === "loading"
+            ? undefined
+            : reviewState === "due"
+              ? { due: true, reviews: [] }
+              : {
+                  due: false,
+                  reviews: [
                     {
-                      id: "rating",
-                      pillar: "sleep",
-                      version: ratingVersion,
-                      value: 3,
-                      sharing,
+                      date: "2026-12-20",
+                      ratings: [
+                        {
+                          id: "rating",
+                          pillar: "sleep",
+                          version: ratingVersion,
+                          value: ratingValue,
+                          sharing,
+                        },
+                      ],
                     },
                   ],
-                },
-              ],
-            }
+                }
           : null,
   useMutation: (mutation: Parameters<typeof getFunctionName>[0]) =>
     getFunctionName(mutation) === "coachingFacts:edit"
@@ -363,7 +373,7 @@ test("Settings shows dated sparse ratings and sends versioned corrections and de
     expect(panel.textContent?.match(/Unrated/g)).toHaveLength(5);
     await act(async () =>
       [...panel.querySelectorAll("button")]
-        .find((b) => b.textContent === "Withdraw permission")!
+        .find((b) => b.textContent === "Withdraw sharing")!
         .click(),
     );
     expect(update).toHaveBeenLastCalledWith({
@@ -374,21 +384,26 @@ test("Settings shows dated sparse ratings and sends versioned corrections and de
     });
     expect(
       [...panel.querySelectorAll("button")].some(
-        (button) => button.textContent === "Discuss this now",
+        (button) => button.textContent === "Share with this chat",
       ),
     ).toBe(false);
     sharing = { kind: "private" };
     await act(async () =>
       root.render(
-        <Settings record={record} conversationId="here" consentVersion={2} />,
+        <Settings
+          record={record}
+          conversationId="here"
+          consentVersion={2}
+          chatPermission="on"
+        />,
       ),
     );
     for (const [label, scope] of [
       [
-        "Discuss this now",
+        "Share with this chat",
         { kind: "now", conversationId: "here", consentVersion: 2 },
       ],
-      ["Remember this", { kind: "remember" }],
+      ["Share with future chats", { kind: "remember" }],
     ] as const) {
       await act(async () =>
         [...panel.querySelectorAll("button")]
@@ -603,5 +618,188 @@ test("collapsed rating history announces a pending deletion and keeps disclosure
     await act(async () => root.unmount());
     container.remove();
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});
+
+function reviewFixture() {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const show = (props: Partial<React.ComponentProps<typeof Settings>> = {}) =>
+    act(async () =>
+      root.render(<Settings record={record} openFromPrivacy {...props} />),
+    );
+  const button = (name: string) =>
+    [...container.querySelectorAll("button")].find(
+      (b) => b.textContent === name,
+    );
+  async function close() {
+    reviewState = "saved";
+    ratingVersion = 1;
+    ratingValue = 3;
+    sharing = { kind: "remember" };
+    await act(async () => root.unmount());
+    container.remove();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+  return { container, show, button, close };
+}
+
+test.each(["refresh", "STALE_REVIEW"])(
+  "a failed review save survives a tab switch and another tab’s saved review leaves a read-only draft (%s)",
+  async (race) => {
+    const { container, show, button, close } = reviewFixture();
+    try {
+      reviewState = "loading";
+      await show();
+      reviewState = "due";
+      await show();
+      const input = () =>
+        container.querySelector<HTMLInputElement>('[name="sleep"]');
+      expect(input()).toBeTruthy();
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          "value",
+        )!.set!.call(input(), "6");
+        input()!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      update.mockRejectedValueOnce(new Error("offline"));
+      await act(async () => button("Save private review")!.click());
+      expect(update).toHaveBeenLastCalledWith({
+        recordId: record.recordId,
+        revision: 0,
+        values: { sleep: 6 },
+      });
+      expect(container.textContent).toContain("Couldn’t save the review");
+      await show({ active: false, openFromPrivacy: false });
+      await show({ openFromPrivacy: false });
+      expect(input()?.value).toBe("6");
+      if (race === "STALE_REVIEW") {
+        update.mockRejectedValueOnce(new ConvexError("STALE_REVIEW"));
+        await act(async () => button("Save private review")!.click());
+        expect(button("Save private review")).toBeUndefined();
+        expect(container.textContent).toContain("Unsaved review");
+      }
+      ratingValue = 8;
+      reviewState = "saved";
+      await show({ openFromPrivacy: false });
+      expect(input()).toBeNull();
+      expect(
+        container.querySelector('[aria-label="Unsaved review"]')?.textContent,
+      ).toContain("6");
+      expect(
+        container.querySelector<HTMLInputElement>('[name="rating"]')?.value,
+      ).toBe("8");
+      expect(button("Save private review")).toBeUndefined();
+      await act(async () => button("Discard draft")!.click());
+      expect(container.textContent).not.toContain("Unsaved review");
+    } finally {
+      await close();
+    }
+  },
+);
+
+test("rating sharing requires an eligible chat and restores focus to the row", async () => {
+  const { container, show, button, close } = reviewFixture();
+  const chat = {
+    conversationId: "here",
+    consentVersion: 2,
+    chatPermission: "on",
+    onOpenCoach: vi.fn(),
+  } as const;
+  try {
+    sharing = { kind: "private" };
+    for (const props of [
+      { ...chat, conversationId: undefined },
+      { ...chat, consentVersion: null },
+      { ...chat, chatPermission: "off" as const },
+    ]) {
+      await show(props);
+      expect(button("Share with this chat")).toBeUndefined();
+      expect(button("Share with future chats")).toBeDefined();
+    }
+    await show(chat);
+    const row = container.querySelector(
+      'form[aria-label="Restorative sleep rating"]',
+    )!;
+    const action = button("Share with this chat")!;
+    const pending = pendingDeletion();
+    update.mockReturnValueOnce(pending.promise);
+    action.focus();
+    await act(async () => action.click());
+    sharing = { kind: "now", conversationId: "here", consentVersion: 2 };
+    ratingVersion++;
+    await show(chat);
+    await act(async () => pending.resolve());
+    expect(row.contains(document.activeElement)).toBe(true);
+    expect(row.querySelector('[role="status"]')?.textContent).toBe(
+      "Shared with this chat.",
+    );
+    expect(chat.onOpenCoach).not.toHaveBeenCalled();
+    await act(async () => button("Open Coach")!.click());
+    expect(chat.onOpenCoach).toHaveBeenCalledOnce();
+    await show({ ...chat, consentVersion: null });
+    expect(button("Open Coach")).toBeUndefined();
+    expect(row.textContent).not.toContain("Shared with this chat.");
+    const withdrawal = pendingDeletion();
+    update.mockReturnValueOnce(withdrawal.promise);
+    button("Withdraw sharing")!.focus();
+    await act(async () => button("Withdraw sharing")!.click());
+    const other = button("Close private lifestyle review")!;
+    other.focus();
+    await show({ ...chat, active: false });
+    await act(async () => withdrawal.resolve());
+    expect(document.activeElement).toBe(other);
+  } finally {
+    await close();
+  }
+});
+
+test("a blank review skips the cycle without announcing a competing save while its write settles", async () => {
+  const { container, show, button, close } = reviewFixture();
+  try {
+    reviewState = "due";
+    await show();
+    const pending = pendingDeletion();
+    update.mockReturnValueOnce(pending.promise);
+    await act(async () => button("Save private review")!.click());
+    expect(update).toHaveBeenLastCalledWith({
+      recordId: record.recordId,
+      revision: 0,
+      values: {},
+    });
+    reviewState = "saved";
+    await show();
+    expect(container.textContent).not.toContain("A review was saved elsewhere");
+    await act(async () => pending.resolve());
+    expect(container.textContent).not.toContain("Unsaved review");
+    expect(button("Save private review")).toBeUndefined();
+    expect(container.textContent).toContain("Review skipped.");
+  } finally {
+    await close();
+  }
+});
+
+test("a correction submitted from the rating field keeps focus in the updated row", async () => {
+  const { container, show, close } = reviewFixture();
+  try {
+    await show();
+    const input = container.querySelector<HTMLInputElement>(
+      'input[name="rating"]',
+    )!;
+    const row = input.form!;
+    input.focus();
+    input.value = "8";
+    await act(async () => row.requestSubmit());
+    ratingValue = 8;
+    ratingVersion++;
+    sharing = { kind: "private" };
+    await show();
+    expect(row.contains(document.activeElement)).toBe(true);
+    expect(row.querySelector("input")?.value).toBe("8");
+  } finally {
+    await close();
   }
 });

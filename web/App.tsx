@@ -156,6 +156,10 @@ function RecordWorkspace({
     return { destination, visited: new Set([pageForDestination(destination)]) };
   });
   const page = pageForDestination(destination);
+  const history = useQuery(
+    api.lifestyleReviews.history,
+    page === "coach" ? { recordId: record.recordId, asOf: today } : "skip",
+  );
   const [draftStarter, setDraftStarter] = useState<{ message: string }>();
   const [logRequest, setLogRequest] = useState<{ returnToCoach: () => void }>();
   const returnFocus = useRef<HTMLButtonElement>(null);
@@ -232,6 +236,22 @@ function RecordWorkspace({
       <RefreshRoutines key={today} recordId={record.recordId} />
       {visited.has("coach") && (
         <div hidden={page !== "coach"}>
+          {page === "coach" && history?.due && (
+            <aside>
+              <p>Your four-week review is ready.</p>
+              {/* biome-ignore lint/a11y/useValidAnchor: Preserve native navigation for modified clicks. */}
+              <a
+                href="#settings/privacy"
+                onClick={(event) => {
+                  if (!isPlainClick(event)) return;
+                  event.preventDefault();
+                  navigate("settings/privacy");
+                }}
+              >
+                Open private lifestyle review
+              </a>
+            </aside>
+          )}
           {consentVersion === null && (
             <Suspense fallback={<p role="status">Loading the agreement…</p>}>
               {page === "coach" && <FocusHeading id="consent-heading" />}
@@ -259,7 +279,6 @@ function RecordWorkspace({
               <Coach
                 conversationId={conversationId}
                 contextVersion={record.contextVersion}
-                timeZone={record.timeZone}
                 recordId={record.recordId}
                 active={page === "coach"}
                 consentVersion={consentVersion}
@@ -309,7 +328,8 @@ function RecordWorkspace({
           <Suspense fallback={<p role="status">Loading Settings…</p>}>
             {focusPage === "settings" && <FocusHeading id="settings-heading" />}
             <Settings
-              conversationId={conversationId}
+              openFromPrivacy={destination === "settings/privacy"}
+              conversationId={visited.has("coach") ? conversationId : undefined}
               consentVersion={consentVersion}
               chatPermission={chatPermission}
               onOpenCoach={() => navigate("coach")}

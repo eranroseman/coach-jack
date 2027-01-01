@@ -1,5 +1,6 @@
 import { useMutation, useQuery } from "convex/react";
-import { useRef, useState, type FormEvent } from "react";
+import { ConvexError } from "convex/values";
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../convex/_generated/api";
 import { pillars, pillarLabels, type Pillar } from "../convex/domain/actions";
 import type { Rating, Sharing } from "../convex/lifestyleReviews";
@@ -8,9 +9,20 @@ import { useLocalToday } from "./useLocalToday";
 
 import { useDeletionReview } from "./SavedFacts";
 
-type Conversation = { conversationId?: string; consentVersion?: number | null };
+type ReviewDraft = {
+  revision: number;
+  values: Partial<Record<Pillar, string>>;
+};
+type Conversation = {
+  active?: boolean;
+  onOpenCoach?: () => void;
+  conversationId?: string;
+  consentVersion?: number | null;
+};
 
 function RatingEditor({
+  active,
+  onOpenCoach,
   conversationId,
   consentVersion,
   rating,
@@ -27,18 +39,40 @@ function RatingEditor({
     sharing.kind === "now" &&
     sharing.consentVersion === consentVersion &&
     sharing.conversationId === conversationId;
-  const [changed, setChanged] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const initiator = useRef<Element | null>(null);
+  const [changedVersion, setChangedVersion] = useState<number>();
+  const changed = changedVersion === rating.version;
+  const [correctedVersion, setCorrectedVersion] = useState<number>();
   const edit = useMutation(api.lifestyleReviews.edit);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
-  async function save(value: number | Sharing) {
+  // A reactive update can remove a sharing action before the mutation resolves.
+  useLayoutEffect(() => {
+    const button = initiator.current;
+    if (!button) return;
+    if (
+      active &&
+      !button.isConnected &&
+      document.activeElement === document.body
+    )
+      heading.current?.focus();
+    if (!active || !button.isConnected || document.activeElement !== button)
+      initiator.current = null;
+  });
+  async function save(value: number | Sharing, button: HTMLElement | null) {
+    if (pending) return;
+    initiator.current = document.activeElement === button ? button : null;
     setPending(true);
     setError(false);
     try {
       const args = { id: rating.id, recordId, version: rating.version };
-      if (typeof value === "number") await edit({ ...args, value });
-      else await share({ ...args, sharing: value });
+      if (typeof value === "number") {
+        await edit({ ...args, value });
+        if (value !== rating.value) setCorrectedVersion(rating.version + 1);
+      } else await share({ ...args, sharing: value });
     } catch {
+      initiator.current = null;
       setError(true);
     } finally {
       setPending(false);
@@ -49,24 +83,36 @@ function RatingEditor({
       aria-label={`${pillarLabels[rating.pillar]} rating`}
       onSubmit={(event) => {
         event.preventDefault();
-        void save(Number(new FormData(event.currentTarget).get("rating")));
+        void save(
+          Number(new FormData(event.currentTarget).get("rating")),
+          event.currentTarget.querySelector(":focus"),
+        );
       }}
     >
+      <h5 ref={heading} tabIndex={-1}>
+        {pillarLabels[rating.pillar]} rating
+      </h5>
       <label>
         {pillarLabels[rating.pillar]}{" "}
         <input
+          key={rating.version}
+          readOnly={pending}
           required
           type="number"
           name="rating"
           min={1}
           max={10}
           onChange={(event) =>
-            setChanged(event.currentTarget.valueAsNumber !== rating.value)
+            setChangedVersion(
+              event.currentTarget.valueAsNumber !== rating.value
+                ? rating.version
+                : undefined,
+            )
           }
           defaultValue={rating.value}
         />
       </label>
-      <button type="submit" disabled={pending}>
+      <button type="submit" aria-disabled={pending}>
         Save correction
       </button>
       <button
@@ -76,47 +122,63 @@ function RatingEditor({
       >
         Delete rating
       </button>
-      <p>
+      <p role="status">
         {sharing.kind === "private"
-          ? "Private"
+          ? correctedVersion === rating.version
+            ? "Correction saved. Private"
+            : "Private"
           : sharing.kind === "remember"
-            ? "Shared with Jack until you withdraw permission."
+            ? "Shared with future chats."
             : here
-              ? "Shared in this conversation only."
+              ? "Shared with this chat."
               : sharing.consentVersion === consentVersion
-                ? "Shared in another conversation only."
+                ? "Shared in another chat only."
                 : consentVersion == null
                   ? "Temporary sharing is paused."
                   : "Temporary sharing has ended."}
       </p>
+      {here && onOpenCoach && (
+        <button type="button" onClick={onOpenCoach}>
+          Open Coach
+        </button>
+      )}
       {changed && <p>Save your correction before sharing the new rating.</p>}
       {conversationId && consentVersion != null && !here && (
         <button
           type="button"
-          disabled={pending || changed}
-          onClick={() =>
-            void save({ kind: "now", conversationId, consentVersion })
+          disabled={changed}
+          aria-disabled={pending || changed}
+          onClick={(event) =>
+            void save(
+              { kind: "now", conversationId, consentVersion },
+              event.currentTarget,
+            )
           }
         >
-          Discuss this now
+          Share with this chat
         </button>
       )}
       {sharing.kind !== "remember" && (
         <button
           type="button"
-          disabled={pending || changed}
-          onClick={() => void save({ kind: "remember" })}
+          disabled={changed}
+          aria-disabled={pending || changed}
+          onClick={(event) =>
+            void save({ kind: "remember" }, event.currentTarget)
+          }
         >
-          Remember this
+          Share with future chats
         </button>
       )}
       {sharing.kind !== "private" && (
         <button
           type="button"
-          disabled={pending}
-          onClick={() => void save({ kind: "private" })}
+          aria-disabled={pending}
+          onClick={(event) =>
+            void save({ kind: "private" }, event.currentTarget)
+          }
         >
-          Withdraw permission
+          Withdraw sharing
         </button>
       )}
       {error && (
@@ -129,6 +191,9 @@ function RatingEditor({
 }
 
 export function LifestyleReview({
+  active = true,
+  openFromPrivacy = false,
+  onOpenCoach,
   conversationId,
   consentVersion,
   recordId,
@@ -136,6 +201,7 @@ export function LifestyleReview({
 }: Conversation & {
   recordId: RecordId;
   timeZone?: string;
+  openFromPrivacy?: boolean;
 }) {
   const asOf = useLocalToday(timeZone);
   const history = useQuery(api.lifestyleReviews.history, { recordId, asOf });
@@ -158,25 +224,56 @@ export function LifestyleReview({
       `Deleted ${pillarLabels[rating.pillar]} rating for ${date}.`,
   });
   const submit = useMutation(api.lifestyleReviews.submit);
-  const [open, setOpen] = useState(false);
-  const [error, setError] = useState(false);
+  const [open, setOpen] = useState(openFromPrivacy);
+  const [draft, setDraft] = useState<ReviewDraft>();
+  const [settled, setSettled] = useState<{
+    revision: number;
+    notice: string;
+  }>();
+  const settledRevision = settled?.revision;
+  const [error, setError] = useState<"failed" | "stale">();
   const [pending, setPending] = useState(false);
+  const revision = history?.reviews.length;
+  useLayoutEffect(() => {
+    if (active && openFromPrivacy) setOpen(true);
+  }, [active, openFromPrivacy]);
+  useLayoutEffect(() => {
+    if (
+      active &&
+      open &&
+      history?.due &&
+      revision !== undefined &&
+      revision !== settledRevision &&
+      !draft
+    )
+      setDraft({ revision, values: {} });
+  }, [active, open, history?.due, revision, settledRevision, draft]);
+  const stale = error === "stale" || draft?.revision !== revision;
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!history || pending) return;
-    const data = new FormData(event.currentTarget);
+    if (!history?.due || pending || !draft || stale) return;
     const values: Partial<Record<Pillar, number>> = {};
     for (const pillar of pillars) {
-      const value = data.get(pillar);
-      if (typeof value === "string" && value !== "")
-        values[pillar] = Number(value);
+      const value = draft.values[pillar];
+      if (value) values[pillar] = Number(value);
     }
     setPending(true);
-    setError(false);
+    setError(undefined);
     try {
-      await submit({ recordId, revision: history.reviews.length, values });
-    } catch {
-      setError(true);
+      await submit({ recordId, revision: draft.revision, values });
+      setSettled({
+        revision: draft.revision,
+        notice: Object.keys(values).length
+          ? "Private review saved."
+          : "Review skipped.",
+      });
+      setDraft(undefined);
+    } catch (failure) {
+      setError(
+        failure instanceof ConvexError && failure.data === "STALE_REVIEW"
+          ? "stale"
+          : "failed",
+      );
     } finally {
       setPending(false);
     }
@@ -195,15 +292,48 @@ export function LifestyleReview({
           ? "Close private lifestyle review"
           : "Open private lifestyle review"}
       </button>
-      {history?.due && (
-        <p>Your optional four-week lifestyle review is available.</p>
-      )}
+      <p role="status">
+        {!open && review.failed
+          ? "Couldn’t confirm deletion. Open the review to try again."
+          : review.notice}
+      </p>
       {open &&
         (!history ? (
           <p>Loading review…</p>
         ) : (
           <>
-            {history.due && (
+            <p role="status">
+              {pending ? "Saving review…" : !draft && settled?.notice}
+            </p>
+            {draft && stale && !pending && (
+              <section aria-label="Unsaved review">
+                <h4>Unsaved review</h4>
+                <p role="status">
+                  A review was saved elsewhere. Compare your draft with the
+                  saved ratings below.
+                </p>
+                {pillars.map((pillar) => (
+                  <p key={pillar}>
+                    {pillarLabels[pillar]} — {draft.values[pillar] || "Unrated"}
+                  </p>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettled({
+                      revision: draft.revision,
+                      notice: "Draft discarded.",
+                    });
+                    setError(undefined);
+                    setDraft(undefined);
+                    historyHeading.current?.focus();
+                  }}
+                >
+                  Discard draft
+                </button>
+              </section>
+            )}
+            {draft && !stale && history.due && (
               <form onSubmit={save}>
                 <fieldset disabled={pending}>
                   <legend>
@@ -216,14 +346,29 @@ export function LifestyleReview({
                   {pillars.map((pillar) => (
                     <label key={pillar}>
                       {pillarLabels[pillar]}{" "}
-                      <input type="number" min={1} max={10} name={pillar} />
+                      <input
+                        type="number"
+                        min={1}
+                        max={10}
+                        name={pillar}
+                        value={draft.values[pillar] ?? ""}
+                        onChange={(event) =>
+                          setDraft({
+                            ...draft,
+                            values: {
+                              ...draft.values,
+                              [pillar]: event.currentTarget.value,
+                            },
+                          })
+                        }
+                      />
                     </label>
                   ))}
                   <button type="submit">Save private review</button>
                 </fieldset>
               </form>
             )}
-            {error && (
+            {error === "failed" && !stale && (
               <p role="alert">
                 Couldn’t save the review. Check your history and try again.
               </p>
@@ -232,10 +377,11 @@ export function LifestyleReview({
               Private review history
             </h3>
             <p>
-              Discuss this now shares one saved rating in this tab’s current
-              conversation. Remember this shares it in future chats too. You can
-              withdraw permission and keep the rating. Corrections become
-              private. Messages already sent cannot be recalled.
+              Ratings start private. If you share with this chat, Coach can use
+              the rating in a later message in this tab. Future sharing lasts
+              until you withdraw it. Both require chat permission before use.
+              Sharing sends no message. Corrections become private. Messages
+              already sent cannot be recalled.
             </p>
             {!history.reviews.length && <p>No reviews saved yet.</p>}
             {history.reviews.map(({ date, ratings }) => (
@@ -255,7 +401,9 @@ export function LifestyleReview({
                     <RatingEditor
                       conversationId={conversationId}
                       consentVersion={consentVersion}
-                      key={`${rating.id}-${rating.version}`}
+                      key={rating.id}
+                      active={active}
+                      onOpenCoach={onOpenCoach}
                       recordId={recordId}
                       onDelete={(button) =>
                         review.open({ date, rating }, button)
@@ -287,11 +435,6 @@ export function LifestyleReview({
             ))}
           </>
         ))}
-      <p role="status">
-        {!open && review.failed
-          ? "Couldn’t confirm deletion. Open the review to try again."
-          : review.notice}
-      </p>
     </section>
   );
 }

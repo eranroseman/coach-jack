@@ -2829,13 +2829,24 @@ test("a corrected receipt shows the new details and keeps edited notes out of th
   expect(JSON.stringify(send.mock.calls[1][0])).not.toContain("Private note");
 });
 
-test("opens an optional private review outside conversation while chat consent is paused", async () => {
-  await render(null);
-  const opener = [...container.querySelectorAll("button")].find(
-    (b) => b.textContent === "Open private lifestyle review",
-  )!;
-  expect(opener.closest('form,[role="log"]')).toBeNull();
-  await click("Open private lifestyle review");
+test("Coach opens the Settings review with chat unavailable", async () => {
+  chatOff = true;
+  consentVersion = null;
+  window.history.replaceState(null, "", "#coach");
+  await renderApp();
+  const reviewLink = container.querySelector<HTMLAnchorElement>(
+    'a[href="#settings/privacy"]',
+  );
+  expect(reviewLink?.getAttribute("href")).toBe("#settings/privacy");
+  expect(reviewLink!.parentElement?.querySelector("p")?.textContent).toBe(
+    "Your four-week review is ready.",
+  );
+  expect(container.querySelector('[name="sleep"]')).toBeNull();
+  await updateView(() => reviewLink!.click());
+  const privacyHeading = [...container.querySelectorAll("h3")].find(
+    (h) => h.textContent === "Privacy & sharing",
+  );
+  expect(document.activeElement).toBe(privacyHeading);
   expect(
     container.querySelectorAll(
       'section[aria-label="Private lifestyle review"] input',
