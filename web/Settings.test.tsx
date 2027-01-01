@@ -503,7 +503,10 @@ test("Settings corrects and deletes one saved fact at its displayed version", as
     await click("Delete preferences");
     expect(editFact).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("Morning");
+    expect(document.activeElement?.textContent).toBe("Cancel");
+    (document.activeElement as HTMLButtonElement).blur();
     await click("Cancel");
+    expect(document.activeElement?.textContent).toBe("Delete preferences");
     expect(editFact).toHaveBeenCalledTimes(1);
     await click("Delete preferences");
     expect(
@@ -524,7 +527,12 @@ test("Settings corrects and deletes one saved fact at its displayed version", as
     );
     await click("Delete preferences");
     editFact.mockRejectedValueOnce(new Error("offline"));
+    const retry = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Review saved answer deletion"] button:last-of-type',
+    )!;
+    retry.focus();
     await click("Delete saved answer about preferences");
+    expect(document.activeElement).toBe(retry);
     expect(container.querySelector('[role="alert"]')).toBeTruthy();
     await click("Delete saved answer about preferences");
     expect(editFact.mock.calls.slice(-2)).toEqual(

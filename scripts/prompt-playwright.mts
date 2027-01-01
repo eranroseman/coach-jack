@@ -688,11 +688,26 @@ export async function runPromptPlaywright({
       parsePromptPlaywrightReport(JSON.parse(raw), input.caseIds, verified),
     )
     .catch(() => ({ valid: false, cases: [] }));
+  const interrupted =
+    signal.aborted ||
+    child.signalCode !== null ||
+    child.exitCode === 130 ||
+    child.exitCode === 129 ||
+    child.exitCode === 143;
+  // Playwright exits 1 when a case intentionally stops the suite.
+  const expectedExit =
+    child.exitCode === 0 ||
+    (child.exitCode === 1 &&
+      parsed.cases.some(
+        (item) =>
+          item.verdict.outcome !== "passed" &&
+          (input.mode === "strict" || !item.cleanupConfirmed),
+      ));
   return {
     cases: parsed.cases,
-    status: signal.aborted
+    status: interrupted
       ? "interrupted"
-      : parsed.valid && verified
+      : parsed.valid && verified && expectedExit
         ? "completed"
         : "blocked",
     drained: verified,

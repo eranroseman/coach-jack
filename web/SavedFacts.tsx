@@ -29,15 +29,15 @@ export function useDeletionReview<T>(options: {
   }
   const current = item === undefined || options.isCurrent(item);
 
-  function close(reviewed: T) {
+  function close(reviewed: T, restoreFocus: boolean) {
     setItem(undefined);
     setFailed(false);
-    if (!ownsFocus()) return;
+    if (!restoreFocus) return;
     if (opener.current?.isConnected) opener.current.focus();
     else options.focusHeading(reviewed);
   }
   function invalidate(reviewed: T) {
-    close(reviewed);
+    close(reviewed, ownsFocus());
     setNotice(
       "This entry changed. Review the latest entry before deleting it.",
     );
@@ -92,7 +92,7 @@ export function useDeletionReview<T>(options: {
               ref={focusReviewCancel}
               aria-disabled={pending}
               onClick={() => {
-                if (!pending) close(item);
+                if (!pending) close(item, true);
               }}
             >
               Cancel

@@ -1,16 +1,21 @@
-import { execFileSync } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import {
+  runPromptPlaywright,
   parsePromptPlaywrightReport,
   coachingEnvironment,
   workerContext,
   type PromptPlaywrightInput,
 } from "./prompt-playwright.mts";
 
-vi.mock("node:child_process", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:child_process")>()),
-  execFileSync: vi.fn(() => "[]"),
-}));
+vi.mock("node:child_process", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...real,
+    spawn: vi.fn(real.spawn),
+    execFileSync: vi.fn(() => "[]"),
+  };
+});
 
 function spec(caseId: string) {
   const attachment = {
@@ -83,7 +88,22 @@ describe("native coaching report", () => {
       },
     ],
   };
-  function observed(summaryValue: unknown, assertion: boolean, drained = true) {
+  const context: PromptPlaywrightInput = {
+    candidate: {
+      appCommit: "0".repeat(40),
+      fingerprint: "0".repeat(64),
+      model: "fictional/local",
+      revisionId: "fixture-revision",
+    },
+    caseIds: [first],
+    fixtures: [[first, "disposable-id"]],
+    accounts: {
+      [first]: { username: "alice", password: "fictional-password" },
+    },
+    baseUrl: "http://127.0.0.1:3000",
+    mode: "strict",
+  };
+  function passingSpec(summaryValue: unknown, assertion: boolean) {
     const entry = spec(first);
     const result = entry.tests[0].results[0];
     result.status = "passed";
@@ -128,8 +148,68 @@ describe("native coaching report", () => {
         verdict: { caseId: first, outcome: "passed" },
       }),
     ).toString("base64");
+    return entry;
+  }
+  it.each([
+    [0, "passed", "completed"],
+    [1, "passed", "blocked"],
+    [130, "passed", "interrupted"],
+    [1, "failed", "completed"],
+    [130, "failed", "interrupted"],
+  ] as const)(
+    "CLI exit %i with %s report is %s after drain",
+    async (code, outcome, status) => {
+      const { mkdtemp, rm } = await import("node:fs/promises");
+      const { tmpdir } = await import("node:os");
+      const { join } = await import("node:path");
+      const real =
+        await vi.importActual<typeof import("node:child_process")>(
+          "node:child_process",
+        );
+      const directory = await mkdtemp(join(tmpdir(), "coaching-exit-"));
+      const entry =
+        outcome === "passed" ? passingSpec(summary, true) : spec(first);
+      const report = JSON.stringify({ suites: [{ specs: [entry] }] });
+      vi.mocked(spawn).mockImplementationOnce(() =>
+        real.spawn(
+          process.execPath,
+          [
+            "-e",
+            `
+      const fs = require("node:fs");
+      fs.writeFileSync("prompt-report.json", process.argv[1]);
+      fs.writeFileSync("prompt-processes", "launch\\ngroup " + process.pid + "\\n");
+      process.exitCode = ${code};
+    `,
+            report,
+          ],
+          { cwd: directory, detached: true, stdio: "ignore" },
+        ),
+      );
+      vi.mocked(execFileSync).mockImplementationOnce(real.execFileSync);
+      try {
+        expect(
+          await runPromptPlaywright({
+            directory,
+            env: {},
+            context,
+            signal: new AbortController().signal,
+          }),
+        ).toMatchObject({
+          status,
+          drained: true,
+          cases: [
+            { caseId: first, cleanupConfirmed: true, verdict: { outcome } },
+          ],
+        });
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+  function observed(summaryValue: unknown, assertion: boolean, drained = true) {
     return parsePromptPlaywrightReport(
-      { suites: [{ specs: [entry] }] },
+      { suites: [{ specs: [passingSpec(summaryValue, assertion)] }] },
       [first],
       drained,
     );
@@ -252,21 +332,6 @@ describe("native coaching report", () => {
       PILOT_KILO_ROUTE_BINDING: "private-route-reader-value",
     };
     for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
-    const context: PromptPlaywrightInput = {
-      candidate: {
-        appCommit: "0".repeat(40),
-        fingerprint: "0".repeat(64),
-        model: "fictional/local",
-        revisionId: "fixture-revision",
-      },
-      caseIds: [first],
-      fixtures: [[first, "disposable-id"]],
-      accounts: {
-        [first]: { username: "alice", password: "fictional-password" },
-      },
-      baseUrl: "http://127.0.0.1:3000",
-      mode: "strict",
-    };
     try {
       const worker = workerContext(context, first);
       expect(() =>

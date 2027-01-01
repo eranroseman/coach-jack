@@ -29,6 +29,11 @@ import type {
   RecordId,
 } from "../convex/records";
 
+const KnowledgeLibrary = lazy(() =>
+  import("./KnowledgeLibrary").then(({ KnowledgeLibrary }) => ({
+    default: KnowledgeLibrary,
+  })),
+);
 const Coach = lazy(() =>
   import("./Coach").then(({ Coach }) => ({ default: Coach })),
 );
@@ -307,6 +312,11 @@ function RecordWorkspace({
               />
             </Suspense>
           )}
+          {page === "coach" && (
+            <Suspense fallback={null}>
+              <KnowledgeLibrary />
+            </Suspense>
+          )}
         </div>
       )}
       {visited.has("this-week") && (
@@ -431,10 +441,13 @@ function CoachingRecord() {
 
 function PilotAccess({
   switchGoogleAccount,
+  signOut,
   ...access
-}: GoogleAccess & { switchGoogleAccount: () => Promise<void> }) {
+}: GoogleAccess & {
+  switchGoogleAccount: () => Promise<void>;
+  signOut: () => Promise<void>;
+}) {
   const viewer = useQuery(api.pilot.viewer, {});
-  const { signOut } = useAuthActions();
   const [signOutFailed, setSignOutFailed] = useState(false);
 
   if (!viewer) return <p role="status">Checking your invitation…</p>;
@@ -535,7 +548,15 @@ export default function App() {
       {isLoading ? (
         <p role="status">Checking your session…</p>
       ) : isAuthenticated ? (
-        <PilotAccess {...access} switchGoogleAccount={switchGoogleAccount} />
+        <PilotAccess
+          {...access}
+          switchGoogleAccount={switchGoogleAccount}
+          signOut={() => {
+            setError(undefined);
+            returnUrl.current = undefined;
+            return signOut();
+          }}
+        />
       ) : (
         <SignIn {...access} />
       )}

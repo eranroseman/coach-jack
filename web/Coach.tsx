@@ -1,6 +1,5 @@
 import { topicLabels } from "./formatSchedule";
 import { pillars, type Pillar } from "../convex/domain/actions";
-import { KnowledgeLibrary } from "./KnowledgeLibrary";
 import {
   Fragment,
   type RefObject,
@@ -802,7 +801,6 @@ function Conversation({
         Reloading or closing this tab clears this chat. Saved activities and
         answers carry over to other devices.
       </p>
-      {active && <KnowledgeLibrary />}
     </section>
   );
 }

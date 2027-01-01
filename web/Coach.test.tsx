@@ -3255,7 +3255,13 @@ test.each([null, "Skip this topic"])(
 );
 
 test("browsing each reviewed article outside chat sends nothing while consent is paused", async () => {
-  await render(null);
+  window.history.replaceState(null, "", "#coach");
+  chatOff = true;
+  consentVersion = null;
+  await renderApp();
+  expect(
+    container.querySelectorAll('[aria-label="Knowledge library"]'),
+  ).toHaveLength(1);
   const libraryToggle = container.querySelector(
     '[aria-label="Knowledge library"] button',
   )!;
@@ -3305,6 +3311,12 @@ test("browsing each reviewed article outside chat sends nothing while consent is
         );
     }
   }
+  chatOff = false;
+  consentVersion = 1;
+  await renderApp();
+  expect(
+    container.querySelectorAll('[aria-label="Knowledge library"]'),
+  ).toHaveLength(1);
   for (const write of [
     send,
     resume,
@@ -3371,4 +3383,26 @@ test("retains the invitation and retries failed sign-out", async () => {
   await click("Switch Google account");
   expect(signOut).toHaveBeenCalledTimes(2);
   expect(signIn).toHaveBeenCalledOnce();
+});
+
+test("standalone sign-out abandons a failed account switch and uses the new destination", async () => {
+  viewer.status = "invitationRequired";
+  window.history.replaceState(null, "", "/#coach");
+  signOut.mockRejectedValueOnce(new Error());
+  await renderApp();
+  await click("Switch Google account");
+  expect(container.querySelector('[role="alert"]')).toBeTruthy();
+  await click("Sign out");
+  authenticated = false;
+  window.history.replaceState(null, "", "/#settings");
+  await renderApp();
+  expect.soft(container.querySelector('[role="alert"]')).toBeNull();
+  signIn.mockResolvedValueOnce({
+    status: "redirect",
+    redirect: new URL("https://example.test"),
+  });
+  await click("Continue with Google");
+  expect(signIn).toHaveBeenCalledExactlyOnceWith({
+    redirectTo: window.location.href,
+  });
 });
