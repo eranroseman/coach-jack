@@ -746,7 +746,9 @@ export const prepareDraft = internalQuery({
               version: plan.version,
             };
             const match = matchFor(item, choice);
-            if (!match) throw new ConvexError({ code: "MATCH_CHANGED", index });
+            // A fallback names a different action, so leave it unlinked. The
+            // person approves that credit separately after saving.
+            if (!match) continue;
             choices.set(id, choice);
             matches.push(match);
           }

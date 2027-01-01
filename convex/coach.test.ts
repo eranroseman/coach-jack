@@ -2002,6 +2002,14 @@ test.each(["same", "conflict", "duplicate", "multiple", "mismatch"])(
     );
     const reply = await send("Draft Friday's dance and planned walk attempt.");
     expect(await read()).toEqual(before);
+    if (variant === "mismatch") {
+      expect(reply.draft?.activities).toMatchObject([
+        dance,
+        { type: "Indoor walk", minutes: 10, matches: [] },
+      ]);
+      expect(reply.draft).not.toHaveProperty("choices");
+      return;
+    }
     if (variant !== "same") {
       expect(reply.draft).toBeUndefined();
       return;
