@@ -965,7 +965,20 @@ test("Week saves a flexible connection plan only on explicit submit", async () =
     );
     await act(async () => container.querySelector("button")!.click());
     const form = container.querySelector("form")!;
+    const basicLabels = Array.from(form.querySelectorAll("fieldset > label"))
+      .filter((label) => !label.closest("details"))
+      .map((label) => label.firstChild?.textContent?.trim());
+    expect(basicLabels).toEqual(["Topic", "Action", "Times this week"]);
+    expect(form.querySelector("details[open]")).toBeNull();
+    expect(
+      Array.from(form.querySelectorAll("summary"), (s) => s.textContent),
+    ).toEqual([
+      "Timing and repeats",
+      "Completion criteria",
+      "Goals and fallback",
+    ]);
     const pillar = form.querySelector("select")!;
+    expect(pillar.textContent).toContain("Social connection");
     await act(async () => {
       pillar.value = "connection";
       pillar.dispatchEvent(new Event("change", { bubbles: true }));
@@ -1497,6 +1510,69 @@ test("a stale plan is kept as reference while a fresh version is edited", async 
     },
   );
 });
+
+test("advanced plan validation opens the affected section without clearing fields", async () => {
+  await planWorkspace(
+    async ({ data, render, click, forms, fill, save: apply }) => {
+      const existing = {
+        ...call,
+        criteria: { kind: "minutes", minutes: 15 },
+        fallback: {
+          condition: "It rains",
+          type: "Text",
+          criteria: { kind: "done" },
+        },
+      };
+      data.planned = [existing];
+      await render();
+      await click("Edit plan");
+      const form = forms()[0];
+      const condition =
+        form.querySelector<HTMLInputElement>('[name="condition"]')!;
+      const alternate =
+        form.querySelector<HTMLInputElement>('[name="alternate"]')!;
+      const fallbackSection = alternate.closest("details")!;
+      expect(form.querySelectorAll("details[open]")).toHaveLength(3);
+      await fill(form, "alternate", "");
+      await collapse(fallbackSection);
+      await act(async () => form.requestSubmit());
+      expect(fallbackSection.open).toBe(true);
+      expect(document.activeElement).toBe(alternate);
+      expect(condition.value).toBe("It rains");
+      expect(apply).not.toHaveBeenCalled();
+      await click("Cancel", form);
+      await click("Manage routines and experiments");
+      await click("Change future weeks");
+      const routine = forms()[0];
+      const cue = routine.querySelector<HTMLInputElement>('[name="cue"]')!;
+      const timingSection = cue.closest("details")!;
+      await fill(routine, "cue", "");
+      await collapse(timingSection);
+      const saving = deferred();
+      apply.mockImplementationOnce(async () => {
+        await saving.promise;
+        throw new ConvexError("ROUTINE_CUE_OR_TIME_REQUIRED");
+      });
+      await act(async () => routine.requestSubmit());
+      expect(routine.querySelector("fieldset")!.disabled).toBe(true);
+      await act(async () => saving.resolve());
+      expect(apply).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ expectedWeek: data.nextWeek, revision: 3 }),
+      );
+      expect(timingSection.open).toBe(true);
+      expect(document.activeElement).toBe(cue);
+      expect(routine.querySelector('[role="alert"]')).toBeTruthy();
+    },
+  );
+});
+
+async function collapse(section: HTMLDetailsElement) {
+  await act(async () => {
+    section.open = false;
+    section.dispatchEvent(new Event("toggle"));
+  });
+  expect(section.open).toBe(false);
+}
 
 test("new, occurrence and routine drafts keep separate optional values through loading and browsing", async () => {
   await planWorkspace(

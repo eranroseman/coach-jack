@@ -1,5 +1,5 @@
 import type { Routine } from "./RoutineEditor";
-import { pillarLabels, formatWeek } from "./formatSchedule";
+import { topicLabels, formatWeek } from "./formatSchedule";
 import { useMutation, useQuery } from "convex/react";
 import { ConvexError } from "convex/values";
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
@@ -17,7 +17,9 @@ type PlanDraftTarget = { week: IsoWeek } & (
   | { kind: "occurrence"; id: WeekOverview["planned"][number]["id"] }
   | { kind: "routine"; id: Routine["id"] }
 );
+type Section = "timing" | "criteria" | "goalsAndFallback";
 type PlanDraftFields = {
+  openSections?: ReadonlySet<Section>;
   pillar: Pillar;
   values: Readonly<Record<string, string>>;
   checked: ReadonlySet<string>;
@@ -116,7 +118,13 @@ function initialFields(
   }
   measure(item?.criteria);
   measure(item?.fallback?.criteria, "alternate");
-  return { pillar: item?.pillar ?? "movement", checked, values };
+  const openSections = new Set<Section>();
+  if (values.date || values.localTime || values.schedule || repeat)
+    openSections.add("timing");
+  if (values.kind !== "done") openSections.add("criteria");
+  if (item?.goalIds.length || item?.fallback || values.hopedFor)
+    openSections.add("goalsAndFallback");
+  return { pillar: item?.pillar ?? "movement", checked, values, openSections };
 }
 
 type Props = {
@@ -258,7 +266,7 @@ function Editor({
                 drafts.put({ ...session, draft: { ...draft, fields } })
               }
               pending={() => drafts.put({ ...session, status: "saving" })}
-              fail={(stale) =>
+              fail={(stale, fields) =>
                 drafts.put(
                   stale
                     ? {
@@ -266,7 +274,11 @@ function Editor({
                         references: [...references, draft],
                         status: "waiting",
                       }
-                    : { ...session, status: "failed" },
+                    : {
+                        ...session,
+                        draft: { ...draft, fields },
+                        status: "failed",
+                      },
                 )
               }
               close={close}
@@ -326,7 +338,7 @@ function Reference({
     <section aria-label="Unsaved draft">
       <h4>Unsaved draft · {formatWeek(draft.expectedWeek)}</h4>
       <p>
-        {pillarLabels[pillar]} · {values.type} · {values.times} times
+        {topicLabels[pillar]} · {values.type} · {values.times} times
       </p>
       <p>
         {[
@@ -459,7 +471,7 @@ function PlanForm({
   failed: boolean;
   updateDraft: (fields: PlanDraftFields) => void;
   pending: () => void;
-  fail: (stale: boolean) => void;
+  fail: (stale: boolean, fields: PlanDraftFields) => void;
   close: (saved: boolean) => void;
 }) {
   const { revision, fields } = draft;
@@ -471,6 +483,31 @@ function PlanForm({
   const update = useMutation(api.routines.update);
   const goals = useQuery(api.goals.list, { recordId });
   const apply = useMutation(api.planChanges.apply);
+  const rejectedField = useRef<HTMLInputElement | null>(null);
+  useLayoutEffect(() => {
+    if (failed && !saving) {
+      rejectedField.current?.focus();
+      rejectedField.current = null;
+    }
+  }, [failed, saving]);
+
+  function withSection(section: Section, open: boolean) {
+    const openSections = new Set(fields.openSections);
+    if (open) openSections.add(section);
+    else openSections.delete(section);
+    return { ...fields, openSections };
+  }
+  function disclosure(section: Section) {
+    const open = fields.openSections?.has(section) ?? false;
+    return {
+      open,
+      "data-section": section,
+      onToggle: (event: React.SyntheticEvent<HTMLDetailsElement>) => {
+        const next = event.currentTarget.open;
+        if (next !== open) updateDraft(withSection(section, next));
+      },
+    };
+  }
   function change(field: HTMLInputElement | HTMLSelectElement) {
     const { name, value } = field;
     if (name === "pillar") {
@@ -491,7 +528,8 @@ function PlanForm({
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saving || !goals) return;
-    const data = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const data = new FormData(form);
     const read = (name: string) => String(data.get(name) ?? "").trim();
     function measure(prefix = ""): Criteria {
       switch (read(`${prefix}kind`)) {
@@ -570,9 +608,32 @@ function PlanForm({
       else await apply({ recordId, change, revision });
       close(true);
     } catch (error) {
+      const code = error instanceof ConvexError ? error.data : undefined;
+      let name: string | undefined;
+      switch (code) {
+        case "ROUTINE_CUE_OR_TIME_REQUIRED":
+          name = "cue";
+          break;
+        case "INVALID_LOCAL_TIME":
+          name = "localTime";
+          break;
+        case "INVALID_EXPERIMENT":
+          name =
+            read("through") < (activity.date ?? start) || read("notice")
+              ? "through"
+              : "notice";
+          break;
+        case "INVALID_FALLBACK":
+          name = read("condition") ? "alternate" : "condition";
+          break;
+      }
+      const field = name && form.elements.namedItem(name);
+      rejectedField.current = field instanceof HTMLInputElement ? field : null;
+      const section = rejectedField.current?.closest("details")?.dataset
+        .section as Section | undefined;
       fail(
-        error instanceof ConvexError &&
-          (error.data === "STALE_PLAN" || error.data === "STALE_ROUTINE"),
+        code === "STALE_PLAN" || code === "STALE_ROUTINE",
+        section ? withSection(section, true) : fields,
       );
     }
   }
@@ -580,6 +641,23 @@ function PlanForm({
     <form
       aria-label="Plan an action"
       onSubmit={submit}
+      onInvalidCapture={(event) => {
+        const field = event.target;
+        if (!(field instanceof HTMLInputElement)) return;
+        const first = Array.from(event.currentTarget.elements).find(
+          (element) =>
+            element instanceof HTMLInputElement &&
+            element.willValidate &&
+            !element.validity.valid,
+        );
+        if (field !== first) return;
+        const details = field.closest("details");
+        if (details && !details.open) {
+          details.open = true;
+          updateDraft(withSection(details.dataset.section as Section, true));
+        }
+        field.focus();
+      }}
       onInput={(event) => {
         const field = event.target;
         if (field instanceof HTMLInputElement && field.type !== "checkbox")
@@ -606,11 +684,11 @@ function PlanForm({
           <p>This edit applies to this occurrence only.</p>
         )}
         <label>
-          Pillar
+          Topic
           <select name="pillar" id={fieldId} defaultValue={pillar}>
             {pillars.map((value) => (
               <option key={value} value={value}>
-                {pillarLabels[value]}
+                {topicLabels[value]}
               </option>
             ))}
           </select>
@@ -627,136 +705,153 @@ function PlanForm({
             defaultValue={values.times}
           />
         </label>
-        {times > 1 ? (
-          <p>Day flexible for multiple occasions</p>
-        ) : (
+        <details {...disclosure("timing")}>
+          <summary>Timing and repeats</summary>
+          {times > 1 ? (
+            <p>Day flexible for multiple occasions</p>
+          ) : (
+            <label>
+              Day (optional)
+              <input
+                name="date"
+                type="date"
+                min={occurrence ? undefined : start}
+                max={occurrence ? undefined : end}
+                defaultValue={values.date}
+              />
+            </label>
+          )}
           <label>
-            Day (optional)
+            Time (optional)
             <input
-              name="date"
-              type="date"
-              min={occurrence ? undefined : start}
-              max={occurrence ? undefined : end}
-              defaultValue={values.date}
+              name="localTime"
+              type="time"
+              defaultValue={values.localTime}
             />
           </label>
-        )}
-        <label>
-          Time (optional)
-          <input name="localTime" type="time" defaultValue={values.localTime} />
-        </label>
-        <label>
-          Schedule (optional)
-          <input name="schedule" defaultValue={values.schedule} />
-        </label>
-        {!occurrence && (
-          <>
-            {!routine && (
-              <label>
-                Repeat
-                <select name="repeat" defaultValue={repeat}>
-                  <option value="once">One week</option>
-                  <option value="routine">Routine</option>
-                  <option value="experiment">Personal experiment</option>
-                </select>
-              </label>
-            )}
-            {repeat === "routine" && (
-              <>
+          <label>
+            Schedule (optional)
+            <input name="schedule" defaultValue={values.schedule} />
+          </label>
+          {!occurrence && (
+            <>
+              {!routine && (
                 <label>
-                  Cue (required without a time)
-                  <input name="cue" defaultValue={values.cue} />
+                  Repeat
+                  <select name="repeat" defaultValue={repeat}>
+                    <option value="once">One week</option>
+                    <option value="routine">Routine</option>
+                    <option value="experiment">Personal experiment</option>
+                  </select>
                 </label>
-                {!routine && (
+              )}
+              {repeat === "routine" && (
+                <>
                   <label>
-                    <input
-                      type="checkbox"
-                      name="ongoing"
-                      defaultChecked={checked.has("ongoing")}
-                    />
-                    Continue every week until I pause or change it
+                    Cue (required without a time)
+                    <input name="cue" defaultValue={values.cue} />
                   </label>
-                )}
-              </>
-            )}
-            {repeat === "experiment" && (
-              <>
-                <label>
-                  Try through
-                  <input
-                    name="through"
-                    required
-                    type="date"
-                    min={start}
-                    defaultValue={values.through}
-                  />
-                </label>
-                <label>
-                  What to notice
-                  <input name="notice" required defaultValue={values.notice} />
-                </label>
-              </>
-            )}
-          </>
-        )}
-        <Measure
-          key={pillar}
-          values={values}
-          movement={pillar === "movement"}
-        />
-        <label>
-          What do you hope for? (optional)
-          <input name="hopedFor" defaultValue={values.hopedFor} />
-        </label>
-        {goals?.goals
-          .filter(
-            (goal) =>
-              goal.status === "active" ||
-              checked.has(goal.id) ||
-              item?.goalIds.includes(goal.id),
-          )
-          .map((goal) => (
-            <label key={goal.id}>
-              <input
-                type="checkbox"
-                name={goal.id}
-                defaultChecked={checked.has(goal.id)}
+                  {!routine && (
+                    <label>
+                      <input
+                        type="checkbox"
+                        name="ongoing"
+                        defaultChecked={checked.has("ongoing")}
+                      />
+                      Continue every week until I pause or change it
+                    </label>
+                  )}
+                </>
+              )}
+              {repeat === "experiment" && (
+                <>
+                  <label>
+                    Try through
+                    <input
+                      name="through"
+                      required
+                      type="date"
+                      min={start}
+                      defaultValue={values.through}
+                    />
+                  </label>
+                  <label>
+                    What to notice
+                    <input
+                      name="notice"
+                      required
+                      defaultValue={values.notice}
+                    />
+                  </label>
+                </>
+              )}
+            </>
+          )}
+        </details>
+        <details {...disclosure("criteria")}>
+          <summary>Completion criteria</summary>
+          <Measure
+            key={pillar}
+            values={values}
+            movement={pillar === "movement"}
+          />
+        </details>
+        <details {...disclosure("goalsAndFallback")}>
+          <summary>Goals and fallback</summary>
+          <label>
+            What do you hope for? (optional)
+            <input name="hopedFor" defaultValue={values.hopedFor} />
+          </label>
+          {goals?.goals
+            .filter(
+              (goal) =>
+                goal.status === "active" ||
+                checked.has(goal.id) ||
+                item?.goalIds.includes(goal.id),
+            )
+            .map((goal) => (
+              <label key={goal.id}>
+                <input
+                  type="checkbox"
+                  name={goal.id}
+                  defaultChecked={checked.has(goal.id)}
+                />
+                Supports {goal.words}
+                {goal.status !== "active" && ` (${goal.status})`}
+              </label>
+            ))}
+          <label>
+            <input type="checkbox" name="fallback" defaultChecked={fallback} />
+            Include a fallback
+          </label>
+          {fallback && (
+            <fieldset>
+              <legend>Fallback</legend>
+              <label>
+                If
+                <input
+                  name="condition"
+                  required
+                  defaultValue={values.condition}
+                />
+              </label>
+              <label>
+                Try
+                <input
+                  name="alternate"
+                  required
+                  defaultValue={values.alternate}
+                />
+              </label>
+              <Measure
+                prefix="alternate"
+                key={pillar}
+                values={values}
+                movement={pillar === "movement"}
               />
-              Supports {goal.words}
-              {goal.status !== "active" && ` (${goal.status})`}
-            </label>
-          ))}
-        <label>
-          <input type="checkbox" name="fallback" defaultChecked={fallback} />
-          Include a fallback
-        </label>
-        {fallback && (
-          <fieldset>
-            <legend>Fallback</legend>
-            <label>
-              If
-              <input
-                name="condition"
-                required
-                defaultValue={values.condition}
-              />
-            </label>
-            <label>
-              Try
-              <input
-                name="alternate"
-                required
-                defaultValue={values.alternate}
-              />
-            </label>
-            <Measure
-              prefix="alternate"
-              key={pillar}
-              values={values}
-              movement={pillar === "movement"}
-            />
-          </fieldset>
-        )}
+            </fieldset>
+          )}
+        </details>
         {failed && (
           <p role="alert">Couldn’t save. Check the action and try again.</p>
         )}

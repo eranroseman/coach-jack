@@ -134,16 +134,18 @@ for (const pillar of pillars) {
     await plan.getByRole("button", { name: "Plan an action" }).press("Enter");
     const form = plan.getByRole("form", { name: "Plan an action" });
     if (pillar === "movement")
-      await expect(form.getByLabel("Pillar")).toBeFocused();
-    await form.getByLabel("Pillar").selectOption(pillar);
+      await expect(form.getByLabel("Topic")).toBeFocused();
+    await form.getByLabel("Topic").selectOption(pillar);
     await form.getByLabel("Action", { exact: true }).fill(type);
     await form.getByLabel("Times this week").fill(String(times));
     if (pillar === "movement") {
+      await form.getByText("Goals and fallback", { exact: true }).click();
       for (const goal of goals)
         await form.getByLabel(`Supports ${goal}`).check();
       const repetitions = form.getByLabel("Times this week");
       await repetitions.clear();
       await repetitions.pressSequentially("1e");
+      await form.getByText("Timing and repeats", { exact: true }).click();
       await form.getByLabel("Schedule (optional)").fill("After lunch");
       await page.getByRole("link", { name: "Settings" }).click();
       await openWeek(page);
