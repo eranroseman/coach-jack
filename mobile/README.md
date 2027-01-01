@@ -4,7 +4,9 @@ This app tests the riskiest parts of the [iPhone design](../docs/iphone-app-desi
 
 ## Run it on an Android phone
 
-You need the Android SDK, JDK 17 or later, and a phone with USB debugging on.
+You need the Android SDK, JDK 17 or later, a phone with USB debugging on, and Python 3 on the lab host. The runner
+uses Backchat's shared ADB reservation from `~/humourtrack`. Set `BACKCHAT_CHECKOUT` if your checkout is elsewhere.
+`adb devices -l` lists the serial. Use the same serial when running both projects on the lab phone.
 
 1. Install the packages. The app takes its backend types from the root project.
 
@@ -30,14 +32,16 @@ You need the Android SDK, JDK 17 or later, and a phone with USB debugging on.
 
    ```bash
    echo "EXPO_PUBLIC_CONVEX_URL=http://127.0.0.1:3210" > mobile/.env.local
-   adb reverse tcp:3210 tcp:3210
+   export ANDROID_SERIAL='replace-with-phone-serial'
+   lab_lock="${BACKCHAT_CHECKOUT:-$HOME/humourtrack}/e2e/lab_lock.py"
+   python3 "$lab_lock" reserve "$ANDROID_SERIAL" CoachJack -- adb reverse tcp:3210 tcp:3210
    ```
 
 4. Build and install the app. The release variant works without the development server, so it can start offline.
 
    ```bash
    cd mobile
-   npx expo run:android --variant release
+   npm run android -- --variant release
    ```
 
 5. From the repository root, create an invite code. It is shown once.
@@ -46,7 +50,17 @@ You need the Android SDK, JDK 17 or later, and a phone with USB debugging on.
    npx convex run inviteCodes:create
    ```
 
-To go offline without changing the phone's settings, run `adb reverse --remove tcp:3210` and reopen the app. An open connection survives until the app closes.
+The Android command reserves the chosen serial through install and launch. Pass `--binary <apk-path>` to install a
+previously built APK. Start Metro separately with `npm run start` if you need it for debugging.
+
+To go offline without changing the phone's settings, run:
+
+```bash
+python3 "$lab_lock" reserve "$ANDROID_SERIAL" CoachJack -- adb reverse --remove tcp:3210
+```
+
+Reopen the app. An open connection survives until the app closes. Run scripted device journeys through the same
+`reserve` command with the automation command after `--` so the serial stays reserved for the whole journey.
 
 ## Check it
 
