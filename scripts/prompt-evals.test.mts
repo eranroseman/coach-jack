@@ -1500,6 +1500,7 @@ test("an observed consent-disclosure violation fails setup and a missing authent
   };
   const locator = (matches: boolean) => ({
     _apiName: "Locator",
+    isVisible: async () => matches,
     _expect: async () => ({ matches, log: [], received: { value: matches } }),
   });
   const page = {
@@ -1588,6 +1589,7 @@ test.each([
       }),
     } as unknown as import("@playwright/test").Page;
     try {
+      vi.spyOn(record, "coachReplySucceeded").mockResolvedValue(true);
       vi.spyOn(Scenario.prototype, "start").mockImplementation(async function (
         this: InstanceType<typeof Scenario>,
       ) {
