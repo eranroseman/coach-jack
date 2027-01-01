@@ -138,7 +138,20 @@ function step({ messages, tools }: z.infer<typeof request>) {
   if (checkIn && names.includes("readReview"))
     return { name: "readReview", args: { week: checkIn[1] } };
   if ((draft || weekly) && names.includes("beginCoachWork"))
-    return { name: "beginCoachWork", args: { kind: "activityReport" } };
+    return {
+      name: "beginCoachWork",
+      args: {
+        kind: "activityReport",
+        // Pending reviews display the grant's status before the review prompt.
+        statusAnswer: draft?.[2]
+          ? Array.from(
+              { length: 12 },
+              (_, index) =>
+                `Week ${index + 1}: Review each entry for its date and duration before comparing totals. A missing duration does not contribute minutes.`,
+            ).join("\n\n")
+          : undefined,
+      },
+    };
   if (weekly && names.includes("draftActivities"))
     return {
       name: "draftActivities",

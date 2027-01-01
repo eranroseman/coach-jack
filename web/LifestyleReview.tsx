@@ -1,8 +1,9 @@
+import { topicLabels } from "./formatSchedule";
 import { useMutation, useQuery } from "convex/react";
 import { ConvexError } from "convex/values";
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../convex/_generated/api";
-import { pillars, pillarLabels, type Pillar } from "../convex/domain/actions";
+import { pillars, type Pillar } from "../convex/domain/actions";
 import type { Rating, Sharing } from "../convex/lifestyleReviews";
 import type { RecordId } from "../convex/records";
 import { useLocalToday } from "./useLocalToday";
@@ -80,7 +81,7 @@ function RatingEditor({
   }
   return (
     <form
-      aria-label={`${pillarLabels[rating.pillar]} rating`}
+      aria-label={`${topicLabels[rating.pillar]} rating`}
       onSubmit={(event) => {
         event.preventDefault();
         void save(
@@ -90,10 +91,10 @@ function RatingEditor({
       }}
     >
       <h5 ref={heading} tabIndex={-1}>
-        {pillarLabels[rating.pillar]} rating
+        {topicLabels[rating.pillar]} rating
       </h5>
       <label>
-        {pillarLabels[rating.pillar]}{" "}
+        {topicLabels[rating.pillar]}{" "}
         <input
           key={rating.version}
           readOnly={pending}
@@ -221,7 +222,7 @@ export function LifestyleReview({
       (headings.current.get(date) ?? historyHeading.current)?.focus(),
     staleCode: "STALE_RATING",
     deletedMessage: ({ date, rating }) =>
-      `Deleted ${pillarLabels[rating.pillar]} rating for ${date}.`,
+      `Deleted ${topicLabels[rating.pillar]} rating for ${date}.`,
   });
   const submit = useMutation(api.lifestyleReviews.submit);
   const [open, setOpen] = useState(openFromPrivacy);
@@ -314,7 +315,7 @@ export function LifestyleReview({
                 </p>
                 {pillars.map((pillar) => (
                   <p key={pillar}>
-                    {pillarLabels[pillar]} — {draft.values[pillar] || "Unrated"}
+                    {topicLabels[pillar]} — {draft.values[pillar] || "Unrated"}
                   </p>
                 ))}
                 <button
@@ -345,7 +346,7 @@ export function LifestyleReview({
                   </p>
                   {pillars.map((pillar) => (
                     <label key={pillar}>
-                      {pillarLabels[pillar]}{" "}
+                      {topicLabels[pillar]}{" "}
                       <input
                         type="number"
                         min={1}
@@ -411,16 +412,16 @@ export function LifestyleReview({
                       rating={rating}
                     />
                   ) : (
-                    <p key={pillar}>{pillarLabels[pillar]} — Unrated</p>
+                    <p key={pillar}>{topicLabels[pillar]} — Unrated</p>
                   );
                 })}
                 {review.item?.date === date &&
                   review.panel(
                     "Review rating deletion",
-                    `Delete ${pillarLabels[review.item.rating.pillar]} rating`,
+                    `Delete ${topicLabels[review.item.rating.pillar]} rating`,
                     <>
                       <p>
-                        {pillarLabels[review.item.rating.pillar]}:{" "}
+                        {topicLabels[review.item.rating.pillar]}:{" "}
                         {review.item.rating.value} out of 10 on {date}.
                       </p>
                       <p>

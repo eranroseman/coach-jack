@@ -83,7 +83,7 @@ async function chooseGoal(page: Page) {
     section.getByRole("heading", { name: "Lifestyle goals" }),
   ).toBeFocused();
   for (const goal of goals) {
-    await section.getByLabel("Pillar").selectOption("movement");
+    await section.getByLabel("Topic").selectOption("movement");
     await section.getByLabel("What would you like to change?").fill(goal);
     await button(page, "Add goal").click();
     await expect(section.getByText(goal, { exact: true })).toBeVisible();
@@ -225,7 +225,7 @@ local(
     });
     await first.setViewportSize({ width: 390, height: 844 });
     await openReview(first);
-    const sleep = first.getByLabel("Restorative sleep", { exact: true });
+    const sleep = first.getByLabel("Sleep", { exact: true });
     await sleep.fill("6");
     await openWeek(first);
     await first.getByRole("link", { name: "Settings" }).click();
@@ -240,17 +240,17 @@ local(
     await expect(
       second.getByRole("heading", { name: "Privacy & sharing" }),
     ).toBeFocused();
-    await second.getByLabel("Restorative sleep", { exact: true }).fill("8");
+    await second.getByLabel("Sleep", { exact: true }).fill("8");
     await button(second, "Save private review").click();
     const stale = first.getByRole("region", { name: "Unsaved review" });
-    await expect(stale).toContainText("Restorative sleep — 6");
+    await expect(stale).toContainText("Sleep — 6");
     await expect(stale.getByRole("spinbutton")).toHaveCount(0);
     await expect(button(first, "Save private review")).toHaveCount(0);
     const firstRating = first.getByRole("form", {
-      name: "Restorative sleep rating",
+      name: "Sleep rating",
     });
     const rating = second.getByRole("form", {
-      name: "Restorative sleep rating",
+      name: "Sleep rating",
     });
     await expect(firstRating.getByRole("spinbutton")).toHaveValue("8");
     await expect(firstRating).toContainText("Private");
@@ -323,7 +323,7 @@ local(
     await button(second, "Cancel").press("Enter");
     await expect(button(second, "Delete rating")).toBeFocused();
     await button(second, "Delete rating").click();
-    await button(second, "Delete Restorative sleep rating").click();
+    await button(second, "Delete Sleep rating").click();
     await expect(rating).toHaveCount(0);
     await expect(
       second.getByRole("heading", { name: date, exact: true }),

@@ -1,7 +1,9 @@
-import { pillars, pillarLabels, type Pillar } from "../convex/domain/actions";
+import { topicLabels } from "./formatSchedule";
+import { pillars, type Pillar } from "../convex/domain/actions";
 import { KnowledgeLibrary } from "./KnowledgeLibrary";
 import {
   Fragment,
+  type RefObject,
   lazy,
   Suspense,
   useCallback,
@@ -72,6 +74,7 @@ function Conversation({
   draftStarter,
   focusRequest,
 }: Props) {
+  const [topicsOpen, setTopicsOpen] = useState(false);
   const [editing, setEditing] = useState<ActivityId>();
   const [conversationId] = useState(() => tab ?? crypto.randomUUID());
   const chat = useConversation(
@@ -319,19 +322,6 @@ function Conversation({
           </button>
         )}
       </div>
-      {active && (
-        <GoalFocus recordId={recordId} onManageGoals={onManageGoals} />
-      )}
-      {!latestTurn && consentVersion !== null && (
-        <p className="coach-intro">
-          Choose a topic or tell me in your own words what matters to you. You
-          can also log an action right away.
-        </p>
-      )}
-      <p className="muted coach-data-note">
-        Reloading or closing this tab clears this chat. Saved activities and
-        coaching facts carry over to other devices.
-      </p>
       {transcriptStart > 0 && (
         <button
           type="button"
@@ -503,24 +493,14 @@ function Conversation({
                   </>
                 )}
               </article>
-              {latest && (entry.reply || entry.failure || chat.proposal) && (
+              {latest && chat.proposal && (
                 <div className="chat-jumps">
-                  {chat.proposal && (
-                    <button
-                      type="button"
-                      onClick={() => proposalPosition.current?.focus()}
-                    >
-                      {pendingProposal ? "Review proposal" : "See proposal"}
-                    </button>
-                  )}
-                  {consentVersion !== null && (
-                    <button
-                      type="button"
-                      onClick={() => composer.current?.focus()}
-                    >
-                      Write a reply
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => proposalPosition.current?.focus()}
+                  >
+                    {pendingProposal ? "Review proposal" : "See proposal"}
+                  </button>
                 </div>
               )}
             </div>
@@ -545,7 +525,7 @@ function Conversation({
         />
       )}
       {chat.factReview && (
-        <section className="chat-proposal" aria-label="Review coaching facts">
+        <section className="chat-proposal" aria-label="Review answers to save">
           <h3>Remember for future conversations?</h3>
           <p>
             These answers replace any saved answers for the same topics. A skip
@@ -575,8 +555,8 @@ function Conversation({
             {chat.factOutcome === "skipped"
               ? "Record skip"
               : chat.factOutcome === "mixed"
-                ? "Save coaching facts and record skips"
-                : "Save coaching facts"}
+                ? "Save answers and record skips"
+                : "Save answers"}
           </button>
           <button
             type="button"
@@ -587,19 +567,17 @@ function Conversation({
           </button>
         </section>
       )}
-      {chat.factStatus === "saved" && (
-        <p role="status">Coaching facts saved.</p>
-      )}
+      {chat.factStatus === "saved" && <p role="status">Answers saved.</p>}
       {chat.factStatus === "skipped" && <p role="status">Skip recorded.</p>}
       {chat.factStatus === "mixed" && (
-        <p role="status">Coaching facts saved and skips recorded.</p>
+        <p role="status">Answers saved and skips recorded.</p>
       )}
       {chat.factStatus === "cancelled" && (
-        <p role="status">Coaching facts declined.</p>
+        <p role="status">Answers declined.</p>
       )}
       {chat.factStatus === "failed" && (
         <p role="alert">
-          Couldn’t confirm your choice. Check Saved coaching facts in Settings.
+          Couldn’t confirm your choice. Check Saved answers in Settings.
         </p>
       )}
       {chat.proposal && (
@@ -681,24 +659,16 @@ function Conversation({
             setSuggestion(undefined);
           }}
         >
-          {!latestTurn && (
-            <div className="coach-starters">
-              {pillars.map((pillar) => (
-                <button
-                  type="button"
-                  key={pillar}
-                  onClick={() => offerMessage(starters[pillar])}
-                >
-                  {pillarLabels[pillar]}
-                </button>
-              ))}
-            </div>
-          )}
           <label>
             Message
             <textarea
               ref={composer}
               name="message"
+              placeholder={
+                !latestTurn
+                  ? "I’d like help fitting a walk into my day."
+                  : undefined
+              }
               required
               readOnly={chat.busy}
               aria-invalid={invalid || undefined}
@@ -768,13 +738,83 @@ function Conversation({
               A new activity report can replace this unsaved draft.
             </p>
           )}
-          <button type="submit" disabled={chat.busy}>
-            Send
-          </button>
+          <div className="chat-jumps">
+            <button type="submit" disabled={chat.busy}>
+              Send
+            </button>
+            {!latestTurn && (
+              <button
+                type="button"
+                aria-expanded={topicsOpen}
+                onClick={() => setTopicsOpen(!topicsOpen)}
+              >
+                Choose a topic
+              </button>
+            )}
+          </div>
+          {!latestTurn && (
+            <p className="coach-intro">
+              Choosing a topic fills an editable draft.
+            </p>
+          )}
+          {!latestTurn && topicsOpen && (
+            <div className="coach-starters">
+              {pillars.map((pillar) => (
+                <button
+                  type="button"
+                  key={pillar}
+                  onClick={() => offerMessage(starters[pillar])}
+                >
+                  {topicLabels[pillar]}
+                </button>
+              ))}
+            </div>
+          )}
         </form>
       )}
+      {active && latestTurn && consentVersion !== null && (
+        <ReplyShortcut key={`reply-${consentVersion}`} composer={composer} />
+      )}
+      {active && (
+        <GoalFocus recordId={recordId} onManageGoals={onManageGoals} />
+      )}
+      <p className="muted coach-data-note">
+        Reloading or closing this tab clears this chat. Saved activities and
+        answers carry over to other devices.
+      </p>
       {active && <KnowledgeLibrary />}
     </section>
+  );
+}
+
+function ReplyShortcut({
+  composer,
+}: {
+  composer: RefObject<HTMLTextAreaElement | null>;
+}) {
+  const [below, setBelow] = useState(false);
+  useLayoutEffect(() => {
+    const input = composer.current;
+    if (!input || typeof IntersectionObserver === "undefined") return;
+    const update = () =>
+      setBelow(input.getBoundingClientRect().top >= window.innerHeight);
+    const observer = new IntersectionObserver(update);
+    observer.observe(input);
+    // A jump from above the viewport to below it can skip an intersection.
+    window.addEventListener("scroll", update);
+    update();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("scroll", update);
+    };
+  }, [composer]);
+
+  return (
+    <div className="reply-toolbar" data-below={below}>
+      <button type="button" onClick={() => composer.current?.focus()}>
+        Write a reply
+      </button>
+    </div>
   );
 }
 
@@ -810,7 +850,7 @@ function ConversationBoundary({ renewed }: { renewed: boolean }) {
     <p className="conversation-boundary">
       {renewed
         ? "New conversation."
-        : "Saved facts or rating settings changed."}{" "}
+        : "Saved answers or rating settings changed."}{" "}
       Earlier messages stay visible here. Coach Jack starts with a fresh chat
       history.
     </p>

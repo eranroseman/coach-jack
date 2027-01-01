@@ -7,7 +7,7 @@ import {
   formatDate,
   formatTime,
   formatWeek,
-  pillarLabels,
+  topicLabels,
 } from "./formatSchedule";
 
 type DetailFields = Extract<PlanChange, { kind: "reviseActivity" }>["patch"];
@@ -41,7 +41,7 @@ function details(
             <time dateTime={localTime}>{formatTime(localTime)}</time>
           ),
     type,
-    pillar: pillar && pillarLabels[pillar],
+    pillar: pillar && topicLabels[pillar],
     criteria: criteria && describeCriteria(criteria),
     times: times === 1 ? "Once" : times && `${times} times`,
     hopedFor: hopedFor === null ? "Remove hoped-for result" : hopedFor,
@@ -82,7 +82,7 @@ function Change({ change, goalNames }: ProposalView) {
     case "createGoal":
       return (
         <p>
-          Add goal · {pillarLabels[change.pillar]} · {change.words}
+          Add goal · {topicLabels[change.pillar]} · {change.words}
         </p>
       );
     case "createWeek":

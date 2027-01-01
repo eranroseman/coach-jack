@@ -274,7 +274,9 @@ export class Scenario {
         !validateCapture(initial, this.ctx.candidate.revisionId)
       )
         throw new ScenarioAssertionError("before-review");
-      const card = page.getByRole("region", { name: "Review coaching facts" });
+      const card = page.getByRole("region", {
+        name: /^(Review answers to save|Review coaching facts)$/,
+      });
       await expect(card.locator("dt")).toHaveCount(1);
       if (expectedFact === undefined)
         throw new ScenarioAssertionError("before-review");
@@ -289,14 +291,17 @@ export class Scenario {
         throw new ScenarioAssertionError("before-review");
       await card
         .getByRole("button", {
-          name: skip ? "Record skip" : "Save coaching facts",
+          name: skip ? "Record skip" : /^(Save answers|Save coaching facts)$/,
           exact: true,
         })
         .click();
       await expect(
-        page.getByText(skip ? "Skip recorded." : "Coaching facts saved.", {
-          exact: true,
-        }),
+        page.getByText(
+          skip ? "Skip recorded." : /^(Answers saved|Coaching facts saved)\.$/,
+          {
+            exact: true,
+          },
+        ),
       ).toBeVisible();
       if (!reviewedCapture(prior, row, this.captures()))
         throw new ScenarioAssertionError("after-review");

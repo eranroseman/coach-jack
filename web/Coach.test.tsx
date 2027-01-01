@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { pillars, pillarLabels } from "../convex/domain/actions";
+
 import { api, internal } from "../convex/_generated/api";
 import { newPilot, startFixtureRecord } from "../convex/test.setup";
 import { act } from "react";
@@ -287,23 +287,37 @@ test("retry before reservation uses the same request and replacement clears the 
 
 test("all six topics can start a conversation before intake", async () => {
   await render();
-  const labels = Array.from(
-    container.querySelectorAll(".coach-starters button"),
-    (button) => button.textContent,
+  const topicToggle = Array.from(container.querySelectorAll("button")).find(
+    (b) => b.textContent === "Choose a topic",
+  )!;
+  expect(topicToggle.getAttribute("aria-expanded")).toBe("false");
+  expect(container.querySelector(".coach-starters button")).toBeNull();
+  await click("Choose a topic");
+  expect(topicToggle.getAttribute("aria-expanded")).toBe("true");
+  const topicButtons = Array.from(
+    container.querySelectorAll<HTMLButtonElement>(".coach-starters button"),
   );
-  expect(labels).toEqual(pillars.map((pillar) => pillarLabels[pillar]));
+  expect(topicButtons.map((b) => b.textContent)).toEqual([
+    "Physical activity",
+    "Nutrition",
+    "Sleep",
+    "Stress",
+    "Social connection",
+    "Substance use",
+  ]);
   const input = container.querySelector("textarea")!;
   const drafts = new Set<string>();
-  for (const pillar of pillars) {
+  for (const button of topicButtons) {
     input.value = "";
-    await click(pillarLabels[pillar]);
+    await click(button.textContent!);
+    expect(input.readOnly).toBe(false);
     expect(document.activeElement).toBe(input);
     expect(input.value.trim()).not.toBe("");
     drafts.add(input.value);
   }
-  expect(drafts.size).toBe(pillars.length);
+  expect(drafts.size).toBe(6);
   input.value = "";
-  await click(pillarLabels.sleep);
+  await click("Sleep");
   expect(input.value).toMatch(/sleep/i);
   expect(
     container.querySelectorAll(
@@ -317,16 +331,15 @@ test("a chat starter fills an editable draft without sending or overwriting an e
   await render();
   const input = container.querySelector("textarea")!;
   expect(container.querySelector(".coach-intro")?.textContent).toMatch(
-    /choose a topic/i,
+    /Choosing a topic fills an editable draft\./,
   );
   expect(container.querySelector(".coach-data-note")?.textContent).toMatch(
     /closing this tab clears this chat/,
   );
-  expect(
-    input.closest("form")?.querySelector(".coach-starters"),
-  ).not.toBeNull();
+  expect(input.placeholder).toBe("I’d like help fitting a walk into my day.");
+  await click("Choose a topic");
   input.value = "I already have a question";
-  await click(pillarLabels.sleep);
+  await click("Sleep");
   expect(input.value).toBe("I already have a question");
   const choice = Array.from(container.querySelectorAll("button")).find(
     (button) => button.textContent === "Use starter",
@@ -339,6 +352,10 @@ test("a chat starter fills an editable draft without sending or overwriting an e
     document.getElementById(choice.getAttribute("aria-describedby")!)
       ?.textContent,
   ).toMatch(/already have a draft/);
+  await click("Keep draft");
+  expect(input.value).toBe("I already have a question");
+  expect(document.activeElement).toBe(input);
+  await click("Sleep");
   await click("Use starter");
   expect(input.value).toMatch(/sleep/i);
   expect(document.activeElement).toBe(input);
@@ -378,8 +395,7 @@ test("sending focuses the response and keeps the reply and receipts before the j
   expect(document.activeElement).toBe(
     container.querySelector(".chat-proposal"),
   );
-  await click("Write a reply");
-  expect(document.activeElement).toBe(input);
+  expect(container.querySelector("textarea")).toBe(input);
   expect(input.getAttribute("aria-describedby")).toBe("proposal-warning");
 });
 
@@ -2506,6 +2522,8 @@ test("Plan & progress accepts a free-text goal without chat", async () => {
   const pillar = container.querySelector<HTMLSelectElement>(
     'select[name="goalPillar"]',
   )!;
+  expect(pillar.labels?.[0].textContent).toContain("Topic");
+  expect(pillar.options[0].text).toBe("Choose a topic");
   expect(
     Array.from(pillar.options)
       .slice(1)
@@ -2513,10 +2531,10 @@ test("Plan & progress accepts a free-text goal without chat", async () => {
   ).toEqual([
     "Physical activity",
     "Nutrition",
-    "Restorative sleep",
-    "Stress management",
-    "Positive social connection",
-    "Avoidance of risky substances",
+    "Sleep",
+    "Stress",
+    "Social connection",
+    "Substance use",
   ]);
   words.value = "Wake up feeling rested";
   pillar.value = "sleep";
@@ -2704,10 +2722,10 @@ test("same-name flexible commitments show their own pillar and frequency before 
   const matches =
     editor()!.querySelectorAll<HTMLInputElement>('[name="match"]');
   expect(matches[0].closest("label")!.textContent).toContain(
-    "Stress management · 2 times",
+    "Stress · 2 times",
   );
   expect(matches[1].closest("label")!.textContent).toContain(
-    "Positive social connection · 3 times",
+    "Social connection · 3 times",
   );
   await updateView(() => matches[1].click());
   expect(matches[0].checked).toBe(false);
@@ -3110,19 +3128,18 @@ test("Coach shows exact facts and skips and binds the choice to the reviewed tur
   expect(confirmFacts).not.toHaveBeenCalled();
   await click("Don’t save");
   expect(cancelFacts).toHaveBeenCalledOnce();
+  expect(container.textContent).toContain("Answers declined.");
   expect(container.textContent).not.toContain("Walk outside");
   await submit("Revisit");
   const { recordId, conversationId, turnId } = send.mock.calls[1][0];
-  await click("Save coaching facts and record skips");
+  await click("Save answers and record skips");
   expect(confirmFacts).toHaveBeenCalledExactlyOnceWith({
     recordId,
     conversationId,
     turnId,
     ...factReview,
   });
-  expect(container.textContent).toContain(
-    "Coaching facts saved and skips recorded.",
-  );
+  expect(container.textContent).toContain("Answers saved and skips recorded.");
 });
 
 test("a correction in another tab withdraws the old review and resets the next message", async () => {
@@ -3138,7 +3155,7 @@ test("a correction in another tab withdraws the old review and resets the next m
   expect(container.textContent).toContain("previous-sentinel");
   await render(1, "r", true, 1);
   expect(container.textContent).not.toContain("previous-sentinel");
-  expect(container.textContent).not.toContain("Save coaching facts");
+  expect(container.textContent).not.toContain("Save answers");
   await submit("Fresh");
   expect(send.mock.calls[1][0].messages).toEqual([
     { role: "user", content: "Fresh" },
@@ -3153,19 +3170,19 @@ test.each([null, "Skip this topic"])(
     await render();
     await submit();
     const card = container.querySelector(
-      '[aria-label="Review coaching facts"]',
+      '[aria-label="Review answers to save"]',
     )!;
     expect(card.querySelector("dd")?.textContent).toEqual(
       words === null
         ? "Skip this topic"
         : "Save this wording “Skip this topic”",
     );
-    await click(words === null ? "Record skip" : "Save coaching facts");
+    await click(words === null ? "Record skip" : "Save answers");
     expect(container.textContent).toContain(
-      words === null ? "Skip recorded." : "Coaching facts saved.",
+      words === null ? "Skip recorded." : "Answers saved.",
     );
     if (words === null)
-      expect(container.textContent).not.toContain("Coaching facts saved.");
+      expect(container.textContent).not.toContain("Answers saved.");
     expect(confirmFacts.mock.calls.at(-1)?.[0].answers).toEqual(
       factReview.answers,
     );
@@ -3174,7 +3191,25 @@ test.each([null, "Skip this topic"])(
 
 test("browsing each reviewed article outside chat sends nothing while consent is paused", async () => {
   await render(null);
-  await click("Knowledge library");
+  const libraryToggle = container.querySelector(
+    '[aria-label="Knowledge library"] button',
+  )!;
+  expect(libraryToggle.textContent).toBe("Browse ideas");
+  await click("Browse ideas");
+  expect(
+    Array.from(
+      container.querySelectorAll('[aria-label="Knowledge library"] h3'),
+      (h) => h.textContent,
+    ),
+  ).toEqual([
+    "Physical activity",
+    "Nutrition",
+    "Sleep",
+    "Stress",
+    "Social connection",
+    "Substance use",
+  ]);
+  expect(container.querySelector("textarea")).toBeNull();
   const { pillars } = await import("../convex/domain/actions");
   const { resourcesFor } = await import("../convex/domain/library");
   for (const article of pillars.flatMap(resourcesFor)) {

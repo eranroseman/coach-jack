@@ -46,17 +46,17 @@ export function RecordSetup({
     <section className="panel consent-panel" aria-labelledby="setup-heading">
       <h2 id="setup-heading">Your private coaching record</h2>
       <p className="consent-intro">
-        Start with movement, nutrition, sleep, stress, social connection or
-        substance use. You can stay with one topic, skip questions or log an
-        action before talking with Jack.
+        Start with physical activity, nutrition, sleep, stress, social
+        connection or substance use. You can stay with one topic, skip questions
+        or log an action before talking with Jack.
       </p>
       <div className="consent-facts">
         <section>
           <h3>What Coach Jack saves</h3>
           <p>
             Convex hosts your record for access across devices. It can include
-            coaching answers, activities, plans, optional private lifestyle
-            ratings and reminder settings.
+            saved answers, activities, plans, optional private lifestyle ratings
+            and reminder settings.
           </p>
         </section>
         <section>
@@ -196,8 +196,8 @@ export function Consent({
           <p>
             Chat history stays in this tab. When you send a message, Kilo AI
             Gateway and the inference provider receive your message, recent
-            messages from this conversation, and only the saved facts needed to
-            reply.
+            messages from this conversation, and only the saved answers needed
+            to reply.
           </p>
           <p>
             Ratings stay private unless you share them individually. Renewing

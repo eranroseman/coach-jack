@@ -21,7 +21,7 @@ import {
   formatDate,
   formatTime,
   formatWeek,
-  pillarLabels,
+  topicLabels,
 } from "./formatSchedule";
 import { localCalendar } from "./localCalendar";
 import { useLocalToday } from "./useLocalToday";
@@ -227,7 +227,7 @@ export function WeekDetails({
                     </>
                   )}
                   {item.schedule && ` · ${item.schedule}`}
-                  {` · ${pillarLabels[item.pillar]} · ${describeCriteria(item.criteria)} · ${item.fulfilledCount} of ${item.times}`}
+                  {` · ${topicLabels[item.pillar]} · ${describeCriteria(item.criteria)} · ${item.fulfilledCount} of ${item.times}`}
                   {item.hopedFor && ` · ${item.hopedFor}`}
                 </p>
                 {item.repeat?.kind === "routine" && (
@@ -351,7 +351,7 @@ export function WeekDetails({
                   </p>
                 </div>
                 <p className="muted">
-                  {pillarLabels[activity.pillar]} ·{" "}
+                  {topicLabels[activity.pillar]} ·{" "}
                   <time dateTime={activity.date ?? activity.week}>
                     {activity.date
                       ? formatDate(activity.date)

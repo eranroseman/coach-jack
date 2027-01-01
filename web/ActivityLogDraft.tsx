@@ -1,6 +1,6 @@
 import { matchFor } from "../convex/domain/weeklyCounts";
 import { weekBounds, weekOf } from "../convex/domain/isoCalendar";
-import { pillarLabels } from "./formatSchedule";
+import { topicLabels } from "./formatSchedule";
 import { ActionFields } from "./ActionFields";
 import { describeCriteria } from "../convex/domain/actions";
 import type { FunctionReturnType } from "convex/server";
@@ -105,7 +105,7 @@ export function ActivityLogDraft({
               <legend>Activity {index + 1}</legend>
               {index === conflict && (
                 <p role="alert">
-                  This match changed. Correct the pillar, activity type or
+                  This match changed. Correct the topic, activity type or
                   timing, or remove the match.
                 </p>
               )}
@@ -241,7 +241,7 @@ export function ActivityLogDraft({
                       : "Match"}{" "}
                     {[
                       plan.type,
-                      pillarLabels[plan.pillar],
+                      topicLabels[plan.pillar],
                       plan.times === 1 ? "Once" : `${plan.times} times`,
                       plan.date,
                       plan.localTime,

@@ -13,7 +13,7 @@ import { pillars } from "../convex/domain/actions";
 import type { GoalId, Goal, PausePreview } from "../convex/goals";
 import type { RecordId } from "../convex/records";
 
-import { pillarLabels } from "./formatSchedule";
+import { topicLabels } from "./formatSchedule";
 
 export function Goals({
   recordId,
@@ -73,7 +73,7 @@ export function Goals({
     const words = fields.get("goalWords");
     const pillar = pillars.find((value) => value === fields.get("goalPillar"));
     if (typeof words !== "string" || !words.trim() || !pillar) {
-      setError("Choose a pillar and describe what you’d like to change.");
+      setError("Choose a topic and describe what you’d like to change.");
       return;
     }
     await save(async () => {
@@ -137,7 +137,7 @@ export function Goals({
               {state.goals.map((goal) => (
                 <li key={goal.id}>
                   <p>{goal.words}</p>
-                  <p>{pillarLabels[goal.pillar]}</p>
+                  <p>{topicLabels[goal.pillar]}</p>
                   {goal.id === state.focusId ? (
                     <>
                       <span>Current focus</span>{" "}
@@ -264,14 +264,14 @@ export function Goals({
       )}
       <form hidden={!state} onSubmit={addGoal}>
         <label>
-          Pillar
+          Topic
           <select name="goalPillar" defaultValue="" required disabled={saving}>
             <option value="" disabled>
-              Choose a pillar
+              Choose a topic
             </option>
             {pillars.map((pillar) => (
               <option key={pillar} value={pillar}>
-                {pillarLabels[pillar]}
+                {topicLabels[pillar]}
               </option>
             ))}
           </select>

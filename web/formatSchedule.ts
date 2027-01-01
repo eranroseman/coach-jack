@@ -1,6 +1,17 @@
 export { pillarLabels } from "../convex/domain/actions";
 import { weekBounds } from "../convex/domain/isoCalendar";
 
+import type { Pillar } from "../convex/domain/actions";
+
+export const topicLabels: Record<Pillar, string> = {
+  movement: "Physical activity",
+  nutrition: "Nutrition",
+  sleep: "Sleep",
+  stress: "Stress",
+  connection: "Social connection",
+  substances: "Substance use",
+};
+
 const dates = new Intl.DateTimeFormat(undefined, {
   weekday: "short",
   month: "short",

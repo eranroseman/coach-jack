@@ -164,6 +164,9 @@ test("Settings keeps its editor and saves across a paused subscription", async (
     act(async () => root.render(<Settings record={record} active={active} />));
   try {
     await show(true);
+    expect(
+      container.querySelector('[aria-label="Saved answers"] h3')?.textContent,
+    ).toBe("Saved answers");
     const zoneGroup = container
       .querySelector('[name="zone"]')
       ?.closest("fieldset");
@@ -439,19 +442,19 @@ test("Settings shows dated sparse ratings and sends versioned corrections and de
     await click("Delete rating");
     expect(
       panel.querySelector('[aria-label="Review rating deletion"]')?.textContent,
-    ).toContain("Restorative sleep: 3 out of 10 on 2026-12-20");
+    ).toContain("Sleep: 3 out of 10 on 2026-12-20");
     update.mockRejectedValueOnce(new ConvexError("STALE_RATING"));
-    await click("Delete Restorative sleep rating");
-    expect(panel.textContent).not.toContain("Delete Restorative sleep rating");
+    await click("Delete Sleep rating");
+    expect(panel.textContent).not.toContain("Delete Sleep rating");
     await click("Delete rating");
     ratingVersion++;
     await act(async () => root.render(<Settings record={record} />));
-    expect(panel.textContent).not.toContain("Delete Restorative sleep rating");
+    expect(panel.textContent).not.toContain("Delete Sleep rating");
     await click("Delete rating");
     update.mockRejectedValueOnce(new Error("offline"));
-    await click("Delete Restorative sleep rating");
+    await click("Delete Sleep rating");
     expect(panel.querySelector('[role="alert"]')).toBeTruthy();
-    await click("Delete Restorative sleep rating");
+    await click("Delete Sleep rating");
     expect(update.mock.calls.slice(-2)).toEqual(
       Array(2).fill([
         { recordId: record.recordId, id: "rating", version: 2, value: null },
@@ -527,7 +530,7 @@ test("Settings corrects and deletes one saved fact at its displayed version", as
     expect(editFact.mock.calls.slice(-2)).toEqual(
       Array(2).fill([{ ...args, version: 4, words: null }]),
     );
-    expect(document.activeElement?.textContent).toBe("Saved coaching facts");
+    expect(document.activeElement?.textContent).toBe("Saved answers");
   } finally {
     factVersion = 3;
     await act(async () => root.unmount());
@@ -604,14 +607,14 @@ test("collapsed rating history announces a pending deletion and keeps disclosure
     expect(
       panel.querySelector('[aria-label="Review rating deletion"]')?.textContent,
     ).toContain("starts fresh chat context");
-    await click("Delete Restorative sleep rating");
+    await click("Delete Sleep rating");
     const disclosure = button("Close private lifestyle review");
     disclosure.focus();
     await click("Close private lifestyle review");
     await act(async () => deletion.resolve());
     expect(panel.querySelector('[role="status"]')).toBe(status);
     expect(status?.textContent).toContain(
-      "Deleted Restorative sleep rating for 2026-12-20.",
+      "Deleted Sleep rating for 2026-12-20.",
     );
     expect(document.activeElement).toBe(disclosure);
   } finally {
@@ -721,9 +724,7 @@ test("rating sharing requires an eligible chat and restores focus to the row", a
       expect(button("Share with future chats")).toBeDefined();
     }
     await show(chat);
-    const row = container.querySelector(
-      'form[aria-label="Restorative sleep rating"]',
-    )!;
+    const row = container.querySelector('form[aria-label="Sleep rating"]')!;
     const action = button("Share with this chat")!;
     const pending = pendingDeletion();
     update.mockReturnValueOnce(pending.promise);

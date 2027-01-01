@@ -1,5 +1,6 @@
+import { topicLabels } from "./formatSchedule";
 import { type ReactElement, useState } from "react";
-import { pillarLabels, pillars } from "../convex/domain/actions";
+import { pillars } from "../convex/domain/actions";
 import { type Resource, resourcesFor } from "../convex/domain/library";
 
 export function KnowledgeLibrary(): ReactElement {
@@ -8,14 +9,14 @@ export function KnowledgeLibrary(): ReactElement {
   return (
     <section aria-label="Knowledge library">
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
-        Knowledge library
+        Browse ideas
       </button>
       {open && (
         <>
           <p>Browse without sending a message to Jack.</p>
           {pillars.map((pillar) => (
             <div key={pillar}>
-              <h3>{pillarLabels[pillar]}</h3>
+              <h3>{topicLabels[pillar]}</h3>
               {resourcesFor(pillar).map((article) => (
                 <div key={article.id}>
                   <button

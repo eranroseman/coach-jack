@@ -138,18 +138,18 @@ export function SavedFacts({ recordId }: { recordId: RecordId }) {
   });
   const label = review.item?.topic.replaceAll("_", " ");
   return (
-    <section aria-label="Saved coaching facts">
+    <section aria-label="Saved answers">
       <h3 ref={heading} tabIndex={-1}>
-        Saved coaching facts
+        Saved answers
       </h3>
       <p>
         Jack can use these answers in future conversations. Changing an answer
         starts fresh chat context. Messages already sent can’t be recalled.
       </p>
       {!facts ? (
-        <p>Loading saved facts…</p>
+        <p>Loading saved answers…</p>
       ) : facts.length === 0 ? (
-        <p>No saved coaching facts.</p>
+        <p>No saved answers.</p>
       ) : (
         facts.map((fact) => (
           <FactEditor
@@ -222,7 +222,7 @@ function FactEditor({
           />
           {stale && (
             <p role="alert">
-              Saved facts changed. Cancel to see the latest answer.
+              Saved answers changed. Cancel to see the latest answer.
             </p>
           )}
           <button

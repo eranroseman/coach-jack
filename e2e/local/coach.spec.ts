@@ -160,7 +160,47 @@ local(
   "progress reflects saved minutes across weeks and an empty week",
   async ({ signInAs }) => {
     const page = await signInAs("progress");
+    const phone = { width: 390, height: 844 };
+    const desktop = { width: 1280, height: 900 };
+    await page.setViewportSize(phone);
     await startRecord(page);
+    const message = composer(page);
+    await expect(message).toBeInViewport({ ratio: 1 });
+    await page.getByRole("button", { name: "Choose a topic" }).click();
+    await page.getByRole("button", { name: "Sleep", exact: true }).click();
+    await expect(message).toBeFocused();
+    await expect(message).toHaveValue(/sleep/i);
+    await expect(page.locator(".chat-turn")).toHaveCount(0);
+    await page.setViewportSize(desktop);
+    const answer = await send(page, "Check consent");
+    await expect(answer).toContainText("Consent check complete.");
+    const log = page.getByRole("log");
+    const conversationBox = (await log.boundingBox())!;
+    const composerBox = (await page.locator(".coach-composer").boundingBox())!;
+    expect(
+      Math.abs(conversationBox.width - composerBox.width),
+    ).toBeLessThanOrEqual(1);
+    expect(Math.abs(conversationBox.x - composerBox.x)).toBeLessThanOrEqual(1);
+    const question = log.getByText("Check consent");
+    await expect(question).toBeInViewport({ ratio: 1 });
+    await expect(answer).toBeInViewport({ ratio: 1 });
+    expect(conversationBox.width).toBeLessThan(750);
+    const replyShortcut = page.getByRole("button", { name: "Write a reply" });
+    await expect(replyShortcut).toHaveCount(0);
+
+    async function uncovered(target: Locator) {
+      await target.evaluate((node) => node.scrollIntoView({ block: "end" }));
+      await expect(target).toBeInViewport({ ratio: 1 });
+      return target.evaluate((node) => {
+        const rect = node.getBoundingClientRect();
+        return node.contains(
+          document.elementFromPoint(
+            rect.x + rect.width / 2,
+            rect.y + rect.height / 2,
+          ),
+        );
+      });
+    }
     const today = Temporal.Now.plainDateISO(timeZone);
     const start = today.subtract({ days: today.dayOfWeek - 1, weeks: 11 });
     await logFromForm(page, "Walk", "20", start.toString());
@@ -193,16 +233,78 @@ local(
     }
 
     const range = `${start} through ${today}`;
-    await checkProgress(await send(page, `Show progress ${range}`), 0);
+    const progress = await send(page, `Show progress ${range}`);
+    await checkProgress(progress, 0);
+    const lastReplyLine = progress.getByText(/Missing durations: 1/);
+    for (const size of [desktop, phone]) {
+      await page.setViewportSize(size);
+      await log.evaluate((node) => node.scrollIntoView({ block: "start" }));
+      if (size === phone) {
+        await expect(message).not.toBeInViewport();
+        await expect(replyShortcut).toBeInViewport();
+      }
+      expect(await uncovered(lastReplyLine)).toBe(true);
+    }
     const reviewed = await send(
       page,
       `Draft activities for ${today} and show progress ${range}`,
     );
     await expect(reviewed.getByRole("table")).toHaveCount(0);
+    const save = draft(page).getByRole("button", {
+      name: "Save activity",
+      exact: true,
+    });
+    for (const size of [phone, desktop]) {
+      await page.setViewportSize(size);
+      await reviewed.evaluate((node) =>
+        node.scrollIntoView({ block: "start" }),
+      );
+      await expect(message).not.toBeInViewport();
+      await expect(replyShortcut).toBeInViewport();
+      const explanation = reviewed.getByText(/Week 12: Review each entry/);
+      await expect(explanation).toContainText("Review the activities below");
+      await explanation.evaluate((node) =>
+        node.scrollIntoView({ block: "end" }),
+      );
+      expect(
+        await explanation.evaluate((node) => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const lastLine = Array.from(range.getClientRects()).at(-1)!;
+          return node.contains(
+            document.elementFromPoint(
+              lastLine.x + lastLine.width / 2,
+              lastLine.y + lastLine.height / 2,
+            ),
+          );
+        }),
+      ).toBe(true);
+      await replyShortcut.click();
+      await expect(message).toBeFocused();
+      await expect(message).toBeInViewport();
+      await reviewed.evaluate((node) =>
+        node.scrollIntoView({ block: "start" }),
+      );
+      await replyShortcut.focus();
+      await message.evaluate((node) => node.scrollIntoView());
+      await expect(replyShortcut).toBeFocused();
+      await replyShortcut.click();
+      await expect(message).toBeFocused();
+      await expect(message).toBeInViewport();
+      await expect(replyShortcut).toHaveCount(0);
+      await save.focus();
+      await expect(save).toBeFocused();
+      expect(await uncovered(save)).toBe(true);
+      await expect(save).toBeFocused();
+    }
     await draft(page).getByLabel("Minutes (optional)").fill("10");
     await saveReviewedActivities(page, 1);
     await expect(reviewed).toHaveAttribute("data-continuation", "complete");
     await checkProgress(reviewed, 10);
+    for (const size of [desktop, phone]) {
+      await page.setViewportSize(size);
+      expect(await uncovered(activityReceipts(page))).toBe(true);
+    }
     await expect(
       completedRow(await openWeek(page), today.toString(), "Walk", 10),
     ).toHaveCount(1);
