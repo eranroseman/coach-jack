@@ -1,6 +1,6 @@
 # iPhone app design
 
-Status: approved on December 31, 2026. A technical review then added the details listed under [Added after approval](#added-after-approval). The [behavior change methods](#behavior-change-methods), [pipeline](#pipeline) and [Promptfoo trial](#coaching-evaluations) were approved on January 1, 2027. Nothing in this document is built yet.
+Status: approved on December 31, 2026. A technical review then added details, which the owner approved on January 1, 2027. The [behavior change methods](#behavior-change-methods), [pipeline](#pipeline) and [Promptfoo trial](#coaching-evaluations) were approved on January 1, 2027. Only the [proof app](#the-iphone-proof) is built so far.
 
 Coach Jack becomes a React Native app, built with Expo, for iPhone first. The web app is three days old and has no users, so this is a new design that uses the web app as a blueprint. It keeps the coaching model in the [glossary](../GLOSSARY.md) and most of the Convex backend, and it replaces the screens. The [architecture guide](architecture.md) still describes the web app as it runs today.
 
@@ -10,7 +10,7 @@ Four decisions have their own records: [going native](adr/0007-native-iphone-app
 
 1. **[iPhone proof](#the-iphone-proof).** Build no product screens until it passes.
 2. **Phase 1.** Everything in this document except health data.
-3. **Retire the web app.** Delete it once the iPhone app covers phase 1 and the coaching evaluations run without a browser. Make no product changes to it before then.
+3. **Retire the web app.** Move the coaching evaluations off the browser first, then delete it. After that move, phase 1 may break the web app, because nobody uses it. Make no product changes to it before then.
 4. **[Phase 2](#phase-2-health-data).** Health data, after its own design round.
 
 Android follows phase 2. Keep the code cross-platform where that costs nothing.
@@ -22,8 +22,8 @@ The app lives in this repository beside `convex/`. Everyone starts with a fresh 
 Prove the same app in three places, cheapest first:
 
 1. **Android phone.** A local development build with a local backend. It needs no paid account and should catch most mistakes in sign-in, the queue and encryption.
-2. **iPhone simulator.** On a Mac, or on GitHub's Mac machines. Also free.
-3. **Real iPhone.** The proof passes only here, because iOS treats closed apps and locked storage differently. With a Mac, Xcode can install the app using a free Apple account, and the install [expires after 7 days](https://developer.apple.com/support/compare-memberships/). Without a Mac, use Expo's cloud build, which [needs a paid Apple Developer account](https://docs.expo.dev/tutorial/eas/ios-development-build-for-devices/).
+2. **iPhone simulator.** On GitHub's Mac machines. Also free.
+3. **Real iPhone.** The proof passes only here, because iOS treats closed apps and locked storage differently. Use Expo's cloud build, which needs no Mac but [needs a paid Apple Developer account](https://docs.expo.dev/tutorial/eas/ios-development-build-for-devices/).
 
 The proof schedules its notification on the phone, which [works with a free account](https://expo.dev/blog/apple-developer-program-explained-free-vs-paid). Notifications sent by the server and TestFlight need the paid account, so phase 1 does too.
 
@@ -44,7 +44,7 @@ Repeat it in these cases. Each time every log must survive and save once:
 
 Also confirm that the phone database is encrypted, because SQLCipher [does nothing and reports no error](https://docs.expo.dev/versions/v58.0.0/sdk/sqlite/) when it is missing from the build.
 
-**Status, January 1, 2027.** The [proof app](../mobile/README.md) passes every case on a Pixel 9 except the locked phone, because that Pixel has no screen lock. The iPhone simulator is next.
+**Status, January 1, 2027.** The [proof app](../mobile/README.md) passes on a Pixel 9 and in an iPhone simulator, except for the locked phone. That Pixel has no screen lock, and a simulator can't stand in for a locked iPhone. Sending the same log twice was tested only on the Pixel, because that code is the same on both. The real iPhone is next.
 
 If it fails and we can't fix it, reopen the [backend decision](adr/0008-convex-with-phone-outbox.md).
 
@@ -91,7 +91,7 @@ Each action and goal in Week has **Ask Jack about this**. It opens Coach with th
 
 ### Widget
 
-The home screen widget shows progress for the week and the next planned action. Tapping it opens Week. Action names stay hidden until the person turns them on.
+The home screen widget shows progress for the week and the next planned action. Tapping it opens Week. It never shows an action's name, because iOS stores widget data unencrypted and [includes it in backups](https://developer.apple.com/documentation/foundation/userdefaults). Show the next action's day and time. Clear the widget when the person signs out or deletes the account.
 
 ## Coach
 
@@ -117,10 +117,11 @@ The server writes one summary when a conversation ends, as a few short points. L
 
 Settings has a **What Jack remembers** page that lists the points by conversation. The person can correct or remove each one, or delete the whole summary. Removing a point changes only the summary, and Jack can still see the full text of the current and previous conversations. The page says so and offers to delete the conversation.
 
-Ratings and corrected facts need extra care, because old messages can repeat them:
+Ratings and deleted facts need extra care, because old messages can repeat them:
 
 - Leave anything that involved a one-time rating out of both later context and summaries. Record on each turn which ratings Jack received, so the server can apply this rule.
-- When the person changes, deletes or stops sharing a rating, or corrects a saved fact, stop sending Jack the messages and summaries written before that change. The person can still read them. Today the browser enforces this by clearing its history when the record's `contextVersion` changes. The server must take over that check.
+- When the person changes, deletes or stops sharing a rating, or deletes a saved fact, stop sending Jack the messages and summaries written before that change. The person can still read them. Today the browser enforces this by clearing its history when the record's `contextVersion` changes. The server must take over that check.
+- When the person updates a saved fact, such as "I have dumbbells now", keep the earlier messages and summaries. Tell Jack that the saved fact replaces anything older.
 
 ### Replies
 
@@ -162,10 +163,10 @@ The evidence is thin. We found no study showing that AI-arranged screens change 
 | Jack replied    | When a reply finishes after the person leaves | None. It opens the conversation             |
 
 - **Done** opens the app and logs the action with its planned details, which the person can edit there. It counts as approval because they agreed to those details when planning. It opens the app because iOS can [lose a background tap](https://docs.expo.dev/versions/v58.0.0/sdk/notifications/) when the app isn't running.
-- **Didn't happen** opens the app and marks the planned action as skipped. The app then asks what got in the way, with a few common answers, free text and **Skip**. Use no blame and no warning colors. The person can undo it in Week, which also removes the reason. If the answer is still waiting to be sent, undo removes it from the queue. If they later log the action, ask whether to count it, then clear the skip and save the match together.
+- **Didn't happen** opens the app and marks the planned action as skipped. The app then asks what got in the way, with a few common answers, free text and **Skip**. Use no blame and no warning colors. The person can undo it in Week, which also removes the reason. If the phone hasn't tried to send the answer yet, undo removes it from the queue. If they later log the action, ask whether to count it, then clear the skip and save the match together.
 - **Reschedule** opens the action in Week.
 - The weekly check-in opens Jack's check-in, or the form if the person hasn't allowed AI chat.
-- Send at most two follow-ups and check-ins a day in total. "Jack replied" doesn't count toward the limit.
+- Send at most two follow-ups and check-ins a day in total. Keep one place for a check-in due that day, and send follow-ups in the order they fall due. Don't send the rest later. Week shows those actions as waiting for an answer. "Jack replied" doesn't count toward the limit.
 - Keep lock screen text neutral, such as "How did today's plan go?"
 - Notifications replace email reminders.
 
@@ -195,9 +196,9 @@ Follow-ups currently expire at midnight, so an evening action needs a later expi
 
 Offline use covers two things: viewing this week's plan and recording what happened, which means logging an action or answering "Didn't happen". The library's articles also open offline because they ship with the app. Chat and plan changes need a connection.
 
-- The phone keeps an encrypted copy of the current week and a queue of unsent logs. Write each log to the queue before sending it.
+- The phone keeps an encrypted copy of the current week, next week's plan and upcoming routines, and a queue of unsent logs. Without next week, someone who opens the app offline on Monday would see no plan. Write each log to the queue before sending it.
 - Each queued log keeps its submission ID and original arguments. The server already [returns the original confirmation for a repeated submission](../convex/activities.ts) and rejects changed arguments.
-- Show a waiting log as waiting.
+- Show a waiting log as waiting. Once the phone has tried to send it, the server may already have it, so allow edits and undo only after the server answers.
 - Keep the time each log was written, and use it for the log's date even if the log is sent days later.
 - A log that keeps failing doesn't block the others.
 - Show the week and queue before sign-in finishes. Offline, Convex can't confirm the session and keeps reporting that it is loading.
@@ -213,11 +214,11 @@ Offline use covers two things: viewing this week's plan and recording what happe
 
 - **Sign-in.** Use Convex Auth's username and password method with invite codes, which replace email matching. Its sign-up accepts no extra fields, so joining takes two steps: sign-up creates an account with no access, then a signed-in call redeems the code. Only accounts that have redeemed a code can use the app. Resume at the second step if it was interrupted. Keep the session in the encrypted phone database, whose key is in the iPhone keychain, so that signing out erases everything in one step. Extend its default 30-day limit. Convex documents this method for web apps only, so the iPhone proof must cover it. Revisit Sign in with Apple when Convex Auth supports it on React Native, or before a public release.
 - **Operator tasks.** The operator creates invite codes and restores access for people who are locked out, both by command. There is no admin screen. Convex Auth has no supported operator password reset, and its source says app code must not call the function that sets one (`_internal_dangerous_setPassword`). Instead, issue a recovery code that attaches a new sign-in to the existing coaching record and ends the old one.
-- **Chat permission.** People can withdraw it in Settings. The current notice promises this, but neither the web app nor the backend supports it. Keep the consent version number when permission is withdrawn. Restarting it would let a later agreement reopen old turns and one-time ratings.
+- **Chat permission.** People can withdraw it in Settings. The current notice promises this, but neither the web app nor the backend supports it. Keep the consent version number when permission is withdrawn. Restarting it would let a later agreement reopen unfinished turns and one-time ratings. After the person agrees to chat again, or to a new AI model or provider, Jack continues with their earlier conversations and summaries. Before they agree, say that these will be sent and name the provider, and let them delete conversations first. One-time ratings stay expired.
 - **Who can read conversations.** The consent notice says that the operator can technically open stored conversations and will do so only when someone reports a problem or asks for help.
 - **Wellness notice.** Coach states that Jack offers general wellness support, not medical advice, and suggests seeing a clinician before making medical decisions.
 - **Reporting a reply.** Every reply has a **Report** button. It shows the person what will be shared, then sends the operator that reply and the message before it.
-- **Deletion.** People can delete their account in the app. Remove the coaching record, conversations, summaries, reports, push tokens, sign-in details and phone copy. Today only the coaching record is deleted. Convex Auth 2.1.0 can delete the username and end sessions, but it has no function to delete the stored password hash. Find a supported way with Convex, or choose another sign-in method, before phase 1. Until then, don't tell people that all sign-in details are removed.
+- **Deletion.** People can delete their account in the app. Remove the coaching record, conversations, summaries, reports, push tokens, sign-in details and phone copy. Today only the coaching record is deleted. Convex Auth 2.1.0 can delete the username and end sessions, but it has no function to delete the stored password hash. Add that function with a small patch to the pinned version, based on [Convex's proposed fix](https://github.com/convex/convex-auth/pull/924), and drop the patch when Convex releases its own. Check in CI that the function exists, because an older npm can skip a patch without an error. Until this works, don't tell people that all sign-in details are removed.
 
 ## Testing with people
 
@@ -240,9 +241,9 @@ Keep the backend tests, the coaching evaluation cases, and [prompt publishing an
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | Every change                    | On GitHub Actions: backend tests, type checks, and tests for screens, the offline queue and notification actions                        |
 | A change to Jack's instructions | [Coaching evaluations](#coaching-evaluations) compare the old and new versions. An operator reviews the result, then publishes          |
-| A change that reaches the app   | The owner's phone gets a new Expo build if native code changed, or an over-the-air update if not                                        |
+| A change that reaches the app   | The owner's phone gets a new Expo build if native code changed, or an over-the-air update if not. Its backend deploys first             |
 | Before a build goes to testers  | An automated simulator run signs in, plans, logs and checks in. A person repeats the [iPhone proof](#the-iphone-proof) on a real iPhone |
-| Release to testers              | The backend first, then the app through TestFlight                                                                                      |
+| Release to testers              | The testers' own backend first, then the app through TestFlight                                                                         |
 
 - **Match updates to builds.** Use Expo's [fingerprint policy](https://docs.expo.dev/eas-update/runtime-versions/), so an update reaches only builds with matching native code. Give the owner and the testers separate update channels.
 - **Keep the backend compatible.** An installed app can be older than the backend. Keep backend changes compatible with every version still in use, and remove old fields and functions only after those versions are gone.
@@ -268,7 +269,8 @@ Use fictional data only. Set `PROMPTFOO_DISABLE_REMOTE_GENERATION`, `PROMPTFOO_D
 Remove hosted browser acceptance, release rehearsal and release promotion along with the web app. Then settle the issues that depend on them:
 
 - Close [#11](https://github.com/eranroseman/coach-jack/issues/11) (release rehearsal) and [#15](https://github.com/eranroseman/coach-jack/issues/15) (browser runner).
-- Close [#8](https://github.com/eranroseman/coach-jack/issues/8) (hosted acceptance). Its one open check, the provider route, continues in #3.
+- Close [#8](https://github.com/eranroseman/coach-jack/issues/8) (hosted acceptance). Its provider route check continues in #3, and its remaining checks end with the web app.
+- Move the expert review of Jack's replies from [#14](https://github.com/eranroseman/coach-jack/issues/14) to the [new evaluations](#coaching-quality), then close it.
 - Replace [#6](https://github.com/eranroseman/coach-jack/issues/6) (email reminder acceptance) with a check of notifications on a real iPhone.
 
 Jack's instructions name the web app's buttons and "browser card". Update the [system prompt](../prompts/coach-system.md), the tool descriptions in [coach.ts](../convex/coach.ts) and [actionTools.ts](../convex/actionTools.ts), and the fixed replies in coach.ts to match the new screens, then rerun the evaluations.
@@ -312,14 +314,3 @@ Start the design round with Apple's rules. Apple says that even with the person'
 - What counts as a low confidence rating.
 - When the next-morning follow-up arrives, and the default evening time.
 - What **Done** and **Didn't happen** do when one notification covers several actions. Opening Week without saving anything is the safe default.
-
-## Added after approval
-
-These are recommendations that the owner hasn't explicitly approved:
-
-- **Done** opens the app instead of logging in the background.
-- Follow-ups arrive after the action should have ended, and the next morning for late ones. Flexible actions get none.
-- An invite code is entered after creating the account.
-- A change to ratings or corrected facts stops Jack from seeing earlier messages and summaries.
-- A locked-out person gets a recovery code instead of a password reset.
-- The Apple account is an individual one for now, and a research study would be published by its institution.
