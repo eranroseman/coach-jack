@@ -132,7 +132,9 @@ type Props = {
 
 export function PlanEditor(props: Props) {
   if (props.drafts) return <Editor {...props} drafts={props.drafts} />;
-  return <StandaloneEditor key={props.week} {...props} />;
+  return (
+    <StandaloneEditor key={`${props.recordId}-${props.week}`} {...props} />
+  );
 }
 function StandaloneEditor(props: Props) {
   const { recordId, week } = props;
@@ -361,6 +363,16 @@ function Reference({
     </section>
   );
 }
+// Native number inputs expose incomplete edits such as "1e" as an empty
+// string. Keep the text until submit and request a numeric keyboard on phones.
+const positiveIntegerInput = {
+  type: "text",
+  inputMode: "numeric",
+  pattern: "0*[1-9][0-9]*",
+  title: "Enter a whole number greater than zero.",
+  required: true,
+} as const;
+
 function Measure({
   values,
   movement,
@@ -387,9 +399,7 @@ function Measure({
             Minutes
             <input
               name={`${prefix}minutes`}
-              type="number"
-              min="1"
-              required
+              {...positiveIntegerInput}
               defaultValue={values[`${prefix}minutes`]}
             />
           </label>
@@ -410,9 +420,7 @@ function Measure({
             Sets
             <input
               name={`${prefix}sets`}
-              type="number"
-              min="1"
-              required
+              {...positiveIntegerInput}
               defaultValue={values[`${prefix}sets`]}
             />
           </label>
@@ -420,9 +428,7 @@ function Measure({
             Reps per set
             <input
               name={`${prefix}reps`}
-              type="number"
-              min="1"
-              required
+              {...positiveIntegerInput}
               defaultValue={values[`${prefix}reps`]}
             />
           </label>
@@ -616,10 +622,8 @@ function PlanForm({
         <label>
           Times this week
           <input
-            type="number"
+            {...positiveIntegerInput}
             name="times"
-            min="1"
-            required
             defaultValue={values.times}
           />
         </label>

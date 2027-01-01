@@ -1642,3 +1642,67 @@ test("an observed revision keeps failed edits as a reference without another wri
     },
   );
 });
+
+test.each(["new", "routine"])(
+  "a standalone %s editor drops its draft when the record changes in the same week",
+  async (kind) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const save = vi.fn();
+    useMutation.mockReturnValue(save);
+    useQuery.mockImplementation((op) => {
+      switch (getFunctionName(op)) {
+        case "goals:list":
+          return { goals: [] };
+        case "routines:list":
+          return [
+            {
+              id: "routine",
+              revision: 3,
+              nextWeek: "2026-W52",
+              plan: {
+                ...call,
+                date: null,
+                repeat: { kind: "routine", cue: "Lunch", ongoing: true },
+              },
+            },
+          ];
+        default:
+          return empty;
+      }
+    });
+    const Editor = kind === "routine" ? RoutineEditor : PlanEditor;
+    const render = async (id: typeof recordId) =>
+      act(async () => root.render(<Editor recordId={id} week={empty.week} />));
+    async function open() {
+      await act(async () => container.querySelector("button")!.click());
+      if (kind === "routine")
+        await act(async () =>
+          Array.from(container.querySelectorAll("button"))
+            .find((b) => b.textContent === "Change future weeks")!
+            .click(),
+        );
+    }
+    try {
+      await render(recordId);
+      await open();
+      const field = container.querySelector<HTMLInputElement>('[name="type"]')!;
+      await act(async () => {
+        field.value = "First record draft";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await render("second" as typeof recordId);
+      expect(container.querySelector("form")).toBeNull();
+      await open();
+      expect(
+        container.querySelector<HTMLInputElement>('[name="type"]')!.value,
+      ).toBe(kind === "routine" ? "Call" : "");
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
+  },
+);

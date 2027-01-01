@@ -97,6 +97,9 @@ for (const pillar of pillars) {
     await form.getByLabel("Action", { exact: true }).fill(type);
     await form.getByLabel("Times this week").fill(String(times));
     if (pillar === "movement") {
+      const repetitions = form.getByLabel("Times this week");
+      await repetitions.clear();
+      await repetitions.pressSequentially("1e");
       await form.getByLabel("Schedule (optional)").fill("After lunch");
       await page.getByRole("link", { name: "Settings" }).click();
       await openWeek(page);
@@ -108,6 +111,13 @@ for (const pillar of pillars) {
       await expect(form.getByLabel("Schedule (optional)")).toHaveValue(
         "After lunch",
       );
+      await expect(repetitions).toHaveValue("1e");
+      for (const invalid of ["1e", "0", "-1", "1.5"]) {
+        await repetitions.fill(invalid);
+        await form.getByRole("button", { name: "Save plan" }).click();
+        await expect(repetitions).toBeFocused();
+      }
+      await repetitions.fill(String(times));
       await expect(
         form.getByRole("button", { name: "Save plan" }),
       ).toBeEnabled();

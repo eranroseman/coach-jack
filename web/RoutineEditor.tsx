@@ -15,7 +15,11 @@ type Props = {
   drafts?: PlanDrafts;
   panel?: { open: boolean; toggle: () => void };
 };
-export function RoutineEditor({
+export function RoutineEditor(props: Props) {
+  return <RoutinePanel key={props.recordId} {...props} />;
+}
+
+function RoutinePanel({
   recordId,
   week,
   currentWeek = week,
