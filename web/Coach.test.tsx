@@ -1723,6 +1723,52 @@ test("the previous proposal stays watched across failed dispatch until a grant",
   expect(watch.mock.calls.at(-1)![0].proposal).toBeUndefined();
 });
 
+test("a failed read-only receipt unlocks the earlier review before the newer action returns", async () => {
+  const late = deferred<{
+    failed: true;
+    preservesReview: true;
+    receipts: [];
+    text: string;
+  }>();
+  send.mockResolvedValueOnce(invitation).mockReturnValueOnce(late.promise);
+  confirm.mockResolvedValueOnce([saved]);
+  resume.mockResolvedValueOnce({ text: "Updated week" });
+  await render();
+  await submit("Log my walk");
+  await submit("What is my current total?");
+  observed = { state: "running", receipts: [], preservesReview: true };
+  await render();
+  expect(editor()!.querySelector("input:disabled")).toBeTruthy();
+  observed = { ...failedRead, preservesReview: true };
+  await render();
+  expect(container.textContent).not.toContain("Stop waiting");
+  expect(editor()!.querySelector("input:disabled")).toBeNull();
+  await click("Save activity");
+  const { recordId, conversationId, turnId } = send.mock.calls[0][0];
+  expect(confirm).toHaveBeenCalledExactlyOnceWith({
+    recordId,
+    conversationId,
+    turnId,
+    activities: draft.activities,
+  });
+  await updateView(() =>
+    late.resolve({
+      failed: true,
+      preservesReview: true,
+      receipts: [],
+      text: "Late notice",
+    }),
+  );
+  const [first, second] = container.querySelectorAll(".chat-turn");
+  expect(first.textContent).toContain("Updated week");
+  expect(first.querySelectorAll(".chat-receipt")).toHaveLength(1);
+  expect(second.textContent).toContain(
+    "Coach Jack couldn’t finish this reply.",
+  );
+  expect(second.textContent).toContain("Edit original message");
+  expect(second.querySelector(".chat-receipt")).toBeNull();
+});
+
 test("failed dispatch preserves the original review scope", async () => {
   send.mockResolvedValueOnce(invitation);
   confirm.mockResolvedValueOnce([saved]);

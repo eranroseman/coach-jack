@@ -689,10 +689,13 @@ export function useConversation(
       : { state: decision.state };
   }
 
+  const latest = chat.transcript.at(-1);
+  const waiting =
+    !latest?.failure &&
+    (turn?.reservation === "running" || turn?.delivery === "sending");
   const savingDraft = !!savingRequest;
   const draftLocked =
-    savingDraft ||
-    (review?.request.turnId !== currentId && turn?.delivery === "sending");
+    savingDraft || (review?.request.turnId !== currentId && waiting);
   // Guard repeated events before React commits the disabled controls.
   const attempt = save ?? review;
   function submitting() {
@@ -871,10 +874,6 @@ export function useConversation(
   }, [read, checkingAccess, consentVersion, contextVersion, finishRead]);
 
   const finished = turn?.reservation === "finished";
-  const latest = chat.transcript.at(-1);
-  const waiting =
-    !latest?.failure &&
-    (turn?.reservation === "running" || turn?.delivery === "sending");
   const blocked = consentVersion === null || chat.revoked;
   const busy =
     checkingAccess ||
