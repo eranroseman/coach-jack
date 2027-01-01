@@ -51,6 +51,7 @@ type Props = {
   onViewWeek?: () => void;
   onLogActivity?: (button: HTMLButtonElement) => void;
   draftStarter?: { message: string };
+  onDraftStarterUsed?: (starter: { message: string }) => void;
   focusRequest?: object;
 };
 
@@ -73,6 +74,7 @@ function Conversation({
   onViewWeek,
   onLogActivity,
   draftStarter,
+  onDraftStarterUsed,
   focusRequest,
 }: Props) {
   const [topicsOpen, setTopicsOpen] = useState(false);
@@ -187,11 +189,28 @@ function Conversation({
   }, [focusRequest, draftStarter, chat.busy]);
 
   useLayoutEffect(() => {
-    if (!composer.current || chat.busy || !draftStarter) return;
+    if (
+      !active ||
+      consentVersion === null ||
+      chat.accessCheck !== "clear" ||
+      !composer.current ||
+      chat.busy ||
+      !draftStarter
+    )
+      return;
     if (usedStarter.current === draftStarter) return;
     usedStarter.current = draftStarter;
     offerMessage(draftStarter.message);
-  }, [chat.busy, draftStarter, offerMessage]);
+    onDraftStarterUsed?.(draftStarter);
+  }, [
+    active,
+    consentVersion,
+    chat.accessCheck,
+    chat.busy,
+    draftStarter,
+    offerMessage,
+    onDraftStarterUsed,
+  ]);
 
   useLayoutEffect(() => {
     const button = replaceDraftButton.current;

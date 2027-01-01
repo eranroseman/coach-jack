@@ -283,6 +283,11 @@ function RecordWorkspace({
                 active={page === "coach"}
                 consentVersion={consentVersion}
                 draftStarter={draftStarter}
+                onDraftStarterUsed={(used) => {
+                  setDraftStarter((pending) =>
+                    pending === used ? undefined : pending,
+                  );
+                }}
                 focusRequest={
                   page === "coach" && consentVersion !== null
                     ? coachFocus

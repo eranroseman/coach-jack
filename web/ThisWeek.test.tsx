@@ -846,6 +846,74 @@ test.each([
   },
 );
 
+test("an empty reflection section starts the selected week", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.setSystemTime(new Date("2026-12-22T12:00Z"));
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const onCoachDraft = vi.fn();
+  const reflectButton = () =>
+    [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Reflect with Coach",
+    );
+  const render = () =>
+    act(async () =>
+      root.render(
+        <ThisWeek
+          recordId={recordId}
+          timeZone="UTC"
+          onCoachDraft={onCoachDraft}
+        />,
+      ),
+    );
+  mockQuery.mockReturnValue(empty);
+  try {
+    await render();
+    expect(reflectButton()).toBeDefined();
+    await act(async () => reflectButton()!.click());
+    expect(onCoachDraft).toHaveBeenLastCalledWith(
+      "Help me reflect on my week from 2026-12-21 through 2026-12-27.",
+    );
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Previous week"]')!
+        .click(),
+    );
+    await act(async () => reflectButton()!.click());
+    expect(onCoachDraft).toHaveBeenLastCalledWith(
+      "Help me reflect on my week from 2026-12-14 through 2026-12-20.",
+    );
+    usePaginatedQuery.mockReturnValue({
+      ...emptyPage,
+      status: "LoadingFirstPage",
+    });
+    await render();
+    expect(reflectButton()).toBeUndefined();
+    usePaginatedQuery.mockImplementation((op) =>
+      getFunctionName(op) === "reflections:listWeek"
+        ? {
+            ...emptyPage,
+            results: [
+              {
+                id: "reflection",
+                date: "2026-12-15",
+                text: "Walked outside.",
+                editable: true,
+                version: 1,
+              },
+            ],
+          }
+        : emptyPage,
+    );
+    await render();
+    expect(reflectButton()).toBeUndefined();
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
 test("a reflection edit survives browsing to another week and back", async () => {
   const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);

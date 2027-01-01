@@ -9,7 +9,7 @@ import {
   type SetStateAction,
 } from "react";
 import { api } from "../convex/_generated/api";
-import type { IsoWeek } from "../convex/domain/calendar";
+import { weekBounds, type IsoWeek } from "../convex/domain/isoCalendar";
 import type { RecordId } from "../convex/records";
 import type { ReflectionView } from "../convex/reflections";
 import { formatDate } from "./formatSchedule";
@@ -22,7 +22,12 @@ type Selection = {
 
 type Draft = { week: IsoWeek; item: ReflectionView; text: string };
 type Drafts = Map<ReflectionView["id"], Draft>;
-type Props = { recordId: RecordId; week: IsoWeek; active: boolean };
+type Props = {
+  recordId: RecordId;
+  week: IsoWeek;
+  active: boolean;
+  onCoachDraft?: (message: string) => void;
+};
 
 const staleMessage =
   "This self-reflection changed. Open it again to review the latest text.";
@@ -45,6 +50,7 @@ function ReflectionList({
   recordId,
   week,
   active,
+  onCoachDraft,
   drafts,
   setDrafts,
 }: Props & {
@@ -279,7 +285,22 @@ function ReflectionList({
         <p role="status">Loading self-reflections…</p>
       )}
       {status === "Exhausted" && rows.length === 0 && (
-        <p className="muted">No self-reflections saved</p>
+        <>
+          <p className="muted">No self-reflections saved</p>
+          {onCoachDraft && (
+            <button
+              type="button"
+              onClick={() => {
+                const { start, end } = weekBounds(week);
+                onCoachDraft(
+                  `Help me reflect on my week from ${start} through ${end}.`,
+                );
+              }}
+            >
+              Reflect with Coach
+            </button>
+          )}
+        </>
       )}
       {[...groups].map(([date, group]) => {
         const dateLabel = formatDate(date);

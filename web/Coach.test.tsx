@@ -517,6 +517,54 @@ test("retrying setup preserves a Settings link and opens Settings", async () => 
   expect(send).not.toHaveBeenCalled();
 });
 
+test("reflection handoff waits for consent and explicit Send", async () => {
+  vi.setSystemTime(new Date("2026-12-22T12:00Z"));
+  const starter =
+    "Help me reflect on my week from 2026-12-14 through 2026-12-20.";
+  const edited = "Help me reflect on last week's walk.";
+  const composer = () =>
+    container.querySelector<HTMLTextAreaElement>("textarea[name=message]");
+  try {
+    chatOff = true;
+    consentVersion = null;
+    await renderApp();
+    await updateView(() =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Previous week"]')!
+        .click(),
+    );
+    await click("Reflect with Coach");
+    expect(composer()).toBeNull();
+    await click("Agree and open chat");
+    chatOff = false;
+    consentVersion = 1;
+    await renderApp();
+    expect(composer()?.value).toBe(starter);
+    composer()!.value = "My existing draft";
+    await navigate("Plan & progress");
+    await click("Reflect with Coach");
+    await click("Keep draft");
+    expect(composer()?.value).toBe("My existing draft");
+    await navigate("Plan & progress");
+    await navigate("Coach");
+    expect(container.textContent).not.toContain("Use starter");
+    expect(send).not.toHaveBeenCalled();
+    send.mockResolvedValue(reply);
+    await submit(edited);
+    expect(send.mock.calls[0][0].messages.at(-1)?.content).toBe(edited);
+    chatOff = true;
+    consentVersion = null;
+    await renderApp();
+    expect(composer()).toBeNull();
+    chatOff = false;
+    consentVersion = 2;
+    await renderApp();
+    expect(composer()?.value).toBe("");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a direct Coach link opens first consent without sending", async () => {
   window.history.replaceState(null, "", "#coach");
   chatOff = true;

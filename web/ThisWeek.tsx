@@ -973,6 +973,7 @@ export function ThisWeek({
           focusHeading={section === "goals"}
         />
         <WeekReflections
+          onCoachDraft={onCoachDraft}
           key={recordId}
           recordId={recordId}
           week={week}

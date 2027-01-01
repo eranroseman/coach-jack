@@ -1,7 +1,10 @@
+import { shiftWeek, weekBounds, weekOf } from "../../convex/domain/isoCalendar";
 import { expect } from "@playwright/test";
 import {
   createCoachingRecord,
   completedRow,
+  enableCoachChat,
+  openPreviousWeek,
   logFromForm,
   openWeek,
 } from "../fixtures/record";
@@ -44,12 +47,32 @@ smoke(
 
     const activity = "Fictional smoke walk";
     const date = await logFromForm(alice, activity, "20");
-    await alice.getByRole("link", { name: "Coach", exact: true }).click();
-    await expect(
-      alice.getByRole("button", { name: "Agree and open chat" }),
-    ).toBeVisible();
+    const current = weekBounds(weekOf(date));
+    await alice.getByRole("button", { name: "Reflect with Coach" }).click();
+    const composer = alice.getByRole("textbox", {
+      name: "Message",
+      exact: true,
+    });
+    await expect(composer).toHaveCount(0);
+    await alice.getByRole("button", { name: "Agree and open chat" }).click();
+    await expect(composer).toHaveValue(
+      `Help me reflect on my week from ${current.start} through ${current.end}.`,
+    );
+    await expect(alice.getByRole("log").getByRole("article")).toHaveCount(0);
     await expect(completedRow(aliceWeek, date, activity, 20)).toHaveCount(1);
     await expect(completedRow(bobWeek, date, activity, 20)).toHaveCount(0);
+    await enableCoachChat(bob);
+    const previous = weekBounds(shiftWeek(date, -1));
+    const previousWeek = await openPreviousWeek(bob);
+    await previousWeek
+      .getByRole("button", { name: "Reflect with Coach" })
+      .click();
+    await expect(
+      bob.getByRole("textbox", { name: "Message", exact: true }),
+    ).toHaveValue(
+      `Help me reflect on my week from ${previous.start} through ${previous.end}.`,
+    );
+    await expect(bob.getByRole("log").getByRole("article")).toHaveCount(0);
   },
 );
 
