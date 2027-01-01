@@ -147,6 +147,21 @@ The launcher ships the worker a bounded case input and consumes a report with in
 - [ ] **Verify.** Run `npm run verify` and the one-case local pilot again. Confirm `rg -n 'runScenarios|loadPromptBrowser' scripts e2e` returns no references, hosted consent tests pass, and the approved hosted checks used the native runner before declaring parity.
 - [ ] **Commit** only the retirement paths as `Retire the custom coaching browser loop`.
 
+**Hosted parity gate.** The cutover and comparison guards passed the controlled
+checks at `68d5dae`. The local hosted configuration check stopped before
+provisioning. The authorized disposable runner needs `PILOT_CONVEX_PROJECT`,
+`PILOT_CONVEX_ACCESS_TOKEN`, and `PILOT_KILO_API_KEY` from the service's secret
+store. Strict Release also needs the approved serving-route and retention
+evidence, independent reviewer settings, and verified production baseline.
+[Provider and reviewer requirements](https://github.com/eranroseman/coach-jack/issues/3) ·
+[Production baseline](https://github.com/eranroseman/coach-jack/issues/11)
+
+Keep Task 4 open until the authorized hosted diagnostic and comparison
+attempts exercise the native runner and verify fixture cleanup. Those
+attempts also confirm that the launcher wires account registration and purge
+end to end. Legacy runner retirement and release qualification remain gated
+on hosted evidence.
+
 ## Phase 1 · Preserve work and make outcomes explicit
 
 ### Task 5 · Preserve Week plan drafts, resolve conflicts, and restore focus
