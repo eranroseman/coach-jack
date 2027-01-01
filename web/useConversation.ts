@@ -399,7 +399,8 @@ export function useConversation(
         args: turnFields(savingRequest),
       };
     }
-    if (active) {
+    // A different tab cannot verify a failed historical receipt check.
+    if (active || recheck) {
       const activityIds = chat.receipts.flatMap(
         ({ activityId, turnId, status }) =>
           turnId !== currentId && status === "saved" ? [activityId] : [],

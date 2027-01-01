@@ -37,7 +37,9 @@ const watch = vi.fn(
       Object.entries(input).map(([name, { args }]) => [
         name,
         args.activityIds
-          ? (historyError ?? args.activityIds.filter((id) => removed.has(id)))
+          ? historyPending
+            ? undefined
+            : (historyError ?? args.activityIds.filter((id) => removed.has(id)))
           : name === "save"
             ? observedSave
             : name === "proposal"
@@ -137,6 +139,7 @@ const reply = { text: "Original answer", receipts: [saved], proposal };
 let observed: unknown;
 let observedSave: unknown;
 let observedProposal: unknown;
+let historyPending = false;
 let historyError: Error | undefined;
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -159,6 +162,7 @@ beforeEach(() => {
   resume.mockReset();
   removed.clear();
   historyError = undefined;
+  historyPending = false;
   watch.mockClear();
   queries.mockClear();
   viewer.status = "admitted";
@@ -689,6 +693,65 @@ test("routine refresh retries in place on Settings", async () => {
   await updateView(() => retry.resolve());
   expect(alert.isConnected).toBe(false);
   expect(window.location.hash).toBe("#settings");
+});
+
+test("the delayed Week link uses workspace navigation for ordinary activation", async () => {
+  const onViewWeek = vi.fn();
+  const coach = () => (
+    <Coach
+      recordId={"r" as RecordId}
+      consentVersion={1}
+      onViewWeek={onViewWeek}
+    />
+  );
+  send.mockResolvedValueOnce(reply);
+  await updateView(() => root.render(coach()));
+  await submit();
+  vi.useFakeTimers();
+  try {
+    observed = new Error("offline");
+    await act(async () => root.render(coach()));
+    await act(async () => vi.advanceTimersByTime(5_000));
+    const link = container.querySelector<HTMLAnchorElement>(
+      'a[href="#this-week"]',
+    )!;
+    expect(link.textContent).toBe("Week");
+    link.dispatchEvent(
+      new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        ctrlKey: true,
+      }),
+    );
+    expect(onViewWeek).not.toHaveBeenCalled();
+    link.click();
+    expect(onViewWeek).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("an unresolved history check keeps chat hidden across a Week visit", async () => {
+  send
+    .mockResolvedValueOnce(reply)
+    .mockResolvedValueOnce({ text: "Next reply", receipts: [] });
+  await renderApp();
+  await submit();
+  await submit("Next");
+  observed = { state: "complete", receipts: [] };
+  historyError = new Error("offline");
+  await renderApp();
+  expect(container.querySelector("textarea[name=message]")).toBeNull();
+  await navigate("Week");
+  historyError = undefined;
+  historyPending = true;
+  await navigate("Coach");
+  expect(container.querySelector("textarea[name=message]")).toBeNull();
+  expect(container.textContent).not.toContain("Original answer");
+  historyPending = false;
+  await renderApp();
+  expect(container.textContent).toContain("Original answer");
+  expect(container.querySelector("textarea[name=message]")).toBeTruthy();
 });
 
 test("a temporary history error cannot expose a late reply or erase it before verification", async () => {

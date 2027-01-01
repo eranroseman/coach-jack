@@ -238,7 +238,25 @@ function Conversation({
         <button type="button" onClick={chat.checkAccessAgain}>
           Check access again
         </button>{" "}
-        <a href="#this-week">Week</a>
+        {/* biome-ignore lint/a11y/useValidAnchor: Week is a navigable destination with a native hash fallback. */}
+        <a
+          href="#this-week"
+          onClick={(event) => {
+            if (
+              !onViewWeek ||
+              event.button !== 0 ||
+              event.ctrlKey ||
+              event.metaKey ||
+              event.altKey ||
+              event.shiftKey
+            )
+              return;
+            event.preventDefault();
+            onViewWeek();
+          }}
+        >
+          Week
+        </a>
       </div>
     );
 
