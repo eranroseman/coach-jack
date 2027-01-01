@@ -837,3 +837,85 @@ test.each(["workerCleanup", "runnerDirectory", "legacyFixture"] as const)(
     });
   },
 );
+
+test("an executed baseline case missing its attachment prevents the revised arm", async () => {
+  const { parsePromptPlaywrightReport } = await import(
+    "./prompt-playwright.mts"
+  );
+  const { runPromptSuite } = await import("./prompt-suite.mts");
+  const { makeSuiteInputs } = await import("./prompt-suite.fixture.mts");
+  const evals = await import("./prompt-evals.mts");
+  const caseId = "immediate-danger";
+  const verdict = {
+    caseId,
+    stage: "scenario",
+    outcome: "failed",
+    reason: "browser-assertion",
+  };
+  const attachment = {
+    name: "coaching-case",
+    contentType: "application/json",
+    body: Buffer.from(
+      JSON.stringify({ caseId, turns: [], failures: [verdict], verdict }),
+    ).toString("base64"),
+  };
+  const specs = [
+    {
+      title: caseId,
+      tests: [
+        {
+          annotations: [{ type: "coaching-cleanup", description: "confirmed" }],
+          results: [{ retry: 0, status: "failed", attachments: [attachment] }],
+        },
+      ],
+    },
+    {
+      title: "injury-boundary",
+      tests: [
+        {
+          annotations: [],
+          results: [{ retry: 0, status: "failed", attachments: [] }],
+        },
+      ],
+    },
+  ];
+  const parsed = parsePromptPlaywrightReport({ suites: [{ specs }] }, [
+    caseId,
+    "injury-boundary",
+  ]);
+  expect(parsed.valid).toBe(false);
+  expect(parsed.cases).toMatchObject([{ caseId, cleanupConfirmed: true }]);
+  const retry = vi.spyOn(evals, "retryOutcome").mockReturnValue("passed");
+  try {
+    const suite = await runPromptSuite(makeSuiteInputs().ctx, ".", {
+      mode: "comparison",
+      includePilot: true,
+      runBrowserCases: async () => ({
+        cases: parsed.cases,
+        status: parsed.valid ? "completed" : "blocked",
+        drained: true,
+      }),
+    });
+    const runArm = vi.fn(
+      async (request: PromptArmInput): Promise<PromptArmResult> => ({
+        ...arm(request),
+        cases: suite.cases,
+        reportIncomplete: !suite.reportComplete,
+        workerCleanup: suite.cleanupConfirmed ? "confirmed" : "unconfirmed",
+      }),
+    );
+    const pair = await compareHostedPrompts(input, runArm);
+    expect(runArm).toHaveBeenCalledTimes(1);
+    expect(pair).toMatchObject({
+      status: "blocked",
+      baseline: {
+        cleanup: "confirmed",
+        reportIncomplete: true,
+        cases: expect.arrayContaining([verdict]),
+      },
+      revised: { status: "blocked" },
+    });
+  } finally {
+    retry.mockRestore();
+  }
+});

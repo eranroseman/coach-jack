@@ -376,6 +376,7 @@ export async function compareHostedPrompts(
       const previous = results.at(-1)?.evidence;
       if (
         !signal?.aborted &&
+        !previous?.reportIncomplete &&
         previous?.cleanup !== "unconfirmed" &&
         previous?.workerCleanup !== "unconfirmed" &&
         previous?.runnerDirectory !== "unconfirmed" &&
