@@ -437,3 +437,88 @@ test("Settings corrects and deletes one saved fact at its displayed version", as
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
   }
 });
+
+function pendingDeletion() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+test.each(["success", "stale"])(
+  "a delayed %s leaves focus outside the saved answer review",
+  async (outcome) => {
+    const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const other = document.body.appendChild(document.createElement("button"));
+    const click = (label: string) =>
+      act(async () =>
+        [...container.querySelectorAll("button")]
+          .find((b) => b.textContent === label)!
+          .click(),
+      );
+    try {
+      await act(async () => root.render(<Settings record={record} />));
+      const deletion = pendingDeletion();
+      editFact.mockReturnValueOnce(deletion.promise);
+      await click("Delete preferences");
+      await click("Delete saved answer about preferences");
+      other.focus();
+      await act(async () => {
+        if (outcome === "success") deletion.resolve();
+        else deletion.reject(new ConvexError("STALE_FACT"));
+      });
+      expect(document.activeElement).toBe(other);
+    } finally {
+      await act(async () => root.unmount());
+      other.remove();
+      container.remove();
+      Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+    }
+  },
+);
+
+test("collapsed rating history announces a pending deletion and keeps disclosure focus", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const button = (label: string) =>
+    [...container.querySelectorAll("button")].find(
+      (b) => b.textContent === label,
+    )!;
+  const click = (label: string) => act(async () => button(label).click());
+  try {
+    await act(async () => root.render(<Settings record={record} />));
+    const deletion = pendingDeletion();
+    update.mockReturnValueOnce(deletion.promise);
+    await click("Open private lifestyle review");
+    await click("Delete rating");
+    const panel = container.querySelector(
+      '[aria-label="Private lifestyle review"]',
+    )!;
+    const status = panel.querySelector('[role="status"]');
+    expect(
+      panel.querySelector('[aria-label="Review rating deletion"]')?.textContent,
+    ).toContain("starts fresh chat context");
+    await click("Delete Restorative sleep rating");
+    const disclosure = button("Close private lifestyle review");
+    disclosure.focus();
+    await click("Close private lifestyle review");
+    await act(async () => deletion.resolve());
+    expect(panel.querySelector('[role="status"]')).toBe(status);
+    expect(status?.textContent).toContain(
+      "Deleted Restorative sleep rating for 2026-12-20.",
+    );
+    expect(document.activeElement).toBe(disclosure);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});

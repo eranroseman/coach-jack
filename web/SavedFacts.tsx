@@ -18,12 +18,21 @@ export function useDeletionReview<T>(options: {
   const [failed, setFailed] = useState(false);
   const [notice, setNotice] = useState("");
   const opener = useRef<HTMLButtonElement | null>(null);
-  const confirmButton = useRef<HTMLButtonElement>(null);
+  const reviewFocus = useRef<Element | null>(null);
+  function ownsFocus() {
+    const from = reviewFocus.current;
+    return (
+      from !== null &&
+      (document.activeElement === from ||
+        (!from.isConnected && document.activeElement === document.body))
+    );
+  }
   const current = item === undefined || options.isCurrent(item);
 
   function close(reviewed: T) {
     setItem(undefined);
     setFailed(false);
+    if (!ownsFocus()) return;
     if (opener.current?.isConnected) opener.current.focus();
     else options.focusHeading(reviewed);
   }
@@ -37,11 +46,6 @@ export function useDeletionReview<T>(options: {
     if (item !== undefined && !current && !pending) invalidate(item);
   });
 
-  useEffect(() => {
-    if (failed && document.activeElement === document.body)
-      confirmButton.current?.focus();
-  }, [failed]);
-
   async function confirm() {
     if (item === undefined || !current || pending) return;
     setPending(true);
@@ -50,7 +54,7 @@ export function useDeletionReview<T>(options: {
       await options.remove(item);
       setItem(undefined);
       setNotice(options.deletedMessage(item));
-      options.focusHeading(item);
+      if (ownsFocus()) options.focusHeading(item);
     } catch (failure) {
       if (failure instanceof ConvexError && failure.data === options.staleCode)
         invalidate(item);
@@ -62,6 +66,7 @@ export function useDeletionReview<T>(options: {
   return {
     item,
     notice,
+    failed,
     open(reviewed: T, button: HTMLButtonElement) {
       if (pending) return;
       opener.current = button;
@@ -73,18 +78,27 @@ export function useDeletionReview<T>(options: {
       return (
         item !== undefined &&
         (current || pending) && (
-          <fieldset key={action} aria-label={name} disabled={pending}>
+          <fieldset
+            key={action}
+            aria-label={name}
+            onFocus={(event) => {
+              reviewFocus.current = event.target;
+            }}
+          >
             <legend>{name}</legend>
             {description}
             <button
               type="button"
               ref={focusReviewCancel}
-              onClick={() => close(item)}
+              aria-disabled={pending}
+              onClick={() => {
+                if (!pending) close(item);
+              }}
             >
               Cancel
             </button>
             <button
-              ref={confirmButton}
+              aria-disabled={pending}
               type="button"
               onClick={() => void confirm()}
             >

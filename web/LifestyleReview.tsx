@@ -183,7 +183,14 @@ export function LifestyleReview({
   }
   return (
     <section aria-label="Private lifestyle review">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={(event) => {
+          if (open) event.currentTarget.focus();
+          setOpen(!open);
+        }}
+      >
         {open
           ? "Close private lifestyle review"
           : "Open private lifestyle review"}
@@ -270,16 +277,21 @@ export function LifestyleReview({
                       </p>
                       <p>
                         Deleting this rating removes it from your record and
-                        ends sharing with Jack. Messages already sent can’t be
-                        recalled.
+                        ends sharing with Jack. Even for a private rating,
+                        deleting it starts fresh chat context. Messages already
+                        sent can’t be recalled.
                       </p>
                     </>,
                   )}
               </section>
             ))}
-            <p role="status">{review.notice}</p>
           </>
         ))}
+      <p role="status">
+        {!open && review.failed
+          ? "Couldn’t confirm deletion. Open the review to try again."
+          : review.notice}
+      </p>
     </section>
   );
 }
