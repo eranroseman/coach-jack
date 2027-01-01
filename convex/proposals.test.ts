@@ -337,7 +337,12 @@ test.each(["complete", "failed"] as const)(
         failed: state === "failed",
       }),
     ).resolves.toEqual(result);
-    await expect(observe()).resolves.toEqual({ state, ...result });
+    const receipt = {
+      state,
+      receipts,
+      ...(state === "failed" && { failureRecovery: "possibleWrites" }),
+    };
+    await expect(observe()).resolves.toEqual({ ...receipt, proposal });
     await expect(advance(turn.turnId)).resolves.toEqual({ state, result });
     await expect(
       offer({ kind: "skipActivity", plannedId: link.plannedId }),
@@ -346,7 +351,7 @@ test.each(["complete", "failed"] as const)(
     await expect(respond(proposal)).resolves.toMatchObject({
       state: "applied",
     });
-    await expect(observe()).resolves.toEqual({ state, receipts });
+    await expect(observe()).resolves.toEqual(receipt);
     await advance("second");
     await expect(respond(proposal)).resolves.toMatchObject({
       state: "applied",
