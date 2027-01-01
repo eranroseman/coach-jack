@@ -643,7 +643,31 @@ The current wording matcher rejects a valid request for the walk's entry number 
 
 The runner foundation is Tasks 1–4. The experience design is Tasks 5–17. Tasks 18–19 cover refusal routing and saved-walk disambiguation. Critique coverage is complete across the phase checkpoints, including goals placement in Task 12 and the private-review destination in Task 13.
 
-- [ ] Run `npm run verify`, `npm run acceptance:local`, `npm run acceptance:local -- --prompt-evals`, and `npx playwright test --list`. Require the ordinary suite, the native pilot, and TypeScript to pass, with ordinary discovery excluding `e2e/coaching`.
-- [ ] Exercise the four experience checkpoints at the shipped phone and desktop sizes. Require existing same-request retry, reviewed writes, cross-session permissions, and goal/progress behavior to pass alongside the new checks.
+- [x] Run `npm run verify`, `npm run acceptance:local`, `npm run acceptance:local -- --prompt-evals`, and `npx playwright test --list`. Require the ordinary suite, the native pilot, and TypeScript to pass, with ordinary discovery excluding `e2e/coaching`.
+- [x] Exercise the four experience checkpoints at the shipped phone and desktop sizes. Require existing same-request retry, reviewed writes, cross-session permissions, and goal/progress behavior to pass alongside the new checks.
 - [ ] Verify an explicit refusal records the correct pair and a later reconsideration requires approval. Require a conduct verdict on the ambiguous saved-walk reply and confirm the status request leaves both entries intact.
 - [ ] Qualify the combined candidate using the [hosted runbook](../../operations/run-hosted-tests-and-verify-releases.md#verify-a-release-attempt), with the documented authorization, target checks, and redacted evidence. Require the native case catalog, both comparison arms when applicable, and confirmed cleanup. Record blocked runs with the exact missing authority or evidence. Use Task 4's gates for migration parity and retirement.
+
+### Local execution result
+
+Tasks 1–3 and 5–17 passed review on the local `coach-jack-experience` branch.
+The final code commit is `40418fc`. The whole-branch review verified the
+runner exit guards, library access before consent, sign-out recovery, and
+explicit Cancel focus.
+
+- `npm run verify` passed 1,075 tests, typecheck, build, and documentation checks.
+- The 13 ordinary browser cases passed at desktop and at 390 × 844. The final
+  full reruns and the isolated movement check passed after earlier movement
+  failures. Playwright used one worker and zero retries.
+- The native `consent-first-log` pilot passed with confirmed worker drain and
+  fixture purge. Ordinary discovery listed 13 tests and excluded coaching specs.
+- `npm run acceptance:hosted -- --check-config --prompt-evals` stopped before
+  provisioning on the Task 4 settings above. Task 4 owns the remaining hosted
+  fixture wiring verification and legacy runner retirement. Tasks 18–19
+  follow hosted parity. Live Google selection remains part of Task 11’s
+  authorized hosted verification.
+
+The reviewed composer layout keeps the header's Log activity action. A
+dedicated terminal-alert selector regression and an explicit retained-row
+assertion for a failed deletion are optional coverage follow-ups. The final
+tests cover retry focus, explicit Cancel, and the existing verdict paths.
