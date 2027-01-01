@@ -1,0 +1,24 @@
+# Warns about the waiting log, then erases everything and keeps it erased.
+appId: com.eranroseman.coachjack.proof
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "Offline · .*"
+    timeout: 120000
+- scrollUntilVisible:
+    element: Sign out
+- tapOn: Sign out
+- assertVisible: 1 log on this phone hasn't been saved
+- tapOn: Cancel
+- tapOn: Sign out
+- tapOn: Delete and sign out
+- extendedWaitUntil:
+    notVisible: This week
+    timeout: 15000
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: "Offline · .*"
+    timeout: 120000
+- assertNotVisible: This week
+- stopApp

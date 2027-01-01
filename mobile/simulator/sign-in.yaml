@@ -1,0 +1,19 @@
+# The ended session leaves the log on the phone until the person signs in again.
+appId: com.eranroseman.coachjack.proof
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "Online · Signed out · .*"
+    timeout: 120000
+- assertVisible: ${BEFORE}
+- scrollUntilVisible:
+    element:
+      id: Password
+- runFlow:
+    file: credentials.yaml
+    env:
+      SUBMIT: Sign in
+- scrollUntilVisible:
+    element: ${AFTER}
+    direction: UP
+    timeout: 60000

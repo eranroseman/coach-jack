@@ -1,0 +1,11 @@
+# Waits for one text, after reopening the app unless it is already open.
+appId: com.eranroseman.coachjack.proof
+---
+- runFlow:
+    when:
+      true: ${RESTART == 'true'}
+    commands:
+      - launchApp
+- extendedWaitUntil:
+    visible: ${TEXT}
+    timeout: 120000

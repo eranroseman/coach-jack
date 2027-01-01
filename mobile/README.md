@@ -62,6 +62,61 @@ python3 "$lab_lock" reserve "$ANDROID_SERIAL" CoachJack -- adb reverse --remove 
 Reopen the app. An open connection survives until the app closes. Run scripted device journeys through the same
 `reserve` command with the automation command after `--` so the serial stays reserved for the whole journey.
 
+## Run it in an iPhone simulator
+
+Run the **Phone simulator** workflow on GitHub. It needs no Mac, Apple account or secrets:
+
+```bash
+gh workflow run phone-simulator.yml
+```
+
+It builds the app, starts a backend on the same machine and runs [the proof](simulator/proof.mjs) in two jobs, one for offline logs and signing out, and one for **Done**. The app goes offline when the script stops the backend. Expect about 30 minutes. A failed run keeps its screenshots for seven days.
+
+## Put it on an iPhone
+
+This needs the paid Apple Developer Program and a free Expo account, but no Mac. Expo builds the app in the cloud. The phone reaches a disposable Convex deployment, because it can't reach a backend on your computer.
+
+1. From the repository root, create the deployment. It expires after five days, the longest Convex allows.
+
+   ```bash
+   npx convex deployment create <team>:coach-jack:dev/iphone-proof --type dev --expiration "in 5 days"
+   echo "CONVEX_DEPLOYMENT=dev:<deployment name>" > .env.iphone-proof
+   npx convex env set AUTH_GOOGLE_CLIENT_ID placeholder --env-file .env.iphone-proof
+   npx convex env set AUTH_GOOGLE_CLIENT_SECRET placeholder --env-file .env.iphone-proof
+   npx convex dev --once --env-file .env.iphone-proof
+   ```
+
+2. Sign in to Expo, connect the project and give it the deployment's address.
+
+   ```bash
+   cd mobile
+   npx eas-cli@latest login
+   npx eas-cli@latest init
+   npx eas-cli@latest env:create --environment preview --name EXPO_PUBLIC_CONVEX_URL --value https://<deployment name>.convex.cloud --visibility plaintext
+   ```
+
+3. Register the iPhone. Open the link on it and install the profile.
+
+   ```bash
+   npx eas-cli@latest device:create
+   ```
+
+4. Build the app. Sign in to Apple when asked, and let Expo manage the signing.
+
+   ```bash
+   npx eas-cli@latest build --platform ios --profile proof
+   ```
+
+5. Open the build's link on the iPhone and install it. If iOS asks for Developer Mode, turn it on in **Settings > Privacy & Security**.
+
+6. From the repository root, create an invite code. It is shown once.
+
+   ```bash
+   npx convex run inviteCodes:create --env-file .env.iphone-proof
+   ```
+
+To go offline, use airplane mode with Wi-Fi off. Afterwards, delete the app and the deployment.
+
 ## Check it
 
 - `npm run typecheck --prefix mobile` checks the app.

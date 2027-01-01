@@ -1,0 +1,13 @@
+appId: com.eranroseman.coachjack.proof
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "Online · Signed in · .*"
+    timeout: 120000
+- scrollUntilVisible:
+    element: Sign out
+- tapOn: Sign out
+- extendedWaitUntil:
+    visible: "Online · Signed out · .*"
+    timeout: 30000
+- assertNotVisible: This week

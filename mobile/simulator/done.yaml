@@ -1,0 +1,21 @@
+# Taps Done in Notification Center while the app is closed.
+appId: com.eranroseman.coachjack.proof
+---
+- swipe:
+    start: 20%,0%
+    end: 20%,80%
+- extendedWaitUntil:
+    visible: ".*How did today's plan go.*"
+    timeout: 30000
+# A simulated long press doesn't open the notification's buttons. View does.
+- swipe:
+    from: How did today's plan go?
+    direction: LEFT
+- tapOn: View
+- takeScreenshot: notification-view
+- tapOn: Done
+- extendedWaitUntil:
+    visible: Done. Your action is logged on this phone.
+    timeout: 120000
+- assertVisible: ${WAITING}
+- assertVisible: "Offline · .*"

@@ -1,0 +1,31 @@
+appId: com.eranroseman.coachjack.proof
+---
+- launchApp:
+    clearState: true
+    clearKeychain: true
+- extendedWaitUntil:
+    visible: "Online · Signed out · Encrypted with SQLCipher .*"
+    timeout: 120000
+- runFlow:
+    file: credentials.yaml
+    env:
+      SUBMIT: Create account
+- extendedWaitUntil:
+    visible: Enter your invite code
+    timeout: 30000
+- tapOn:
+    id: Invite code
+- inputText: ${CODE}
+- tapOn: Join
+- extendedWaitUntil:
+    visible: Start a fictional record
+    timeout: 30000
+- tapOn: Start a fictional record
+- extendedWaitUntil:
+    visible: Add a fictional plan
+    timeout: 30000
+- tapOn: Add a fictional plan
+- extendedWaitUntil:
+    visible: Stretch · Any day · 0 of 3
+    timeout: 30000
+- assertVisible: 0 saved · 0 waiting

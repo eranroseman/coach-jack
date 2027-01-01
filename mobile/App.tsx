@@ -128,6 +128,9 @@ function Proof({
       style={styles.screen}
       contentContainerStyle={styles.content}
       keyboardShouldPersistTaps="handled"
+      // Otherwise the iPhone keyboard covers the buttons below a field.
+      automaticallyAdjustKeyboardInsets
+      keyboardDismissMode="on-drag"
     >
       <Text style={styles.title}>Coach Jack phone proof</Text>
       <Text style={styles.muted} testID="status">
@@ -601,6 +604,7 @@ function Field({
       <Text style={styles.muted}>{label}</Text>
       <TextInput
         accessibilityLabel={label}
+        testID={label}
         autoCapitalize="none"
         autoCorrect={false}
         style={styles.input}
@@ -623,6 +627,7 @@ function Button({
     <Pressable
       accessibilityRole="button"
       accessibilityState={{ disabled: !!disabled }}
+      testID={label}
       disabled={disabled}
       onPress={() => void onPress()}
       style={({ pressed }) => [

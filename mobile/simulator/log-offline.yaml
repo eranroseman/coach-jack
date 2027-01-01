@@ -1,0 +1,18 @@
+# Logs Stretch without a backend and closes the app straight after saving.
+appId: com.eranroseman.coachjack.proof
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "Offline · .*"
+    timeout: 120000
+- repeat:
+    times: ${TIMES}
+    commands:
+      - tapOn: Log Stretch
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: ${WAITING}
+    timeout: 120000
+- assertVisible: "Offline · Checking sign-in · .*"
+- stopApp

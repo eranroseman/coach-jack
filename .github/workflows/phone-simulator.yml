@@ -1,0 +1,99 @@
+# Runs the iPhone proof in a simulator. It uses a backend on the runner, fictional
+# records and no secrets.
+name: Phone simulator
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  proof:
+    runs-on: macos-26
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [offline-logs, done]
+    env:
+      EXPO_PUBLIC_CONVEX_URL: http://127.0.0.1:3210
+      EXPO_NO_TELEMETRY: "1"
+      MAESTRO_CLI_NO_ANALYTICS: "1"
+      MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: "true"
+      SIMULATOR: iPhone 17
+    steps:
+      # Indexing new files takes much of this small machine's processor time.
+      - run: sudo mdutil -a -i off
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+      - run: npm ci
+      - run: npm ci --prefix mobile
+      - uses: actions/cache/restore@v5
+        id: app
+        with:
+          path: mobile/build/CoachJack.app
+          key: simulator-app-${{ hashFiles('mobile/package-lock.json', 'mobile/app.json', 'mobile/index.ts', 'mobile/App.tsx', 'mobile/src/**', 'mobile/assets/**') }}
+      - name: Build the app
+        if: steps.app.outputs.cache-hit != 'true'
+        working-directory: mobile
+        run: |
+          npx expo prebuild --platform ios
+          set -o pipefail
+          workspace=$(ls -d ios/*.xcworkspace)
+          xcodebuild -workspace "$workspace" -scheme "$(basename "$workspace" .xcworkspace)" \
+            -configuration Release -sdk iphonesimulator -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build/derived ARCHS=arm64 -quiet
+          mv build/derived/Build/Products/Release-iphonesimulator/*.app build/CoachJack.app
+      # Save it now, so a failed proof can run again without a build.
+      - if: steps.app.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: mobile/build/CoachJack.app
+          key: ${{ steps.app.outputs.cache-primary-key }}
+      - name: Install Maestro
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/maestro.zip" https://github.com/mobile-dev-inc/Maestro/releases/download/cli-2.14.0/maestro.zip
+          echo "8ec4d45b57d8fe1cabac5063fba93fe8badd1b0768a01918be2c192b28b96500  $RUNNER_TEMP/maestro.zip" | shasum -a 256 -c
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+      - name: Start the simulator
+        run: |
+          xcrun simctl boot "$SIMULATOR"
+          xcrun simctl bootstatus "$SIMULATOR" -b
+          xcrun simctl install booted mobile/build/CoachJack.app
+          # The push service retries a certificate that simulators can't get, and slows
+          # the machine until the test driver times out. The proof sends no pushes.
+          xcrun simctl spawn booted launchctl bootout system/com.apple.apsd || true
+          # Otherwise a tip about sliding to type covers the keyboard.
+          xcrun simctl spawn booted defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
+      - name: Wait for the machine to settle
+        run: |
+          for _ in {1..25}; do
+            idle=$(top -l 2 -s 5 -n 0 | awk '/CPU usage/ {idle = int($7)} END {print idle}')
+            echo "Processor idle: $idle%"
+            [ "$idle" -ge 40 ] && break
+            sleep 5
+          done
+      - run: node mobile/simulator/proof.mjs ${{ matrix.part }}
+      - name: Keep the screenshots of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: simulator-failure-${{ matrix.part }}
+          path: |
+            ~/.maestro/tests
+            notification-*.png
+          retention-days: 7

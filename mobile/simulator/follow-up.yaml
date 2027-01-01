@@ -1,0 +1,15 @@
+# Schedules the follow-up, then closes the app before it arrives.
+appId: com.eranroseman.coachjack.proof
+---
+- launchApp
+- extendedWaitUntil:
+    visible: Test follow-up in 15 seconds
+    timeout: 120000
+- tapOn: Test follow-up in 15 seconds
+- tapOn:
+    text: Allow
+    optional: true
+- extendedWaitUntil:
+    visible: A follow-up will arrive in 15 seconds.
+    timeout: 15000
+- stopApp
