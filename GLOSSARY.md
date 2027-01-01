@@ -1,6 +1,6 @@
 # Lifestyle coaching
 
-Coach Jack helps people choose, try, and review actions that support lasting habits and lifestyle goals. This glossary covers the physical activity pilot and the approved six-pillar design.
+Coach Jack helps people choose, try, and review actions that support lasting habits and lifestyle goals. This glossary covers the current web app and the approved [iPhone app design](docs/iphone-app-design.md). Stored conversations, conversation summaries, rest days, and detected activity belong to the iPhone app and aren't built yet.
 
 ## Language
 
@@ -46,6 +46,9 @@ A planned action with an agreed number of times to do it that week and a choice 
 **Routine**:
 A planned action that repeats at a regular time or in response to a familiar cue, such as reading before bed each evening.
 
+**Rest day**:
+A day the person sets aside in advance, without giving a reason. Actions scheduled for it are neither expected nor skipped.
+
 **Ongoing routine**:
 A routine the person chooses to include in each weekly action plan until they pause or change it.
 
@@ -80,6 +83,10 @@ The total number of times the person reports doing an action in a week, includin
 
 **Completed activity**:
 A completed action involving physical activity, such as walking to work.
+
+**Detected activity**:
+Physical activity the phone or watch reports, such as a 32-minute walk. It becomes a completed activity only when the person logs it.
+_Avoid_: Automatic log
 
 **Log**:
 To save a completed action, such as a walk, to the coaching record.
@@ -139,7 +146,10 @@ The pattern of activity across weeks, including returns after an interruption.
 ### Coaching conversations
 
 **Coaching conversation**:
-The exchanges between the person and the coach in one chat.
+One section of the person's continuous chat with Coach, such as a weekly check-in, kept in the coaching record until the person deletes it. Permission given for one conversation ends with it.
+
+**Conversation summary**:
+A short account of a past coaching conversation that helps Coach recall it. The person can read, correct, or delete it, and deleting the conversation deletes it too.
 
 **Coaching turn**:
 One message from the person and the coach's actions and replies to it. If the person asks to log an activity and check progress, the reply after they save it belongs to the same turn.
@@ -169,7 +179,7 @@ A statement that conveys the coach's understanding of the person's words, feelin
 The person's account of how an action, experiment, or week went and what they learned.
 
 **Weekly check-in**:
-A conversation to review what happened, explore what helped or got in the way, and decide what to keep or change next week.
+A review of what happened, what helped or got in the way, and what to keep or change next week. The person can do it in conversation with Coach or with a short form.
 
 **Weekly check-in responses**:
 The person's saved answers from a weekly check-in, such as what helped or got in the way.
@@ -177,7 +187,7 @@ The person's saved answers from a weekly check-in, such as what helped or got in
 ### Coaching record and consent
 
 **Coaching record**:
-The person's saved information for coaching over time, including goals, plans, logged actions, and weekly check-in responses.
+The person's saved information for coaching over time, including goals, plans, logged actions, weekly check-in responses, and coaching conversations.
 
 **Saved coaching fact**:
 A detail the person agrees to keep in their coaching record, such as a preference for winding down after work.

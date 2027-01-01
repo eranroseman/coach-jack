@@ -21,6 +21,7 @@ In **Settings**, confirm your time zone, choose reminders, and save your prefere
 - [Make your first coaching edit](docs/edit-coaching-guidance.md) or open the [coaching guidance](prompts/coach-system.md#coaching-guidance).
 - [Evaluate a coaching change](docs/operations/run-hosted-tests-and-verify-releases.md#review-a-coaching-change).
 - Look up [coaching terms](GLOSSARY.md), [app behavior](docs/architecture.md), or [progress calculations](docs/architecture.md#how-progress-is-counted).
+- Read the approved [iPhone app design](docs/iphone-app-design.md), which will replace this web app.
 - Explore [one plan across all six pillars](docs/adr/0004-lifestyle-coaching.md) and other [architecture decisions](docs/adr/).
 - [Test a hosted candidate and verify a release](docs/operations/run-hosted-tests-and-verify-releases.md).
 - [Deploy or recover the app](docs/operations/deploy-and-recover-coach-jack.md).

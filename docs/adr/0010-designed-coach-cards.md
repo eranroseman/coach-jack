@@ -1,0 +1,3 @@
+# Let Jack choose from designed cards instead of generating screens
+
+We want to explore an interface that adapts to the person without imposing it if it doesn't improve coaching. Jack can choose and fill cards that we design, inside the chat. He can't rearrange Week, write interface code or draw approval buttons. People rely on finding things in the same place, Week must work offline and without Jack, a fixed set of cards can be tested for accessibility, and Apple restricts apps from running downloaded code that changes what they do. We chose this over letting Jack arrange whole screens because we found no evidence that doing so improves health behavior over time. Each card stays only if it helps. [Cards](../iphone-app-design.md#cards)

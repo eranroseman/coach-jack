@@ -1,0 +1,3 @@
+# Replace the web app with a native iPhone app
+
+Coach Jack needs notifications people can act on, a home screen widget, quick offline logging and, later, health data. A web app can't read HealthKit or offer a home screen widget, so we will build a React Native app for iPhone first and delete the web app once the new one covers phase 1 and the coaching evaluations run without a browser. Keeping both would double the interface work, and nobody depends on the web version. The cost is an Apple Developer account, Apple's review, and coaching evaluations that no longer run through a browser. [iPhone app design](../iphone-app-design.md)
