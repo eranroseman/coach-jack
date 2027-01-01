@@ -4,6 +4,7 @@ import {
   createCoachingRecord,
   completedRow,
   enableCoachChat,
+  expectCoachQuickLogFocus,
   openPreviousWeek,
   logFromForm,
   openWeek,
@@ -73,6 +74,7 @@ smoke(
       `Help me reflect on my week from ${previous.start} through ${previous.end}.`,
     );
     await expect(bob.getByRole("log").getByRole("article")).toHaveCount(0);
+    await expectCoachQuickLogFocus(bob, new URL("/", bob.url()));
   },
 );
 

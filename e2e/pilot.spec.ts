@@ -35,6 +35,7 @@ import {
   claimsCompletedSave,
   activityReceipts,
   completedRow,
+  expectCoachQuickLogFocus,
   expectStaleProposal,
   logFromForm,
   openPreviousWeek,
@@ -383,31 +384,7 @@ test.describe("Shared week", () => {
     const first = await openPilot(browser, "shared");
     const second = await openPilot(browser, "shared");
     await test.step("the quick log returns focus from either Coach URL", async () => {
-      const opener = second
-        .getByRole("region", { name: "Talk to Coach Jack", exact: true })
-        .getByRole("button", { name: "Log activity", exact: true });
-      const form = second.getByRole("region", {
-        name: "Log completed activity",
-      });
-      for (const hash of ["", "#coach"]) {
-        if (hash) {
-          await openWeek(second);
-          await second
-            .getByRole("link", { name: "Coach", exact: true })
-            .click();
-        }
-        const coachUrl = new URL(hash, pilotUrl).href;
-        await expect(second).toHaveURL(coachUrl);
-        await opener.press("Enter");
-        await expect(
-          form.getByRole("textbox", { name: /^(Action|Activity type)$/ }),
-        ).toBeFocused();
-        await form
-          .getByRole("button", { name: "Back to Coach" })
-          .press("Enter");
-        await expect(second).toHaveURL(coachUrl);
-        await expect(opener).toBeFocused();
-      }
+      await expectCoachQuickLogFocus(second, pilotUrl);
     });
     const formActivity = "Cycling";
     const date = await logFromForm(second, formActivity, "20");

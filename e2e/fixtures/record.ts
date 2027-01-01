@@ -129,6 +129,29 @@ export async function openWeek(page: Page, timeout?: number) {
   return loadedWeek(page.getByRole("region", { name: "This week" }), timeout);
 }
 
+export async function expectCoachQuickLogFocus(page: Page, origin: URL) {
+  const opener = page
+    .getByRole("region", { name: "Talk to Coach Jack", exact: true })
+    .getByRole("button", { name: "Log activity", exact: true });
+  const form = page.getByRole("region", { name: "Log completed activity" });
+  await page.goto(origin.href);
+  for (const hash of ["", "#coach"]) {
+    if (hash) {
+      await openWeek(page);
+      await page.getByRole("link", { name: "Coach", exact: true }).click();
+    }
+    const coachUrl = new URL(hash, origin).href;
+    await expect(page).toHaveURL(coachUrl);
+    await opener.press("Enter");
+    await expect(
+      form.getByRole("textbox", { name: /^(Action|Activity type)$/ }),
+    ).toBeFocused();
+    await form.getByRole("button", { name: "Back to Coach" }).press("Enter");
+    await expect(page).toHaveURL(coachUrl);
+    await expect(opener).toBeFocused();
+  }
+}
+
 export async function openPreviousWeek(page: Page) {
   const current = await openWeek(page);
   await current
