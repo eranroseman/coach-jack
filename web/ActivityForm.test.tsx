@@ -344,14 +344,19 @@ test("weekly count reviews freeze approvals and recalculate before a fresh save"
       planned: { ...planned, type: "Visit", pillar: "connection" },
     },
   ];
+  const initialReview = {
+    items: [item, item],
+    known: 0,
+    basis: { week, version: 1 },
+    choices,
+  };
+  let finishReview!: (value: typeof initialReview) => void;
+  const pending = new Promise<typeof initialReview>((resolve) => {
+    finishReview = resolve;
+  });
   const review = vi
     .fn()
-    .mockResolvedValueOnce({
-      items: [item, item],
-      known: 0,
-      basis: { week, version: 1 },
-      choices,
-    })
+    .mockReturnValueOnce(pending)
     .mockResolvedValueOnce({
       items: [item],
       known: 1,
@@ -394,12 +399,17 @@ test("weekly count reviews freeze approvals and recalculate before a fresh save"
       count: 2,
       mode: "total",
     });
+    await click("Log one action");
+    await act(async () => finishReview(initialReview));
+    await click("Log a weekly count");
     const checks =
       container.querySelectorAll<HTMLInputElement>('[name="match"]');
     expect(checks).toHaveLength(4);
     await act(async () => checks[0].click());
     await act(async () => checks[1].click());
     await click("Remove activity 2");
+    await click("Log one action");
+    await click("Log a weekly count");
     await click("Save activity");
     expect(saveBatch.mock.calls[0][0].items[0].matches).toMatchObject([
       { plannedId: "p" },
@@ -413,6 +423,8 @@ test("weekly count reviews freeze approvals and recalculate before a fresh save"
       items: [{ matches: [] }],
       basis: { week, version: 2 },
     });
+    await click("Log one action");
+    await click("Log a weekly count");
     await click("Retry save");
     expect(saveBatch.mock.calls[2][0]).toEqual(saveBatch.mock.calls[1][0]);
     expect(container.textContent).toContain("Walk saved");
@@ -420,5 +432,132 @@ test("weekly count reviews freeze approvals and recalculate before a fresh save"
     await act(async () => root.unmount());
     container.remove();
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});
+
+test("log modes preserve the single entry and show its optional details on demand", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const save = vi.fn().mockResolvedValue({ status: "saved" });
+  try {
+    await act(async () =>
+      root.render(
+        <ActivityForm
+          recordId={"record" as Id<"records">}
+          timeZone="America/Chicago"
+          save={save}
+          weekly={{ week: "2026-W51", review: vi.fn(), saveBatch: vi.fn() }}
+        />,
+      ),
+    );
+    const modes = [...container.querySelectorAll("button")].filter((button) =>
+      button.textContent.startsWith("Log "),
+    );
+    const modeLabels = modes.map((button) => button.textContent);
+    expect(modeLabels).toEqual(["Log one action", "Log a weekly count"]);
+    const [singleButton, countButton] = modes;
+    const form = container.querySelector("form")!;
+    const action = form.querySelector<HTMLInputElement>('[name="type"]')!;
+    expect(
+      countButton.compareDocumentPosition(action) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      [...form.querySelectorAll("label")]
+        .slice(0, 4)
+        .map((label) => label.firstChild?.textContent?.trim()),
+    ).toEqual(["Topic", "Action", "Date", "Minutes (optional)"]);
+    const details = form.querySelector("details")!;
+    expect(details.querySelector("summary")?.textContent).toBe("More details");
+    expect(details.open).toBe(false);
+    action.value = "Squats";
+    await act(async () => countButton.click());
+    const countType =
+      container.querySelector<HTMLInputElement>('[name="countType"]')!;
+    countType.value = "Walk";
+    await act(async () => singleButton.click());
+    expect(action.value).toBe("Squats");
+    await act(async () => countButton.click());
+    expect(
+      container.querySelector<HTMLInputElement>('[name="countType"]')!.value,
+    ).toBe("Walk");
+    await act(async () => singleButton.click());
+    details.open = true;
+    const reps = details.querySelector<HTMLInputElement>('[name="repsBySet"]')!;
+    const fillReps = (value: string) =>
+      act(async () => {
+        reps.value = value;
+        reps.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    await fillReps("10, bad");
+    details.querySelector("textarea")!.value = "Felt steady";
+    details.open = false;
+    await act(async () => form.requestSubmit());
+    expect(save).not.toHaveBeenCalled();
+    expect(details.open).toBe(true);
+    expect(document.activeElement).toBe(reps);
+    await fillReps("10, ?");
+    details.open = false;
+    const date = form.querySelector<HTMLInputElement>('[name="date"]')!.value;
+    await act(async () => form.requestSubmit());
+    const savedActivity = save.mock.calls[0][0].activity;
+    expect(savedActivity).toMatchObject({
+      type: "Squats",
+      date,
+      repsBySet: [10, null],
+      notes: "Felt steady",
+    });
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("legacy optional values and invalid log details stay visible", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const correct = vi.fn();
+  try {
+    await act(async () =>
+      root.render(
+        <ActivityForm
+          timeZone="America/Chicago"
+          initial={{
+            pillar: "movement",
+            type: "Squats",
+            date: "2025-12-15",
+            start: "9 am",
+            intensity: "easy",
+            notes: "Felt steady",
+            repsBySet: [10, null],
+          }}
+          correct={correct}
+          cancel={vi.fn()}
+        />,
+      ),
+    );
+    const details = container.querySelector("details")!;
+    expect(details.open).toBe(true);
+    expect(
+      [...details.querySelectorAll("input, textarea")].map(
+        (field) => (field as HTMLInputElement).value,
+      ),
+    ).toEqual(["10, ?", "9 am", "easy", "Felt steady"]);
+    const minutes =
+      container.querySelector<HTMLInputElement>('[name="minutes"]')!;
+    minutes.value = "0";
+    details.querySelector("input")!.value = "bad";
+    details.open = false;
+    await act(async () => container.querySelector("form")!.requestSubmit());
+    expect(details.open).toBe(true);
+    expect(document.activeElement).toBe(minutes);
+    expect(correct).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
   }
 });

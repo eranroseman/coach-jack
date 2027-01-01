@@ -480,7 +480,7 @@ export function ThisWeek({
   const [notice, setNotice] = useState<
     "updated" | "removed" | "failed" | "stale" | "matched"
   >();
-  const logInput = useRef<HTMLInputElement>(null);
+  const logInput = useRef<{ focus: () => void }>(null);
   const logButton = useRef<HTMLButtonElement>(null);
   const rangeHeading = useRef<HTMLHeadingElement>(null);
   const opener = useRef<HTMLButtonElement>(null);

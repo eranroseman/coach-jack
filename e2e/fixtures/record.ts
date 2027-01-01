@@ -167,7 +167,9 @@ export async function logFromForm(
   await openWeek(page);
   await page.getByRole("button", { name: "Log activity", exact: true }).click();
   const form = page.getByRole("region", { name: "Log completed activity" });
-  await form.getByLabel("Activity type").fill(type);
+  await form
+    .getByRole("textbox", { name: /^(Action|Activity type)$/ })
+    .fill(type);
   await form.getByLabel("Minutes (optional)").fill(minutes);
   if (localDate) await form.getByLabel("Date", { exact: true }).fill(localDate);
   const date = await form.getByLabel("Date", { exact: true }).inputValue();

@@ -1,14 +1,21 @@
-import { useRef, type ReactElement, type RefObject } from "react";
+import {
+  useRef,
+  type ReactElement,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { ActivityDraft } from "../convex/activities";
 import { pillars, type Pillar } from "../convex/domain/actions";
 import { weekOf } from "../convex/domain/isoCalendar";
-import { pillarLabels } from "./formatSchedule";
+import { topicLabels } from "./formatSchedule";
 
 export function ActionFields({
   value,
   onChange,
   earliestDate,
   latestDate,
+  action,
+  renderDetails,
   dateInput,
   invalidDate,
   dateError,
@@ -18,16 +25,41 @@ export function ActionFields({
   onChange: (next: ActivityDraft) => void;
   earliestDate?: string;
   latestDate?: string;
+  action?: ReactNode;
+  renderDetails?: (strength: ReactElement | null) => ReactNode;
   dateInput?: RefObject<HTMLInputElement | null>;
   invalidDate?: boolean;
   dateError?: string;
   locked?: boolean;
 }): ReactElement {
   const previousDate = useRef(value.date);
+  const strength =
+    (value.pillar ?? "movement") === "movement" ? (
+      <label>
+        Reps per set (optional, separated by commas, ? for unknown)
+        <input
+          name="repsBySet"
+          placeholder="10, 10"
+          pattern=" *(?:[0-9]+|[?]) *(?:, *(?:[0-9]+|[?]) *)*"
+          defaultValue={value.repsBySet?.map((n) => n ?? "?").join(", ")}
+          onInput={(event) => {
+            const text = event.currentTarget.value.trim();
+            onChange({
+              ...value,
+              repsBySet: text
+                ? text
+                    .split(",")
+                    .map((item) => (item.trim() === "?" ? null : Number(item)))
+                : undefined,
+            });
+          }}
+        />
+      </label>
+    ) : null;
   return (
     <>
       <label>
-        Pillar
+        Topic
         <select
           name="pillar"
           value={value.pillar ?? "movement"}
@@ -43,34 +75,12 @@ export function ActionFields({
         >
           {pillars.map((pillar) => (
             <option key={pillar} value={pillar}>
-              {pillarLabels[pillar]}
+              {topicLabels[pillar]}
             </option>
           ))}
         </select>
       </label>
-      <label>
-        <input
-          type="checkbox"
-          name="undated"
-          checked={value.date === null}
-          onChange={(event) => {
-            if (event.currentTarget.checked) {
-              previousDate.current = value.date;
-              onChange({
-                ...value,
-                date: null,
-                week: value.date ? weekOf(value.date) : (value.week ?? ""),
-              });
-            } else
-              onChange({
-                ...value,
-                date: previousDate.current ?? "",
-                week: undefined,
-              });
-          }}
-        />
-        I only know the week
-      </label>
+      {action}
       {value.date === null ? (
         <label>
           Week
@@ -117,30 +127,30 @@ export function ActionFields({
           />
         </label>
       )}
-      {(value.pillar ?? "movement") === "movement" && (
-        <label>
-          Reps per set (optional, separated by commas, ? for unknown)
-          <input
-            name="repsBySet"
-            placeholder="10, 10"
-            pattern=" *(?:[0-9]+|[?]) *(?:, *(?:[0-9]+|[?]) *)*"
-            defaultValue={value.repsBySet?.map((n) => n ?? "?").join(", ")}
-            onInput={(event) => {
-              const text = event.currentTarget.value.trim();
+      {renderDetails ? renderDetails(strength) : strength}
+      <label>
+        <input
+          type="checkbox"
+          name="undated"
+          checked={value.date === null}
+          onChange={(event) => {
+            if (event.currentTarget.checked) {
+              previousDate.current = value.date;
               onChange({
                 ...value,
-                repsBySet: text
-                  ? text
-                      .split(",")
-                      .map((item) =>
-                        item.trim() === "?" ? null : Number(item),
-                      )
-                  : undefined,
+                date: null,
+                week: value.date ? weekOf(value.date) : (value.week ?? ""),
               });
-            }}
-          />
-        </label>
-      )}
+            } else
+              onChange({
+                ...value,
+                date: previousDate.current ?? "",
+                week: undefined,
+              });
+          }}
+        />
+        I only know the week
+      </label>
     </>
   );
 }

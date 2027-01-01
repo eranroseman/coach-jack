@@ -183,11 +183,21 @@ for (const pillar of pillars) {
       .getByRole("button", { name: /^Log this activity/ })
       .press("Enter");
     const editor = row.getByRole("region", { name: "Log a new attempt" });
-    await expect(editor.getByLabel("Pillar")).toHaveValue(pillar);
-    for (const field of [/Intensity/i, /Reps per set/i])
-      await expect(editor.getByLabel(field)).toHaveCount(
-        pillar === "movement" ? 1 : 0,
-      );
+    await expect(editor.getByLabel("Topic")).toHaveValue(pillar);
+    await editor.getByText("More details", { exact: true }).click();
+    for (const field of [/Intensity/i, /Reps per set/i]) {
+      if (pillar === "movement")
+        await expect(editor.getByLabel(field)).toBeVisible();
+      else await expect(editor.getByLabel(field)).toHaveCount(0);
+    }
+    if (pillar === "movement") {
+      const reps = editor.getByLabel(/Reps per set/i);
+      await reps.fill("10, bad");
+      await editor.getByText("More details", { exact: true }).click();
+      await editor.getByRole("button", { name: "Save activity" }).click();
+      await expect(reps).toBeFocused();
+      await reps.clear();
+    }
     const date = await editor.getByLabel("Date", { exact: true }).inputValue();
     await editor.getByRole("button", { name: "Save activity" }).press("Enter");
     const expectedProgress = `1 of ${times}`;

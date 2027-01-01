@@ -1177,7 +1177,17 @@ test.each(["Back", "Save", "Save after midnight", "Keep single draft"])(
       if (mode !== "Back") {
         await fill("count", "1");
         await click("Review count");
-        if (overnight) await act(async () => vi.advanceTimersByTime(1000));
+        if (overnight) {
+          await click("Log one action");
+          await act(async () => vi.advanceTimersByTime(1000));
+          expect(mockQuery.mock.calls.at(-1)?.[1].week).toBe(empty.week);
+          await click("Log a weekly count");
+          await click("Log activity");
+          expect(document.activeElement?.textContent).toBe(
+            "Log a weekly count",
+          );
+          expect(document.activeElement?.closest("[hidden]")).toBeNull();
+        }
         await click("Save activity");
         expect(container.textContent).toContain("Walk saved");
         expect(save.mock.calls[0][0].basis.week).toBe(empty.week);

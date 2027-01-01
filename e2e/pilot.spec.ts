@@ -399,7 +399,9 @@ test.describe("Shared week", () => {
         const coachUrl = new URL(hash, pilotUrl).href;
         await expect(second).toHaveURL(coachUrl);
         await opener.press("Enter");
-        await expect(form.getByLabel("Activity type")).toBeFocused();
+        await expect(
+          form.getByRole("textbox", { name: /^(Action|Activity type)$/ }),
+        ).toBeFocused();
         await form
           .getByRole("button", { name: "Back to Coach" })
           .press("Enter");

@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useImperativeHandle,
   useId,
   useLayoutEffect,
   useRef,
@@ -29,7 +30,7 @@ type Notice =
 
 type ActivityFormProps = {
   timeZone: string;
-  typeInput?: RefObject<HTMLInputElement | null>;
+  typeInput?: RefObject<{ focus: () => void } | null>;
   focusOnOpen?: boolean;
   disabled?: boolean;
   unavailable?: boolean;
@@ -60,8 +61,8 @@ type ActivityFormProps = {
 export function ActivityForm(props: ActivityFormProps) {
   const headingId = useId();
   const typeErrorId = useId();
-  const ownInput = useRef<HTMLInputElement>(null);
-  const typeInput = props.typeInput ?? ownInput;
+  const typeInput = useRef<HTMLInputElement>(null);
+  const countButton = useRef<HTMLButtonElement>(null);
   const dateInput = useRef<HTMLInputElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
   const saveStatus = useRef<HTMLParagraphElement>(null);
@@ -87,7 +88,17 @@ export function ActivityForm(props: ActivityFormProps) {
     (action.date && action.date === initial?.date && action.date > today
       ? action.date
       : today);
-  const [countOpen, setCountOpen] = useState(false);
+  const [mode, setMode] = useState<"single" | "count" | "singleWithCount">(
+    "single",
+  );
+  const countOpen = mode === "count";
+  useImperativeHandle(
+    props.typeInput,
+    () => ({
+      focus: () => (countOpen ? countButton : typeInput).current?.focus(),
+    }),
+    [countOpen],
+  );
   const [pending, setPending] = useState(false);
   const [invalidType, setInvalidType] = useState(false);
   const [notice, setNotice] = useState<Notice>();
@@ -97,7 +108,7 @@ export function ActivityForm(props: ActivityFormProps) {
 
   useEffect(() => {
     if (props.focusOnOpen) typeInput.current?.focus();
-  }, [props.focusOnOpen, typeInput]);
+  }, [props.focusOnOpen]);
 
   useLayoutEffect(() => {
     const button = saveButton.current;
@@ -107,7 +118,7 @@ export function ActivityForm(props: ActivityFormProps) {
     else if (notice?.kind === "saved" || notice?.kind === "removed") {
       saveStatus.current?.scrollIntoView({ block: "nearest" });
     } else if (notice) button.scrollIntoView({ block: "nearest" });
-  }, [invalidType, notice, pending, typeInput]);
+  }, [invalidType, notice, pending]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -200,6 +211,16 @@ export function ActivityForm(props: ActivityFormProps) {
     }
   }
 
+  const cancelButton = props.cancel && (
+    <button
+      className="activity-cancel"
+      type="button"
+      disabled={pending || disabled}
+      onClick={props.cancel}
+    >
+      {"cancelLabel" in props ? (props.cancelLabel ?? "Cancel") : "Cancel"}
+    </button>
+  );
   const entry = (
     <section
       hidden={countOpen}
@@ -227,6 +248,19 @@ export function ActivityForm(props: ActivityFormProps) {
         </p>
       )}
       <form
+        onInvalidCapture={(event) => {
+          const field = event.target;
+          if (!(field instanceof HTMLElement)) return;
+          const details = field.closest("details");
+          if (details) details.open = true;
+          const firstInvalid = [...event.currentTarget.elements].find(
+            (control) =>
+              control instanceof HTMLInputElement &&
+              control.willValidate &&
+              !control.validity.valid,
+          );
+          if (firstInvalid === field) field.focus();
+        }}
         onSubmit={submit}
         onInput={
           "onInput" in props && props.onInput
@@ -238,68 +272,93 @@ export function ActivityForm(props: ActivityFormProps) {
         }
       >
         <fieldset disabled={pending || disabled}>
-          <label>
-            Activity type{" "}
-            <input
-              ref={typeInput}
-              name="type"
-              maxLength={ACTIVITY_TEXT_MAX_LENGTH}
-              defaultValue={initial?.type ?? planned?.type}
-              aria-invalid={invalidType || undefined}
-              aria-describedby={invalidType ? typeErrorId : undefined}
-              onInput={() => setInvalidType(false)}
-              required
-            />
-          </label>
-          {invalidType && (
-            <p id={typeErrorId} className="activity-field-error" role="alert">
-              Enter an activity type, such as Walk.
-            </p>
-          )}
           <ActionFields
             value={action}
             onChange={setDraft}
             earliestDate={dateRange?.earliestDate}
             latestDate={latestDate}
             dateInput={dateInput}
-          />
-          <label>
-            Minutes (optional){" "}
-            <input
-              name="minutes"
-              type="number"
-              min="1"
-              step="1"
-              defaultValue={initial?.minutes ?? undefined}
-            />
-          </label>
+            action={
+              <>
+                <label>
+                  Action{" "}
+                  <input
+                    ref={typeInput}
+                    name="type"
+                    maxLength={ACTIVITY_TEXT_MAX_LENGTH}
+                    defaultValue={initial?.type ?? planned?.type}
+                    aria-invalid={invalidType || undefined}
+                    aria-describedby={invalidType ? typeErrorId : undefined}
+                    onInput={() => setInvalidType(false)}
+                    required
+                  />
+                </label>
+                {invalidType && (
+                  <p
+                    id={typeErrorId}
+                    className="activity-field-error"
+                    role="alert"
+                  >
+                    Enter an activity type, such as Walk.
+                  </p>
+                )}
+              </>
+            }
+            renderDetails={(strength) => (
+              <>
+                <label>
+                  Minutes (optional){" "}
+                  <input
+                    name="minutes"
+                    type="number"
+                    min="1"
+                    step="1"
+                    defaultValue={initial?.minutes ?? undefined}
+                  />
+                </label>
 
-          <label>
-            Start (optional){" "}
-            <input
-              name="start"
-              maxLength={ACTIVITY_TEXT_MAX_LENGTH}
-              defaultValue={initial?.start}
-            />
-          </label>
-          {(action.pillar ?? "movement") === "movement" && (
-            <label>
-              Intensity (optional){" "}
-              <input
-                name="intensity"
-                maxLength={ACTIVITY_TEXT_MAX_LENGTH}
-                defaultValue={action.intensity}
-              />
-            </label>
-          )}
-          <label>
-            Notes (optional){" "}
-            <textarea
-              name="notes"
-              maxLength={ACTIVITY_TEXT_MAX_LENGTH}
-              defaultValue={initial?.notes}
-            />
-          </label>
+                <details
+                  open={
+                    !!(
+                      initial?.repsBySet?.length ||
+                      initial?.start ||
+                      initial?.intensity ||
+                      initial?.notes
+                    )
+                  }
+                >
+                  <summary>More details</summary>
+                  {strength}
+                  <label>
+                    Start (optional){" "}
+                    <input
+                      name="start"
+                      maxLength={ACTIVITY_TEXT_MAX_LENGTH}
+                      defaultValue={initial?.start}
+                    />
+                  </label>
+                  {(action.pillar ?? "movement") === "movement" && (
+                    <label>
+                      Intensity (optional){" "}
+                      <input
+                        name="intensity"
+                        maxLength={ACTIVITY_TEXT_MAX_LENGTH}
+                        defaultValue={action.intensity}
+                      />
+                    </label>
+                  )}
+                  <label>
+                    Notes (optional){" "}
+                    <textarea
+                      name="notes"
+                      maxLength={ACTIVITY_TEXT_MAX_LENGTH}
+                      defaultValue={initial?.notes}
+                    />
+                  </label>
+                </details>
+              </>
+            )}
+          />
         </fieldset>
         <div className="activity-actions">
           <button
@@ -309,18 +368,7 @@ export function ActivityForm(props: ActivityFormProps) {
           >
             {initial ? "Save changes" : "Save activity"}
           </button>
-          {props.cancel && (
-            <button
-              className="activity-cancel"
-              type="button"
-              disabled={pending || disabled}
-              onClick={props.cancel}
-            >
-              {"cancelLabel" in props
-                ? (props.cancelLabel ?? "Cancel")
-                : "Cancel"}
-            </button>
-          )}
+          {!countOpen && cancelButton}
         </div>
       </form>
       <p ref={saveStatus} className="action-status" role="status">
@@ -353,27 +401,43 @@ export function ActivityForm(props: ActivityFormProps) {
           The activity save couldn’t be confirmed. Please try again.
         </p>
       )}
-      {"weekly" in props && props.weekly && (
+    </section>
+  );
+  if (!("weekly" in props && props.weekly)) return entry;
+  return (
+    <>
+      <fieldset className="log-modes" aria-label="Log mode">
         <button
           type="button"
-          disabled={disabled || pending}
-          onClick={() => setCountOpen(true)}
+          aria-pressed={!countOpen}
+          onClick={() =>
+            setMode((current) =>
+              current === "count" ? "singleWithCount" : current,
+            )
+          }
+        >
+          Log one action
+        </button>
+        <button
+          ref={countButton}
+          type="button"
+          aria-pressed={countOpen}
+          onClick={() => setMode("count")}
         >
           Log a weekly count
         </button>
-      )}
-    </section>
-  );
-  return (
-    <>
+      </fieldset>
       {entry}
-      {countOpen && "weekly" in props && props.weekly && (
-        <WeeklyCountForm
-          weekly={props.weekly}
-          recordId={props.recordId}
-          disabled={disabled}
-          close={() => setCountOpen(false)}
-        />
+      {mode !== "single" && (
+        <div hidden={!countOpen}>
+          <WeeklyCountForm
+            weekly={props.weekly}
+            recordId={props.recordId}
+            disabled={disabled}
+            close={() => setMode("single")}
+          />
+          {countOpen && cancelButton}
+        </div>
       )}
     </>
   );

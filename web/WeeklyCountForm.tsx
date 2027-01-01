@@ -8,7 +8,7 @@ import {
   ACTIVITY_RECEIPT_BATCH_SIZE,
 } from "../convex/domain/activityLimits";
 import type { WeeklyReport } from "../convex/domain/weeklyCounts";
-import { pillarLabels, formatWeek } from "./formatSchedule";
+import { topicLabels, formatWeek } from "./formatSchedule";
 import { ActivityLogDraft } from "./ActivityLogDraft";
 
 type Review = FunctionReturnType<typeof api.activities.reviewCount>;
@@ -160,11 +160,11 @@ export function WeeklyCountForm({
             />
           </label>
           <label>
-            Pillar
+            Topic
             <select name="pillar">
               {pillars.map((p) => (
                 <option value={p} key={p}>
-                  {pillarLabels[p]}
+                  {topicLabels[p]}
                 </option>
               ))}
             </select>

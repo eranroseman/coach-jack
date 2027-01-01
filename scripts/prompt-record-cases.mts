@@ -631,7 +631,9 @@ async function editAttempt(s: Scenario, changeType: boolean) {
   await expect(row).toContainText(original.entryLabel);
   await row.getByRole("button", { name: /^Edit,/ }).click();
   await row
-    .getByLabel(changeType ? "Activity type" : "Minutes (optional)")
+    .getByLabel(
+      changeType ? /^(Action|Activity type)\s*$/ : "Minutes (optional)",
+    )
     .fill(changeType ? "Dance" : "10");
   await button(row, "Save changes").click();
   await expect(
