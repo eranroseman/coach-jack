@@ -60,6 +60,89 @@ vi.mock("convex/react", () => ({
   useConvex: () => ({ query }),
 }));
 
+test.each([
+  ["off", "Off", "Enable chat"],
+  ["review-required", "Review required", "Review chat permission"],
+  ["on", "On", undefined],
+] as const)(
+  "Settings shows chat permission %s and its available action",
+  async (chatPermission, status, action) => {
+    const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const openCoach = vi.fn();
+    try {
+      await act(async () =>
+        root.render(
+          <Settings
+            record={record}
+            chatPermission={chatPermission}
+            onOpenCoach={openCoach}
+          />,
+        ),
+      );
+      const section = container.querySelector("#chat-permission");
+      expect(section?.querySelector("h3")?.textContent).toBe("Chat permission");
+      expect(section?.textContent).toContain(status);
+      const button = section?.querySelector("button");
+      if (action) {
+        expect(button?.textContent).toBe(action);
+        await act(async () => button!.click());
+        expect(openCoach).toHaveBeenCalledTimes(1);
+      } else {
+        expect(button).toBeNull();
+        expect(openCoach).not.toHaveBeenCalled();
+      }
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+    }
+  },
+);
+
+test("Settings retains a saved time zone missing from the suggestions", async () => {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const supportedValues = vi
+    .spyOn(Intl, "supportedValuesOf")
+    .mockReturnValue(["America/Denver"]);
+  const originalPreferences = preferences.getMockImplementation()!;
+  const savedUtc = { ...saved, timeZone: "UTC" };
+  preferences.mockImplementation((args) =>
+    args === "skip" ? undefined : savedUtc,
+  );
+  try {
+    await act(async () => root.render(<Settings record={record} />));
+    const input = container.querySelector<HTMLInputElement>(
+      'input[list="zones"]',
+    )!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!.call(input, "Unfinished/Fixture");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(input.value).toBe("Unfinished/Fixture");
+    expect(container.textContent).toContain("Unsaved changes.");
+    const values = [
+      ...container.querySelectorAll<HTMLOptionElement>("#zones option"),
+    ].map((option) => option.value);
+    expect(values).toEqual(expect.arrayContaining(["UTC", "America/Denver"]));
+    expect(values).not.toContain("Unfinished/Fixture");
+  } finally {
+    supportedValues.mockRestore();
+    preferences.mockImplementation(originalPreferences);
+    await act(async () => root.unmount());
+    container.remove();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+});
+
 test("Settings keeps its editor and saves across a paused subscription", async () => {
   const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);

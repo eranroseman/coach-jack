@@ -145,12 +145,32 @@ test("a stale notice needs another explicit agreement with the updated providers
 });
 
 test("an invalid first-use time zone keeps the entered value and moves focus to its error", async () => {
+  const dateTimeFormat = Intl.DateTimeFormat;
+  vi.stubGlobal("Intl", {
+    DateTimeFormat: () => dateTimeFormat("en", { timeZone: "UTC" }),
+    supportedValuesOf: () => ["America/Chicago", "America/Chicago"],
+  });
   const start = vi
     .fn()
     .mockRejectedValueOnce(new ConvexError("INVALID_TIME_ZONE"))
     .mockResolvedValue(null);
   await act(async () => root.render(<RecordSetup start={start} />));
+  expect(
+    container
+      .querySelector('input[list="record-start-time-zones"]')
+      ?.getAttribute("list"),
+  ).toBe("record-start-time-zones");
+  expect(
+    container.querySelector('datalist option[value="UTC"]'),
+  ).not.toBeNull();
+  expect(
+    container.querySelectorAll('datalist option[value="America/Chicago"]'),
+  ).toHaveLength(1);
   const input = container.querySelector("input")!;
+  const helpId = input.getAttribute("aria-describedby")!;
+  expect(document.getElementById(helpId)?.textContent).toContain(
+    "action dates, week boundaries and reminder times",
+  );
   const button = container.querySelector("button")!;
   input.value = "Invalid/Fixture";
   button.focus();
@@ -158,7 +178,9 @@ test("an invalid first-use time zone keeps the entered value and moves focus to 
 
   const error = container.querySelector('[role="alert"]')!;
   expect(error.textContent).toContain("America/Chicago");
-  expect(input.getAttribute("aria-describedby")).toBe(error.id);
+  expect(input.getAttribute("aria-describedby")?.split(" ")).toEqual(
+    expect.arrayContaining([error.id, helpId]),
+  );
   expect(input.getAttribute("aria-invalid")).toBe("true");
   expect(document.activeElement).toBe(input);
   expect(input.value).toBe("Invalid/Fixture");

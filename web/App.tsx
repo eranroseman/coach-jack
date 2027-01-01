@@ -315,6 +315,8 @@ function RecordWorkspace({
             <Settings
               conversationId={conversationId}
               consentVersion={consentVersion}
+              chatPermission={chatPermission}
+              onOpenCoach={() => navigate("coach")}
               record={record}
               active={page === "settings"}
               onDeletionRequested={onDeletionRequested}

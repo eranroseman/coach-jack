@@ -1,6 +1,7 @@
 import { ConvexError } from "convex/values";
 import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
 import type { ModelSelection } from "../convex/records";
+import { TimeZoneOptions } from "./TimeZoneOptions";
 import "./Consent.css";
 
 export function RecordSetup({
@@ -11,6 +12,7 @@ export function RecordSetup({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<"invalidTimeZone" | "failed">();
   const zoneInput = useRef<HTMLInputElement>(null);
+  const detectedTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const invalidTimeZone = error === "invalidTimeZone";
 
   useLayoutEffect(() => {
@@ -70,16 +72,26 @@ export function RecordSetup({
             name="timeZone"
             required
             readOnly={pending}
-            defaultValue={Intl.DateTimeFormat().resolvedOptions().timeZone}
+            defaultValue={detectedTimeZone}
+            list="record-start-time-zones"
             aria-invalid={invalidTimeZone || undefined}
             aria-describedby={
-              invalidTimeZone ? "consent-time-zone-error" : undefined
+              invalidTimeZone
+                ? "consent-time-zone-error consent-time-zone-help"
+                : "consent-time-zone-help"
             }
             onInput={() => {
               if (invalidTimeZone) setError(undefined);
             }}
           />
         </label>
+        <TimeZoneOptions
+          id="record-start-time-zones"
+          selected={detectedTimeZone}
+        />
+        <p id="consent-time-zone-help" className="muted">
+          Used for action dates, week boundaries and reminder times.
+        </p>
         {invalidTimeZone && (
           <p id="consent-time-zone-error" role="alert">
             Enter a time zone such as America/Chicago.

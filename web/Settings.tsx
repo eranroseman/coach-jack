@@ -6,6 +6,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../convex/_generated/api";
 import type { FunctionReturnType } from "convex/server";
 import type { Id } from "../convex/_generated/dataModel";
+import type { ChatPermission } from "../convex/records";
+import { TimeZoneOptions } from "./TimeZoneOptions";
 import "./Settings.css";
 
 type RecordInfo = { recordId: Id<"records">; timeZone: string };
@@ -14,6 +16,8 @@ type SettingsProps = {
   active?: boolean;
   conversationId?: string;
   consentVersion?: number | null;
+  chatPermission?: ChatPermission;
+  onOpenCoach?: () => void;
   onDeletionRequested?: (recordId: RecordInfo["recordId"]) => void;
 };
 
@@ -30,10 +34,18 @@ const countLabels: Record<string, string> = {
   proposals: "Plan proposals",
 };
 
+const chatPermissionLabels: Record<ChatPermission, string> = {
+  off: "Off",
+  on: "On",
+  "review-required": "Review required",
+};
+
 export function Settings({
   record,
   conversationId,
   consentVersion,
+  chatPermission,
+  onOpenCoach,
   active = true,
   onDeletionRequested,
 }: SettingsProps) {
@@ -51,6 +63,19 @@ export function Settings({
         record={record}
         active={active}
       />
+      {chatPermission && (
+        <section id="chat-permission" aria-labelledby="chat-permission-heading">
+          <h3 id="chat-permission-heading">Chat permission</h3>
+          <p>{chatPermissionLabels[chatPermission]}</p>
+          {chatPermission !== "on" && onOpenCoach && (
+            <button type="button" onClick={onOpenCoach}>
+              {chatPermission === "off"
+                ? "Enable chat"
+                : "Review chat permission"}
+            </button>
+          )}
+        </section>
+      )}
       {active && (
         <LifestyleReview
           conversationId={conversationId}
@@ -396,11 +421,7 @@ function RecordPreferences({
             required
             list="zones"
           />
-          <datalist id="zones">
-            {Intl.supportedValuesOf("timeZone").map((zone) => (
-              <option key={zone} value={zone} />
-            ))}
-          </datalist>
+          <TimeZoneOptions id="zones" selected={savedFields.timeZone} />
         </label>
         <p id="record-time-zone-help" className="muted">
           Used for action dates, week boundaries and reminder times.
