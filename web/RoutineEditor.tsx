@@ -4,24 +4,44 @@ import { useState } from "react";
 import { api } from "../convex/_generated/api";
 import type { IsoWeek } from "../convex/domain/isoCalendar";
 import type { RecordId } from "../convex/records";
-import { PlanForm } from "./PlanEditor";
+import { PlanEditor, usePlanDrafts, type PlanDrafts } from "./PlanEditor";
 import { formatWeek } from "./formatSchedule";
 
 export type Routine = FunctionReturnType<typeof api.routines.list>[number];
+type Props = {
+  recordId: RecordId;
+  week: IsoWeek;
+  currentWeek?: IsoWeek;
+  drafts?: PlanDrafts;
+  panel?: { open: boolean; toggle: () => void };
+};
 export function RoutineEditor({
   recordId,
   week,
-}: {
-  recordId: RecordId;
-  week: IsoWeek;
-}) {
-  const [open, setOpen] = useState(false);
+  currentWeek = week,
+  drafts,
+  panel,
+}: Props) {
+  const [expanded, setExpanded] = useState(false);
+  const local = usePlanDrafts(week, true);
+  const open = panel?.open ?? expanded;
   return (
     <>
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={panel?.toggle ?? (() => setExpanded(!expanded))}
+      >
         Manage routines and experiments
       </button>
-      {open && <Templates key={week} recordId={recordId} currentWeek={week} />}
+      {open && (
+        <Templates
+          recordId={recordId}
+          currentWeek={currentWeek}
+          week={week}
+          drafts={drafts ?? local}
+        />
+      )}
     </>
   );
 }
@@ -29,13 +49,13 @@ export function RoutineEditor({
 function Templates({
   recordId,
   currentWeek,
-}: {
-  recordId: RecordId;
-  currentWeek: IsoWeek;
-}) {
+  week,
+  drafts,
+}: Required<Omit<Props, "panel">>) {
   const routines = useQuery(api.routines.list, { recordId, currentWeek });
   const update = useMutation(api.routines.update);
-  const [editing, setEditing] = useState<Routine>();
+  const sessions = drafts.entries.filter((s) => s.target.kind === "routine");
+  const editing = sessions.find((s) => s.draft);
   const [failed, setFailed] = useState(false);
   async function pause({ id, revision }: Routine) {
     setFailed(false);
@@ -46,10 +66,27 @@ function Templates({
     }
   }
   if (!routines) return <p>Loading routines…</p>;
-  if (!routines.length) return <p>No actions set to repeat in future weeks.</p>;
+
   return (
     <>
-      <p>Changes affect future weeks. Existing plans stay in place.</p>
+      {routines.length ? (
+        <p>Changes affect future weeks. Existing plans stay in place.</p>
+      ) : (
+        <p>No actions set to repeat in future weeks.</p>
+      )}
+      {sessions.map(
+        ({ target }) =>
+          target.kind === "routine" &&
+          !routines.some((row) => row.id === target.id) && (
+            <PlanEditor
+              key={target.id}
+              missing={target}
+              drafts={drafts}
+              week={week}
+              recordId={recordId}
+            />
+          ),
+      )}
       {failed && (
         <p role="alert">Couldn’t pause. Check the latest plan and try again.</p>
       )}
@@ -59,34 +96,25 @@ function Templates({
             {row.plan.type} · {row.paused ? "Resume in" : "Next"}{" "}
             {formatWeek(row.nextWeek)}
           </h4>
-          {editing?.id === row.id ? (
-            <PlanForm
-              recordId={recordId}
-              week={editing.nextWeek}
-              routine={row}
-              revision={editing.revision}
-              close={() => setEditing(undefined)}
-            />
-          ) : (
-            <>
+          <PlanEditor
+            recordId={recordId}
+            week={week}
+            drafts={drafts}
+            routine={row}
+            disabled={!!editing}
+          />
+          {!row.paused &&
+            !(
+              editing?.target.kind === "routine" && editing.target.id === row.id
+            ) && (
               <button
                 type="button"
                 disabled={!!editing}
-                onClick={() => setEditing(row)}
+                onClick={() => pause(row)}
               >
-                {row.paused ? "Edit and resume" : "Change future weeks"}
+                Pause future weeks
               </button>
-              {!row.paused && (
-                <button
-                  type="button"
-                  disabled={!!editing}
-                  onClick={() => pause(row)}
-                >
-                  Pause future weeks
-                </button>
-              )}
-            </>
-          )}
+            )}
         </div>
       ))}
     </>

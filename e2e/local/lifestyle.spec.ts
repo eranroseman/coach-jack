@@ -91,10 +91,32 @@ for (const pillar of pillars) {
     const plan = week.getByRole("region", { name: "Plan", exact: true });
     await plan.getByRole("button", { name: "Plan an action" }).press("Enter");
     const form = plan.getByRole("form", { name: "Plan an action" });
+    if (pillar === "movement")
+      await expect(form.getByLabel("Pillar")).toBeFocused();
     await form.getByLabel("Pillar").selectOption(pillar);
     await form.getByLabel("Action", { exact: true }).fill(type);
     await form.getByLabel("Times this week").fill(String(times));
+    if (pillar === "movement") {
+      await form.getByLabel("Schedule (optional)").fill("After lunch");
+      await page.getByRole("link", { name: "Settings" }).click();
+      await openWeek(page);
+      await expect(form.getByLabel("Action", { exact: true })).toHaveValue(
+        type,
+      );
+      await openPreviousWeek(page);
+      await button(page, "Current week").click();
+      await expect(form.getByLabel("Schedule (optional)")).toHaveValue(
+        "After lunch",
+      );
+      await expect(
+        form.getByRole("button", { name: "Save plan" }),
+      ).toBeEnabled();
+    }
     await form.getByRole("button", { name: "Save plan" }).click();
+    if (pillar === "movement")
+      await expect(
+        plan.getByRole("button", { name: "Plan an action" }),
+      ).toBeFocused();
     const row = plan
       .getByRole("listitem")
       .filter({ has: page.getByRole("heading", { name: type }) });

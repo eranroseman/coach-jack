@@ -1314,3 +1314,331 @@ test("Week shows the partial result alongside a paused remainder", () => {
   expect(html).toContain("1 of 3");
   expect(html).toContain("1 partial");
 });
+
+const call = {
+  id: "call",
+  type: "Call",
+  pillar: "connection",
+  date: empty.end,
+  goalIds: [],
+  times: 1,
+  criteria: { kind: "done" },
+  schedule: "",
+  outcome: { status: "unknown", reason: "no_link" },
+  fulfilledCount: 0,
+};
+async function planWorkspace(
+  run: (workspace: {
+    render: (active?: boolean) => Promise<void>;
+    click: (name: string, scope?: Element) => Promise<void>;
+    forms: () => HTMLFormElement[];
+    fill: (form: HTMLFormElement, name: string, value: string) => Promise<void>;
+    save: ReturnType<typeof vi.fn>;
+    data: {
+      planned: (typeof call)[];
+      revision: number;
+      nextWeek: string;
+      loading: boolean;
+    };
+    container: HTMLElement;
+  }) => Promise<void>,
+) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-20T23:59:59Z"));
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const save = vi.fn();
+  const data = {
+    planned: [] as (typeof call)[],
+    revision: 1,
+    nextWeek: "2026-W52",
+    loading: false,
+  };
+  useMutation.mockReturnValue(save);
+  useQuery.mockImplementation((op, args) => {
+    if (args === "skip" || data.loading) return undefined;
+    switch (getFunctionName(op)) {
+      case "goals:list":
+        return { goals: [{ id: "goal", status: "active", words: "Friends" }] };
+      case "routines:list":
+        return [
+          {
+            id: "routine",
+            revision: 3,
+            nextWeek: data.nextWeek,
+            plan: {
+              ...call,
+              date: null,
+              repeat: { kind: "routine", cue: "Lunch", ongoing: true },
+            },
+          },
+        ];
+      default:
+        return {
+          ...empty,
+          week: args.week,
+          planned: data.planned,
+          revision: data.revision,
+          hasPlan: !!data.planned.length,
+        };
+    }
+  });
+  async function render(active = true) {
+    await act(async () =>
+      root.render(
+        <ThisWeek recordId={recordId} timeZone="UTC" active={active} />,
+      ),
+    );
+  }
+  try {
+    await render();
+    await run({
+      render,
+      container,
+      save,
+      data,
+      forms: () =>
+        Array.from(
+          container.querySelectorAll<HTMLFormElement>(
+            'form[aria-label="Plan an action"]',
+          ),
+        ),
+      async click(name, scope = container) {
+        const button = Array.from(scope.querySelectorAll("button")).find(
+          (b) =>
+            b.textContent === name || b.getAttribute("aria-label") === name,
+        )!;
+        await act(async () => {
+          button.focus();
+          button.click();
+        });
+      },
+      async fill(form, name, value) {
+        const field = form.querySelector<HTMLInputElement | HTMLSelectElement>(
+          `[name="${name}"]`,
+        )!;
+        await act(async () => {
+          field.value = value;
+          field.dispatchEvent(
+            new Event(field instanceof HTMLSelectElement ? "change" : "input", {
+              bubbles: true,
+            }),
+          );
+        });
+      },
+    });
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+}
+
+test("an open plan keeps its original week after Monday rollover", async () => {
+  await planWorkspace(async ({ click, fill, forms, save }) => {
+    await click("Plan an action");
+    await fill(forms()[0], "type", "Call");
+    await fill(forms()[0], "date", empty.end);
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+    await click("Save plan", forms()[0]);
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        change: expect.objectContaining({ week: "2026-W51" }),
+      }),
+    );
+    expect(document.activeElement?.textContent).toBe("Plan an action");
+  });
+});
+
+test("a stale plan is kept as reference while a fresh version is edited", async () => {
+  await planWorkspace(
+    async ({ click, data, render, forms, fill, save, container }) => {
+      data.planned = [call];
+      await render();
+      await click("Edit plan");
+      await fill(forms()[0], "type", "My draft");
+      save.mockRejectedValueOnce(new ConvexError("STALE_PLAN"));
+      await click("Save plan", forms()[0]);
+      expect(container.textContent).toContain("My draft");
+      expect(
+        container.querySelector(
+          'form[aria-label="Plan an action"] button[type="submit"]:enabled',
+        ),
+      ).toBeNull();
+      save.mockClear();
+      data.planned = [{ ...call, type: "Latest" }];
+      data.revision++;
+      await render();
+      expect(new FormData(forms()[0]).get("type")).toBe("Latest");
+      expect(container.textContent).toContain("My draft");
+      expect(save).not.toHaveBeenCalled();
+      await click("Save plan", forms()[0]);
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ revision: 2 }),
+      );
+      expect(container.textContent).not.toContain("My draft");
+      expect(document.activeElement?.textContent).toBe("Edit plan");
+    },
+  );
+});
+
+test("new, occurrence and routine drafts keep separate optional values through loading and browsing", async () => {
+  await planWorkspace(
+    async ({ click, data, render, forms, fill, save, container }) => {
+      data.planned = [call];
+      await render();
+      await click("Plan an action");
+      await fill(forms()[0], "schedule", "After lunch");
+      await fill(forms()[0], "times", "");
+      await fill(forms()[0], "repeat", "experiment");
+      await fill(forms()[0], "through", "2026-12-28");
+      await fill(forms()[0], "notice", "Energy");
+      await act(async () =>
+        forms()[0]
+          .querySelector<HTMLInputElement>('[name="fallback"]')!
+          .click(),
+      );
+      await fill(forms()[0], "condition", "Rain");
+      await fill(forms()[0], "alternate", "Squats");
+      await fill(forms()[0], "alternatekind", "strength");
+      await fill(forms()[0], "alternatesets", "2");
+      await fill(forms()[0], "alternatereps", "5");
+      await act(async () =>
+        forms()[0].querySelector<HTMLInputElement>('[name="goal"]')!.click(),
+      );
+      await click("Manage routines and experiments");
+      await click("Change future weeks");
+      await fill(forms()[1], "cue", "Morning");
+      await click("Edit plan");
+      await fill(forms()[2], "hopedFor", "Joy");
+      await render(false);
+      data.loading = true;
+      await render();
+      data.loading = false;
+      await render();
+      await click("Previous week");
+      expect(forms()).toHaveLength(0);
+      await click("Current week");
+      const values = forms().map((f) => new FormData(f));
+      expect(values[0].get("schedule")).toBe("After lunch");
+      expect(values[0].get("times")).toBe("");
+      expect(values[0].has("goal")).toBe(true);
+      expect(Object.fromEntries(values[0])).toMatchObject({
+        repeat: "experiment",
+        through: "2026-12-28",
+        notice: "Energy",
+        condition: "Rain",
+        alternate: "Squats",
+        alternatekind: "strength",
+        alternatesets: "2",
+        alternatereps: "5",
+      });
+      expect(values[1].get("cue")).toBe("Morning");
+      expect(values[2].get("hopedFor")).toBe("Joy");
+      await click("Cancel", forms()[0]);
+      expect(document.activeElement?.textContent).toBe("Plan an action");
+      data.nextWeek = "2026-W53";
+      await render();
+      expect(container.textContent).toContain("Morning");
+      expect(new FormData(forms()[0]).get("cue")).toBe("Lunch");
+      await click("Save plan", forms()[0]);
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ revision: 3, expectedWeek: data.nextWeek }),
+      );
+      data.planned = [];
+      await render();
+      expect(container.textContent).toContain("Joy");
+      await click("Discard draft");
+      expect(container.textContent).not.toContain("Joy");
+      expect(document.activeElement).toBe(
+        container.querySelector("#week-plan"),
+      );
+    },
+  );
+});
+
+test.each([true, false])(
+  "a moved plan restores focus only on the active Week surface (%s)",
+  async (active) => {
+    await planWorkspace(
+      async ({ click, data, render, forms, fill, save, container }) => {
+        const pending = deferred();
+        save.mockReturnValueOnce(pending.promise);
+        data.planned = [call];
+        await render();
+        await click("Edit plan");
+        await fill(forms()[0], "date", "2026-12-21");
+        await click("Save plan", forms()[0]);
+        data.planned = [];
+        data.revision++;
+        await render(active);
+        const outside = document.body.appendChild(
+          document.createElement("button"),
+        );
+        try {
+          if (!active) outside.focus();
+          await act(async () => pending.resolve());
+          expect(document.activeElement).toBe(
+            active ? container.querySelector("#week-plan") : outside,
+          );
+          await render();
+          expect(container.textContent).not.toContain("Unsaved draft");
+          if (!active) expect(document.activeElement).toBe(outside);
+        } finally {
+          outside.remove();
+        }
+      },
+    );
+  },
+);
+
+test("a stale routine waits for the server's next week and keeps its reference across Cancel", async () => {
+  await planWorkspace(
+    async ({ click, data, render, forms, fill, save, container }) => {
+      await click("Manage routines and experiments");
+      await click("Change future weeks");
+      await fill(forms()[0], "cue", "Morning");
+      save.mockRejectedValueOnce(new ConvexError("STALE_ROUTINE"));
+      await click("Save plan", forms()[0]);
+      expect(forms()).toHaveLength(0);
+      expect(container.textContent).toContain("Morning");
+      data.nextWeek = "2026-W53";
+      await render();
+      await click("Cancel", forms()[0]);
+      expect(document.activeElement?.textContent).toBe("Change future weeks");
+      expect(container.textContent).toContain("Morning");
+      await click("Discard draft");
+      expect(container.textContent).not.toContain("Morning");
+    },
+  );
+});
+
+test("an observed revision keeps failed edits as a reference without another write", async () => {
+  await planWorkspace(
+    async ({ click, data, render, forms, fill, save, container }) => {
+      data.planned = [call];
+      await render();
+      await click("Edit plan");
+      await fill(forms()[0], "schedule", "Before bed");
+      save.mockRejectedValueOnce(new Error("offline"));
+      await click("Save plan", forms()[0]);
+      await render(false);
+      await render();
+      expect(new FormData(forms()[0]).get("schedule")).toBe("Before bed");
+      expect(container.textContent).toContain("Couldn’t save.");
+      data.revision++;
+      data.planned = [{ ...call, schedule: "After lunch" }];
+      await render();
+      expect(save).toHaveBeenCalledOnce();
+      expect(container.textContent).toContain("Before bed");
+      expect(new FormData(forms()[0]).get("schedule")).toBe("After lunch");
+      await click("Discard draft");
+      expect(container.textContent).not.toContain("Before bed");
+      expect(new FormData(forms()[0]).get("schedule")).toBe("After lunch");
+    },
+  );
+});

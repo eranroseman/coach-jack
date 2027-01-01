@@ -1,7 +1,7 @@
 import { RoutineEditor } from "./RoutineEditor";
 import { ConvexError } from "convex/values";
 import { EntryReview, confirmEntryRemoval } from "./EntryReview";
-import { PlanEditor } from "./PlanEditor";
+import { PlanEditor, usePlanDrafts } from "./PlanEditor";
 import { describeCriteria } from "../convex/domain/actions";
 import {
   useMutation,
@@ -176,7 +176,9 @@ export function WeekDetails({
       )}
       <section className="week-section" aria-labelledby="week-plan">
         <div className="week-plan-heading">
-          <h3 id="week-plan">Plan</h3>
+          <h3 id="week-plan" tabIndex={-1}>
+            Plan
+          </h3>
           {planEditor}
           {planned.length > 0 && onPlan && (
             <button type="button" onClick={() => onPlan("review")}>
@@ -431,12 +433,18 @@ export function ThisWeek({
   const [draft, setDraft] = useState<Draft>();
   const [directDraft, setDirectDraft] = useState<DirectDraft>();
   const [countWeek, setCountWeek] = useState<string>();
-  // Explicit navigation discards drafts. A clock rollover must preserve save receipts.
+  // Explicit navigation resets activity drafts. Preserve receipts across rollover.
   const [logKey, setLogKey] = useState(0);
   const [logOpen, setLogOpen] = useState(false);
   const currentWeek = weekOf(today);
   const week =
     selected ?? directDraft?.week ?? countWeek ?? draft?.week ?? currentWeek;
+  const plans = usePlanDrafts(week, active, () => setSelected(week));
+  const [routinePanels, setRoutinePanels] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const hasEditor = plans.entries.some((session) => session.draft);
+  if (selected === currentWeek && !hasEditor) setSelected(undefined);
   const { start, end } = weekBounds(week);
   // biome-ignore lint/complexity/useMathMinMax: ISO dates are ordered strings.
   const lastLogDate = today < end ? today : end;
@@ -534,7 +542,7 @@ export function ThisWeek({
     setDirectDraft(undefined);
     setCountWeek(undefined);
     setLogKey((previous) => previous + 1);
-    setSelected(target === currentWeek ? undefined : target);
+    setSelected(target);
     setNotice(undefined);
     rangeHeading.current?.focus();
   }
@@ -746,14 +754,46 @@ export function ThisWeek({
               })
             }
             planEditor={
-              <>
-                <PlanEditor
-                  recordId={recordId}
-                  week={week}
-                  summary={visibleSummary}
-                />
-                <RoutineEditor recordId={recordId} week={currentWeek} />
-              </>
+              summary && (
+                <>
+                  {plans.entries.map(
+                    ({ target }) =>
+                      target.kind === "occurrence" &&
+                      !summary.planned.some(
+                        (item) => item.id === target.id && !item.paused,
+                      ) && (
+                        <PlanEditor
+                          key={target.id}
+                          missing={target}
+                          drafts={plans}
+                          recordId={recordId}
+                          week={week}
+                        />
+                      ),
+                  )}
+                  <PlanEditor
+                    drafts={plans}
+                    recordId={recordId}
+                    week={week}
+                    summary={summary}
+                  />
+                  <RoutineEditor
+                    recordId={recordId}
+                    week={week}
+                    currentWeek={currentWeek}
+                    drafts={plans}
+                    panel={{
+                      open: routinePanels.has(week),
+                      toggle: () => {
+                        const next = new Set(routinePanels);
+                        if (next.has(week)) next.delete(week);
+                        else next.add(week);
+                        setRoutinePanels(next);
+                      },
+                    }}
+                  />
+                </>
+              )
             }
             plannedActions={(item, available) => {
               const canLog =
@@ -770,11 +810,12 @@ export function ThisWeek({
                 : `${item.type}, flexible day`;
               return (
                 <>
-                  {available && !item.paused && (
+                  {summary && available && !item.paused && (
                     <PlanEditor
+                      drafts={plans}
                       recordId={recordId}
                       week={week}
-                      summary={visibleSummary}
+                      summary={summary}
                       item={item}
                     />
                   )}
