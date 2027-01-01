@@ -135,13 +135,14 @@ function Conversation({
     if (chat.revoked || unsent.current?.consentVersion !== consentVersion)
       unsent.current = undefined;
     const input = composer.current;
-    if (chat.checkingAccess || !input || consentVersion === null) return;
+    if (chat.accessCheck !== "clear" || !input || consentVersion === null)
+      return;
     if (unsent.current) input.value = unsent.current.text;
     unsent.current = undefined;
     return () => {
       unsent.current = { consentVersion, text: input.value };
     };
-  }, [consentVersion, chat.revoked, chat.checkingAccess]);
+  }, [consentVersion, chat.revoked, chat.accessCheck]);
 
   const offerMessage = useCallback(
     (message: string, turnId?: string) => {
@@ -225,8 +226,21 @@ function Conversation({
         This coaching record is no longer available.
       </p>
     );
-  if (chat.checkingAccess)
-    return <p role="status">Checking access to your coaching record…</p>;
+  if (chat.accessCheck !== "clear")
+    return chat.accessCheck === "checking" ? (
+      <p role="status">Checking access to your coaching record…</p>
+    ) : (
+      <div>
+        <p role="status">
+          Checking access to your coaching record is taking longer than
+          expected.
+        </p>
+        <button type="button" onClick={chat.checkAccessAgain}>
+          Check access again
+        </button>{" "}
+        <a href="#this-week">Week</a>
+      </div>
+    );
 
   function save() {
     const target = reviewResponse.current;

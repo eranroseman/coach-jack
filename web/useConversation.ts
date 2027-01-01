@@ -376,7 +376,9 @@ export function useConversation(
   const save = chat.save;
   const savingRequest = save?.request;
   const proposalTurnId = chat.proposal?.turnId;
-  const [recheck, setRecheck] = useState<"resubscribe" | "pending">();
+  const [recheck, setRecheck] = useState<
+    "waiting" | "resubscribe" | "pending"
+  >();
   const queries = useMemo(() => {
     const queries: RequestForQueries = {};
     if (currentId && !stopped) {
@@ -449,19 +451,23 @@ export function useConversation(
   );
   const failed = results.some((result) => result instanceof Error);
   const pending = results.includes(undefined) || results.length === 0;
-  const checkingAccess = failed || !!recheck;
+  const accessCheck: "clear" | "checking" | "delayed" =
+    recheck === "pending"
+      ? "delayed"
+      : failed || recheck
+        ? "checking"
+        : "clear";
+  const checkingAccess = accessCheck !== "clear";
 
   useEffect(() => {
     if (!request || accessLost) return;
-    if (failed) {
-      // A live query may recover on its own. If nothing changes on the
-      // server, drop and restart the subscriptions to force a fresh check.
-      setRecheck("pending");
+    if (recheck === "resubscribe") setRecheck("pending");
+    else if (!failed && !pending) setRecheck(undefined);
+    else if (failed && !recheck) setRecheck("waiting");
+    else if (recheck === "waiting" || (recheck === "pending" && failed)) {
       const timer = setTimeout(() => setRecheck("resubscribe"), 5_000);
       return () => clearTimeout(timer);
     }
-    if (recheck === "resubscribe") setRecheck("pending");
-    else if (!pending) setRecheck(undefined);
   }, [request, accessLost, failed, pending, recheck]);
 
   useEffect(() => {
@@ -1074,7 +1080,8 @@ export function useConversation(
     },
     decide,
     revoked: chat.revoked || accessLost,
-    checkingAccess,
+    accessCheck,
+    checkAccessAgain: () => setRecheck("resubscribe"),
     busy,
     send,
     retry: canRetry ? retry : undefined,

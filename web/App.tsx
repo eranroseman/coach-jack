@@ -80,31 +80,43 @@ function pageFromLocation(): RecordPage {
 
 function RefreshRoutines({ recordId }: { recordId: RecordId }) {
   const ensureCurrent = useMutation(api.routines.ensureCurrent);
+  const retry = useRef<() => void>(undefined);
   const [refreshFailed, setRefreshFailed] = useState(false);
   useEffect(() => {
     let active = true;
+    let pending = false;
     async function refresh() {
-      if (document.hidden) return;
+      if (document.hidden || pending) return;
+      pending = true;
       try {
         await ensureCurrent({ recordId });
         if (active) setRefreshFailed(false);
       } catch {
         if (active) setRefreshFailed(true);
+      } finally {
+        pending = false;
       }
     }
+    retry.current = refresh;
     void refresh();
     window.addEventListener("focus", refresh);
     window.addEventListener("pageshow", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       active = false;
+      retry.current = undefined;
       window.removeEventListener("focus", refresh);
       window.removeEventListener("pageshow", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [ensureCurrent, recordId]);
   return refreshFailed ? (
-    <p role="alert">Couldn’t refresh routines. Reopen the app to try again.</p>
+    <p role="alert">
+      Couldn’t refresh routines.{" "}
+      <button type="button" onClick={() => retry.current?.()}>
+        Retry
+      </button>
+    </p>
   ) : null;
 }
 

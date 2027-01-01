@@ -19,6 +19,7 @@ const send = vi.fn(),
   resume = vi.fn();
 const confirmFacts = vi.fn(),
   cancelFacts = vi.fn();
+const ensureCurrent = vi.fn();
 const countReview = vi.fn();
 const createGoal = vi.fn();
 const focusGoal = vi.fn();
@@ -103,7 +104,9 @@ vi.mock("convex/react", () => ({
                 ? focusGoal
                 : getFunctionName(fn) === "goals:change"
                   ? changeGoal
-                  : vi.fn(),
+                  : getFunctionName(fn) === "routines:ensureCurrent"
+                    ? ensureCurrent
+                    : vi.fn(),
   usePaginatedQuery: () => ({
     results: [],
     status: "Exhausted",
@@ -143,6 +146,7 @@ beforeEach(() => {
   observedProposal = null;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   window.history.replaceState(null, "", "/");
+  ensureCurrent.mockReset();
   send.mockReset();
   createGoal.mockReset();
   focusGoal.mockReset();
@@ -613,7 +617,7 @@ test("a dropped response after a committed save recovers without retrying", asyn
 
 test("a failed receipt check hides the chat until a retry verifies access, preserving unsaved work", async () => {
   send.mockResolvedValueOnce(invitation);
-  await render();
+  await renderApp();
   await submit();
   const minutes = editor()!.querySelector<HTMLInputElement>("[name=minutes]")!;
   await updateView(() => {
@@ -626,9 +630,7 @@ test("a failed receipt check hides the chat until a retry verifies access, prese
   vi.useFakeTimers();
   try {
     observed = new Error("temporary server error");
-    await act(async () =>
-      root.render(<Coach recordId={"r" as RecordId} consentVersion={1} />),
-    );
+    await act(async () => root.render(<App />));
     expect(input()).toBeNull();
     expect(editor()).toBeNull();
     expect(container.textContent).not.toMatch(
@@ -636,15 +638,31 @@ test("a failed receipt check hides the chat until a retry verifies access, prese
     );
     observed = undefined;
     watch.mockClear();
-    await act(async () => vi.advanceTimersToNextTimer());
+    await act(async () => vi.advanceTimersByTime(5_000));
     expect(watch.mock.calls.at(-1)?.[0].current).toBeDefined();
     expect(input()).toBeNull();
     expect(container.textContent).not.toContain("First message");
   } finally {
     vi.useRealTimers();
   }
+  expect(container.textContent).toContain("Check access again");
+  watch.mockClear();
+  await click("Check access again");
+  expect(watch).toHaveBeenCalledWith({});
+  expect(watch.mock.calls.at(-1)?.[0].current).toBeDefined();
+  expect(input()).toBeNull();
+  const week = container.querySelector<HTMLAnchorElement>(
+    'a[href="#this-week"]:not(.record-nav a)',
+  )!;
+  await updateView(() => week.click());
+  expect(window.location.hash).toBe("#this-week");
+  expect(
+    container.querySelector('.record-nav [aria-current="page"]')?.textContent,
+  ).toBe("Week");
+  await navigate("Coach");
+  expect(input()).toBeNull();
   observed = { state: "complete", receipts: [] };
-  await render();
+  await renderApp();
   expect(container.textContent).toContain("First message");
   expect(container.textContent).toContain("Review.");
   expect(input()!.value).toBe("Unsent message");
@@ -652,6 +670,25 @@ test("a failed receipt check hides the chat until a retry verifies access, prese
     editor()!.querySelector<HTMLInputElement>("[name=minutes]")!.value,
   ).toBe("25");
   expect(send).toHaveBeenCalledTimes(1);
+});
+
+test("routine refresh retries in place on Settings", async () => {
+  const retry = deferred<void>();
+  ensureCurrent
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockReturnValueOnce(retry.promise);
+  window.history.replaceState(null, "", "#settings");
+  await renderApp();
+  const alert = container.querySelector('[role="alert"]')!;
+  expect(alert.textContent).toContain("Retry");
+  await click("Retry");
+  await updateView(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  expect(ensureCurrent).toHaveBeenCalledTimes(2);
+  await updateView(() => retry.resolve());
+  expect(alert.isConnected).toBe(false);
+  expect(window.location.hash).toBe("#settings");
 });
 
 test("a temporary history error cannot expose a late reply or erase it before verification", async () => {
