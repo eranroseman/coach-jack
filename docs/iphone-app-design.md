@@ -19,7 +19,15 @@ The app lives in this repository beside `convex/`. Everyone starts with a fresh 
 
 ### The iPhone proof
 
-On a real iPhone, in an installed development build with no network connection for steps 2 and 3:
+Prove the same app in three places, cheapest first:
+
+1. **Android phone.** A local development build with a local backend. It needs no paid account and should catch most mistakes in sign-in, the queue and encryption.
+2. **iPhone simulator.** On a Mac, or on GitHub's Mac machines. Also free.
+3. **Real iPhone.** The proof passes only here, because iOS treats closed apps and locked storage differently. With a Mac, Xcode can install the app using a free Apple account, and the install [expires after 7 days](https://developer.apple.com/support/compare-memberships/). Without a Mac, use Expo's cloud build, which [needs a paid Apple Developer account](https://docs.expo.dev/tutorial/eas/ios-development-build-for-devices/).
+
+The proof schedules its notification on the phone, which [works with a free account](https://expo.dev/blog/apple-developer-program-explained-free-vs-paid). Notifications sent by the server and TestFlight need the paid account, so phase 1 does too.
+
+In an installed development build, with no network connection for steps 2 and 3:
 
 1. Sign in with an invite code, username and password.
 2. Log an action and force-quit the app immediately after saving.
