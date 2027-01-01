@@ -215,7 +215,17 @@ local(
       ]);
     await expect(receipts).toHaveCount(1);
     await button(second, "Delete rating").click();
+    await expect(
+      second.getByRole("group", { name: "Review rating deletion" }),
+    ).toContainText(date);
+    await button(second, "Cancel").press("Enter");
+    await expect(button(second, "Delete rating")).toBeFocused();
+    await button(second, "Delete rating").click();
+    await button(second, "Delete Restorative sleep rating").click();
     await expect(rating).toHaveCount(0);
+    await expect(
+      second.getByRole("heading", { name: date, exact: true }),
+    ).toBeFocused();
     await expect(first.getByText(/— Unrated/)).toHaveCount(6);
     expect((await savedWeek("privacy", date)).activities).toEqual(
       saved.activities,

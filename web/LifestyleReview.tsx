@@ -1,10 +1,12 @@
 import { useMutation, useQuery } from "convex/react";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { api } from "../convex/_generated/api";
 import { pillars, pillarLabels, type Pillar } from "../convex/domain/actions";
 import type { Rating, Sharing } from "../convex/lifestyleReviews";
 import type { RecordId } from "../convex/records";
 import { useLocalToday } from "./useLocalToday";
+
+import { useDeletionReview } from "./SavedFacts";
 
 type Conversation = { conversationId?: string; consentVersion?: number | null };
 
@@ -12,8 +14,10 @@ function RatingEditor({
   conversationId,
   consentVersion,
   rating,
+  onDelete,
   recordId,
 }: Conversation & {
+  onDelete: (button: HTMLButtonElement) => void;
   rating: Rating;
   recordId: RecordId;
 }) {
@@ -27,13 +31,12 @@ function RatingEditor({
   const edit = useMutation(api.lifestyleReviews.edit);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
-  async function save(value: number | null | Sharing) {
+  async function save(value: number | Sharing) {
     setPending(true);
     setError(false);
     try {
       const args = { id: rating.id, recordId, version: rating.version };
-      if (typeof value === "number" || value === null)
-        await edit({ ...args, value });
+      if (typeof value === "number") await edit({ ...args, value });
       else await share({ ...args, sharing: value });
     } catch {
       setError(true);
@@ -66,7 +69,11 @@ function RatingEditor({
       <button type="submit" disabled={pending}>
         Save correction
       </button>
-      <button type="button" disabled={pending} onClick={() => void save(null)}>
+      <button
+        type="button"
+        disabled={pending}
+        onClick={(event) => onDelete(event.currentTarget)}
+      >
         Delete rating
       </button>
       <p>
@@ -132,6 +139,24 @@ export function LifestyleReview({
 }) {
   const asOf = useLocalToday(timeZone);
   const history = useQuery(api.lifestyleReviews.history, { recordId, asOf });
+  const headings = useRef(new Map<string, HTMLHeadingElement>());
+  const historyHeading = useRef<HTMLHeadingElement>(null);
+  const edit = useMutation(api.lifestyleReviews.edit);
+  const review = useDeletionReview<{ date: string; rating: Rating }>({
+    isCurrent: ({ date, rating }) =>
+      !!history?.reviews
+        .find((day) => day.date === date)
+        ?.ratings.some(
+          (entry) => entry.id === rating.id && entry.version === rating.version,
+        ),
+    remove: ({ rating }) =>
+      edit({ recordId, id: rating.id, version: rating.version, value: null }),
+    focusHeading: ({ date }) =>
+      (headings.current.get(date) ?? historyHeading.current)?.focus(),
+    staleCode: "STALE_RATING",
+    deletedMessage: ({ date, rating }) =>
+      `Deleted ${pillarLabels[rating.pillar]} rating for ${date}.`,
+  });
   const submit = useMutation(api.lifestyleReviews.submit);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState(false);
@@ -196,7 +221,9 @@ export function LifestyleReview({
                 Couldn’t save the review. Check your history and try again.
               </p>
             )}
-            <h3>Private review history</h3>
+            <h3 ref={historyHeading} tabIndex={-1}>
+              Private review history
+            </h3>
             <p>
               Discuss this now shares one saved rating in this tab’s current
               conversation. Remember this shares it in future chats too. You can
@@ -206,7 +233,15 @@ export function LifestyleReview({
             {!history.reviews.length && <p>No reviews saved yet.</p>}
             {history.reviews.map(({ date, ratings }) => (
               <section key={date}>
-                <h4>{date}</h4>
+                <h4
+                  tabIndex={-1}
+                  ref={(node) => {
+                    if (node) headings.current.set(date, node);
+                    else headings.current.delete(date);
+                  }}
+                >
+                  {date}
+                </h4>
                 {pillars.map((pillar) => {
                   const rating = ratings.find((r) => r.pillar === pillar);
                   return rating ? (
@@ -215,14 +250,34 @@ export function LifestyleReview({
                       consentVersion={consentVersion}
                       key={`${rating.id}-${rating.version}`}
                       recordId={recordId}
+                      onDelete={(button) =>
+                        review.open({ date, rating }, button)
+                      }
                       rating={rating}
                     />
                   ) : (
                     <p key={pillar}>{pillarLabels[pillar]} — Unrated</p>
                   );
                 })}
+                {review.item?.date === date &&
+                  review.panel(
+                    "Review rating deletion",
+                    `Delete ${pillarLabels[review.item.rating.pillar]} rating`,
+                    <>
+                      <p>
+                        {pillarLabels[review.item.rating.pillar]}:{" "}
+                        {review.item.rating.value} out of 10 on {date}.
+                      </p>
+                      <p>
+                        Deleting this rating removes it from your record and
+                        ends sharing with Jack. Messages already sent can’t be
+                        recalled.
+                      </p>
+                    </>,
+                  )}
               </section>
             ))}
+            <p role="status">{review.notice}</p>
           </>
         ))}
     </section>

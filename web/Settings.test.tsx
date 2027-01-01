@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { getFunctionName } from "convex/server";
+import { ConvexError } from "convex/values";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vitest";
@@ -17,6 +18,8 @@ const preferences = vi.fn((args: Record<string, never> | "skip") =>
 );
 const editFact = vi.fn();
 const update = vi.fn();
+let factVersion = 3;
+let ratingVersion = 1;
 let sharing = { kind: "remember" };
 const query = vi.fn();
 const confirmDeletion = vi.fn();
@@ -26,7 +29,7 @@ vi.mock("convex/react", () => ({
     args: Parameters<typeof preferences>[0],
   ) =>
     getFunctionName(query) === "coachingFacts:list"
-      ? [{ topic: "preferences", words: "Morning", version: 3 }]
+      ? [{ topic: "preferences", words: "Morning", version: factVersion }]
       : getFunctionName(query) === "reminders:preferences"
         ? preferences(args)
         : getFunctionName(query) === "lifestyleReviews:history"
@@ -39,7 +42,7 @@ vi.mock("convex/react", () => ({
                     {
                       id: "rating",
                       pillar: "sleep",
-                      version: 1,
+                      version: ratingVersion,
                       value: 3,
                       sharing,
                     },
@@ -325,18 +328,39 @@ test("Settings shows dated sparse ratings and sends versioned corrections and de
       version: 1,
       value: 4,
     });
-    await act(async () =>
-      [...panel.querySelectorAll("button")]
-        .find((b) => b.textContent === "Delete rating")!
-        .click(),
+    const click = (label: string) =>
+      act(async () =>
+        [...panel.querySelectorAll("button")]
+          .find((b) => b.textContent === label)!
+          .click(),
+      );
+    const calls = update.mock.calls.length;
+    await click("Delete rating");
+    await click("Cancel");
+    expect(update).toHaveBeenCalledTimes(calls);
+    await click("Delete rating");
+    expect(
+      panel.querySelector('[aria-label="Review rating deletion"]')?.textContent,
+    ).toContain("Restorative sleep: 3 out of 10 on 2026-12-20");
+    update.mockRejectedValueOnce(new ConvexError("STALE_RATING"));
+    await click("Delete Restorative sleep rating");
+    expect(panel.textContent).not.toContain("Delete Restorative sleep rating");
+    await click("Delete rating");
+    ratingVersion++;
+    await act(async () => root.render(<Settings record={record} />));
+    expect(panel.textContent).not.toContain("Delete Restorative sleep rating");
+    await click("Delete rating");
+    update.mockRejectedValueOnce(new Error("offline"));
+    await click("Delete Restorative sleep rating");
+    expect(panel.querySelector('[role="alert"]')).toBeTruthy();
+    await click("Delete Restorative sleep rating");
+    expect(update.mock.calls.slice(-2)).toEqual(
+      Array(2).fill([
+        { recordId: record.recordId, id: "rating", version: 2, value: null },
+      ]),
     );
-    expect(update).toHaveBeenLastCalledWith({
-      recordId: record.recordId,
-      id: "rating",
-      version: 1,
-      value: null,
-    });
   } finally {
+    ratingVersion = 1;
     sharing = { kind: "remember" };
     await act(async () => root.unmount());
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
@@ -376,8 +400,38 @@ test("Settings corrects and deletes one saved fact at its displayed version", as
       words: "Walk at lunch",
     });
     await click("Delete preferences");
-    expect(editFact).toHaveBeenLastCalledWith({ ...args, words: null });
+    expect(editFact).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Morning");
+    await click("Cancel");
+    expect(editFact).toHaveBeenCalledTimes(1);
+    await click("Delete preferences");
+    expect(
+      container.querySelector('[aria-label="Review saved answer deletion"]')
+        ?.textContent,
+    ).toContain("preferences: Morning");
+    editFact.mockRejectedValueOnce(new ConvexError("STALE_FACT"));
+    await click("Delete saved answer about preferences");
+    expect(container.textContent).not.toContain(
+      "Delete saved answer about preferences",
+    );
+    expect(document.activeElement?.textContent).toBe("Delete preferences");
+    await click("Delete preferences");
+    factVersion++;
+    await act(async () => root.render(<Settings record={record} />));
+    expect(container.textContent).not.toContain(
+      "Delete saved answer about preferences",
+    );
+    await click("Delete preferences");
+    editFact.mockRejectedValueOnce(new Error("offline"));
+    await click("Delete saved answer about preferences");
+    expect(container.querySelector('[role="alert"]')).toBeTruthy();
+    await click("Delete saved answer about preferences");
+    expect(editFact.mock.calls.slice(-2)).toEqual(
+      Array(2).fill([{ ...args, version: 4, words: null }]),
+    );
+    expect(document.activeElement?.textContent).toBe("Saved coaching facts");
   } finally {
+    factVersion = 3;
     await act(async () => root.unmount());
     container.remove();
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
