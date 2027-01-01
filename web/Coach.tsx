@@ -7,6 +7,7 @@ import {
   lazy,
   Suspense,
   useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -515,6 +516,9 @@ function Conversation({
             />
           )}
       </div>
+      {active && latestTurn && consentVersion !== null && (
+        <ReplyShortcut key={`reply-${consentVersion}`} composer={composer} />
+      )}
       {editing && (
         <ReceiptEditor
           key={editing}
@@ -772,9 +776,6 @@ function Conversation({
           )}
         </form>
       )}
-      {active && latestTurn && consentVersion !== null && (
-        <ReplyShortcut key={`reply-${consentVersion}`} composer={composer} />
-      )}
       {active && (
         <GoalFocus recordId={recordId} onManageGoals={onManageGoals} />
       )}
@@ -793,7 +794,8 @@ function ReplyShortcut({
   composer: RefObject<HTMLTextAreaElement | null>;
 }) {
   const [below, setBelow] = useState(false);
-  useLayoutEffect(() => {
+  // The following form attaches its ref after this sibling's layout effects.
+  useEffect(() => {
     const input = composer.current;
     if (!input || typeof IntersectionObserver === "undefined") return;
     const update = () =>

@@ -193,6 +193,8 @@
 }
 
 .reply-toolbar {
+  /* Anchor below the composer visually while Tab reaches the shortcut before review fields. */
+  order: 1;
   position: sticky;
   inset-block-end: 0;
   z-index: 1;

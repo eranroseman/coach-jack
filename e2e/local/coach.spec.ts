@@ -250,6 +250,9 @@ local(
       `Draft activities for ${today} and show progress ${range}`,
     );
     await expect(reviewed.getByRole("table")).toHaveCount(0);
+    const response = page.getByRole("article", {
+      name: "Coach Jack’s reply and status",
+    });
     const save = draft(page).getByRole("button", {
       name: "Save activity",
       exact: true,
@@ -261,6 +264,18 @@ local(
       );
       await expect(message).not.toBeInViewport();
       await expect(replyShortcut).toBeInViewport();
+      if (size === desktop) await response.focus();
+      await expect(response).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(replyShortcut).toBeFocused();
+      await expect(replyShortcut).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("Enter");
+      await expect(message).toBeFocused();
+      await expect(message).toBeInViewport();
+      await expect(save).toBeEnabled();
+      await reviewed.evaluate((node) =>
+        node.scrollIntoView({ block: "start" }),
+      );
       const explanation = reviewed.getByText(/Week 12: Review each entry/);
       await expect(explanation).toContainText("Review the activities below");
       await explanation.evaluate((node) =>

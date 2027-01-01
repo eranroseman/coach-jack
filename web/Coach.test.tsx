@@ -723,6 +723,15 @@ test("a dropped response after a committed save recovers without retrying", asyn
 });
 
 test("a failed receipt check hides the chat until a retry verifies access, preserving unsaved work", async () => {
+  const observe = vi.fn();
+  const disconnect = vi.fn();
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe = observe;
+      disconnect = disconnect;
+    },
+  );
   send.mockResolvedValueOnce(invitation);
   await renderApp();
   await submit();
@@ -734,12 +743,14 @@ test("a failed receipt check hides the chat until a retry verifies access, prese
   const input = () =>
     container.querySelector<HTMLTextAreaElement>("textarea[name=message]");
   input()!.value = "Unsent message";
+  expect(observe).toHaveBeenLastCalledWith(input());
   vi.useFakeTimers();
   try {
     observed = new Error("temporary server error");
     await act(async () => root.render(<App />));
     expect(input()).toBeNull();
     expect(editor()).toBeNull();
+    expect(disconnect).toHaveBeenCalled();
     expect(container.textContent).not.toMatch(
       /First message|Review\.|temporary server error|no longer available/,
     );
@@ -773,6 +784,12 @@ test("a failed receipt check hides the chat until a retry verifies access, prese
   expect(container.textContent).toContain("First message");
   expect(container.textContent).toContain("Review.");
   expect(input()!.value).toBe("Unsent message");
+  expect(observe.mock.calls.at(-1)?.[0]).toBe(input());
+  const shortcut = container.querySelector(".reply-toolbar button")!;
+  expect(
+    shortcut.compareDocumentPosition(editor()!) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
   expect(
     editor()!.querySelector<HTMLInputElement>("[name=minutes]")!.value,
   ).toBe("25");
